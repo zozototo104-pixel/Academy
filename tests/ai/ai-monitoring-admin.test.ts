@@ -1,5 +1,7 @@
 /// <reference types="bun-types" />
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { readinessKeyScope } from '../../src/lib/ai-auto-readiness'
+import { keyHashForRateLimit } from '../../src/lib/secret-crypto'
 
 // Step 8 — monitoring dashboard API: admin-only GET that composes
 // EXISTING readers and makes ZERO live provider calls.
@@ -15,7 +17,22 @@ const values = new Map<string, string>()
 let failoverRows: Array<Record<string, unknown>> = []
 let adminAllowed = true
 let fetchCalls = 0
+let rateRows: Array<{ keyHash: string; window: string; windowStart: Date; count: number }> = []
+let rateReads = 0
 const originalFetch = globalThis.fetch
+const envKeys = ['GROQ_API_KEY', 'GROQ_API_KEYS', 'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'ZAI_API_KEY', 'ZAI_API_KEYS', 'MISTRAL_API_KEY', 'MISTRAL_API_KEYS', 'DATABASE_URL', 'AI_AUTO_MODE_ENABLED', 'AI_PAID_USAGE_MODE', 'AI_PAID_DEFAULT_CALL_COST_USD'] as const
+const envBefore = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
+function restoreEnv() {
+  for (const key of envKeys) {
+    if (envBefore[key] === undefined) delete process.env[key]
+    else process.env[key] = envBefore[key]
+  }
+}
+function proof(provider: string, model: string, keys: string[], checks: Record<string, number>, at = Date.now() - 10) {
+  values.set('AI_AUTO_READINESS:' + provider + ':' + model, JSON.stringify({
+    state: 'READY', source: 'probe', at, until: at + 86_400_000, keyScope: readinessKeyScope(keys), checks,
+  }))
+}
 
 const db: any = {
   setting: {
@@ -50,6 +67,10 @@ const db: any = {
       }
       return { count }
     },
+  },
+  keyRateWindow: {
+    findMany: async () => { rateReads++; return rateRows },
+    upsert: async () => { throw new Error('dashboard must not consume a key slot') },
   },
   aiPipelineOperationLog: {
     findMany: async () => failoverRows,
@@ -93,6 +114,10 @@ function makeStore(backing: Map<string, string>) {
 const store = makeStore(values)
 
 function seedDashboard() {
+  process.env.GROQ_API_KEY = 'fake-monitor-groq'
+  process.env.GEMINI_API_KEY = 'fake-monitor-gemini'
+  const at = Date.now() - 10
+  proof('GROQ', 'llama-3.3-70b-versatile', ['fake-monitor-groq'], { CHAT: at }, at)
   values.set('AI_AUTO_MODE_ENABLED', '1')
   values.set('AI_PROVIDER_TIERS', 'GROQ:FREE,ALBORIHI:PAID')
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({
@@ -144,9 +169,12 @@ function seedDashboard() {
 
 beforeEach(() => {
   values.clear()
+  for (const key of envKeys) delete process.env[key]
   failoverRows = []
   adminAllowed = true
   fetchCalls = 0
+  rateRows = []
+  rateReads = 0
   globalThis.fetch = mock(async () => {
     fetchCalls += 1
     throw new Error('provider call forbidden on dashboard GET')
@@ -157,6 +185,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch
+  restoreEnv()
 })
 
 afterAll(() => {
@@ -186,6 +215,9 @@ describe('ai-monitoring GET payload shape', () => {
       ],
     }))
     const at = Date.now()
+    values.set('AI_PROVIDER_TIERS', 'GROQ:FREE,GEMINI:FREE')
+    proof('GROQ', 'fast-on-paper', ['fake-monitor-groq'], { CHAT: at - 1000 }, at - 1000)
+    proof('GEMINI', 'proven-working', ['fake-monitor-gemini'], { CHAT: at }, at)
     values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
       at, kind: 'json', verdicts: [
         { provider: 'GROQ', model: 'fast-on-paper', pass: false, available: false, latencyMs: 6000 },
@@ -307,7 +339,7 @@ describe('ai-monitoring GET payload shape', () => {
     expect(chat.computedAt).toBeNull()
     const vision = body.rankings.find((r: any) => r.purpose === 'VISION')
     expect(vision.candidates).toEqual([
-      { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: null, components: null, excludedReason: null, costTier: 'unknown', balance: 'unknown', probe: null },
+      { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: null, components: null, excludedReason: 'COST_UNKNOWN', qualified: false, costTier: 'unknown', balance: 'unknown', probe: null },
     ])
     expect(fetchCalls).toBe(0)
   })
@@ -424,11 +456,13 @@ test('last automatic success is separate from the candidate and contains no raw 
   expect(fetchCalls).toBe(0)
 })
 
-test('dashboard prefers actual purpose success with unknown cost, until a newer failed probe', async () => {
+test('dashboard prioritizes actual qualified success but never selects unknown price or a newer failed check', async () => {
   seedDashboard()
   const now = Date.now()
   const working = { provider: 'ZAI', model: 'glm-4.5' }
   const other = { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }
+  process.env.ZAI_API_KEY = 'fake-monitor-zai'
+  proof('ZAI', working.model, ['fake-monitor-zai'], { CHAT: now - 100 }, now - 100)
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6 }]))
   const getChat = async () => (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
   values.set('AI_AUTO_LAST_SUCCESS:REVIEW', JSON.stringify({ ...working, at: new Date(now).toISOString() }))
@@ -436,11 +470,161 @@ test('dashboard prefers actual purpose success with unknown cost, until a newer 
   values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 90_000_000).toISOString() }))
   expect((await getChat()).top.model).toBe(other.model)
   values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 1000).toISOString() }))
-  expect((await getChat()).top).toMatchObject({ ...working, costTier: 'unknown' })
+  expect((await getChat()).top.model).toBe(other.model)
+  expect((await getChat()).candidates.find((c: any) => c.model === working.model)).toMatchObject({ qualified: false, excludedReason: 'COST_UNKNOWN' })
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6, costTier: 'free', costEvidence: 'zero_price' }]))
+  expect((await getChat()).top).toMatchObject({ ...working, costTier: 'free', qualified: true })
   values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
     at: now, kind: 'json', verdicts: [{ ...working, pass: false, available: false, latencyMs: 2000 }],
   }))
   expect((await getChat()).top.model).toBe(other.model)
+  expect(fetchCalls).toBe(0)
+})
+
+test('dashboard separates inventory from fresh scoped purpose eligibility, without network or writes', async () => {
+  process.env.GROQ_API_KEYS = 'fake-monitor-key-one,fake-monitor-key-two'
+  process.env.ZAI_API_KEY = 'fake-monitor-unknown-key'
+  process.env.GEMINI_API_KEY = 'fake-monitor-vision-key'
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const now = Date.now() - 10
+  const scope = readinessKeyScope(['fake-monitor-key-one', 'fake-monitor-key-two'])
+  const otherScope = readinessKeyScope(['fake-monitor-unknown-key'])
+  const visionScope = readinessKeyScope(['fake-monitor-vision-key'])
+  const known = (model: string) => ({ provider: 'GROQ', model, score: 1, costTier: 'free', costEvidence: 'zero_price' })
+  const rows = [{ ...known('gemini-ocr-only'), provider: 'GEMINI' }, known('expired'), known('wrong-scope'), { provider: 'ZAI', model: 'unknown', score: 1 },
+    { ...known('chat-ready'), score: 0.1 }, { ...known('no-key'), provider: 'MISTRAL' }]
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify(rows))
+  values.set('AI_AUTO_RANKING:VISION', JSON.stringify([{ ...known('gemini-ocr-only'), provider: 'GEMINI' }]))
+  for (const [provider, model, at, checks, keyScope] of [
+    ['GEMINI', 'gemini-ocr-only', now, { VISION: now }, visionScope],
+    ['GROQ', 'chat-ready', now, { CHAT: now }, scope],
+    ['GROQ', 'expired', now - 86_400_001, { CHAT: now - 86_400_001 }, scope],
+    ['GROQ', 'wrong-scope', now, { CHAT: now }, otherScope],
+    ['ZAI', 'unknown', now, { CHAT: now }, otherScope],
+  ] as const) values.set('AI_AUTO_READINESS:' + provider + ':' + model, JSON.stringify({
+    state: 'READY', source: 'probe', at, until: at + 86_400_000, checks, keyScope,
+  }))
+  values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ provider: 'ZAI', model: 'unknown', at: new Date(now).toISOString() }))
+  const before = [...values.entries()]
+  const body = await (await GET()).json()
+  const chat = body.rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.top).toMatchObject({ model: 'chat-ready', qualified: true, readiness: { state: 'READY', at: now } })
+  expect(chat.candidates).toHaveLength(6)
+  for (const model of ['gemini-ocr-only', 'expired', 'wrong-scope']) expect(chat.candidates.find((c: any) => c.model === model)).toMatchObject({ qualified: false, excludedReason: 'READINESS_REQUIRED' })
+  expect(chat.candidates.find((c: any) => c.model === 'unknown')).toMatchObject({ qualified: false, excludedReason: 'COST_UNKNOWN' })
+  expect(chat.candidates.find((c: any) => c.model === 'no-key')).toMatchObject({ qualified: false, excludedReason: 'NO_KEY' })
+  expect(body.rankings.find((r: any) => r.purpose === 'VISION').top.model).toBe('gemini-ocr-only')
+  expect(chat.lastSuccess.model).toBe('unknown')
+  expect(JSON.stringify(body)).not.toContain('keyScope')
+  expect(JSON.stringify(body)).not.toContain('"checks"')
+  expect(fetchCalls).toBe(0)
+  expect([...values.entries()]).toEqual(before)
+})
+
+test('qualified paid model still requires enabled policy and minimum budget, read-only', async () => {
+  process.env.GROQ_API_KEY = 'fake-paid-monitor-key'
+  const at = Date.now() - 100
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: 'paid-ready', costTier: 'paid' }]))
+  proof('GROQ', 'paid-ready', ['fake-paid-monitor-key'], { CHAT: at }, at)
+  const getChat = async () => {
+    const before = [...values.entries()]
+    const result = (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+    expect([...values.entries()]).toEqual(before)
+    return result
+  }
+  expect((await getChat()).candidates[0]).toMatchObject({ qualified: false, excludedReason: 'PAID_BLOCKED' })
+  values.set('AI_PAID_USAGE_MODE', 'last_resort')
+  values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
+  expect((await getChat()).candidates[0]).toMatchObject({ qualified: false, excludedReason: 'PAID_BUDGET_EXHAUSTED' })
+  values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+  values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+  const day = new Date().toISOString().slice(0, 10)
+  const month = day.slice(0, 7)
+  values.set('AI_PAID_SPEND:DAY:' + day, '1')
+  expect((await getChat()).top).toBeNull()
+  values.set('AI_PAID_SPEND:DAY:' + day, '0')
+  values.set('AI_PAID_SPEND:MONTH:' + month, '1')
+  expect((await getChat()).top).toBeNull()
+  values.set('AI_PAID_SPEND:MONTH:' + month, '0')
+  expect((await getChat()).top).toMatchObject({ costTier: 'paid', qualified: true, model: 'paid-ready' })
+  expect(fetchCalls).toBe(0)
+})
+
+test('a partially cooled key set can qualify, all cooled keys cannot, and rotation needs new proof', async () => {
+  process.env.GROQ_API_KEYS = 'fake-key-one,fake-key-two'
+  const at = Date.now() - 1000
+  const ends = at + 300_000
+  const model = 'scoped-model'
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model, costTier: 'free', costEvidence: 'zero_price' }]))
+  proof('GROQ', model, ['fake-key-one', 'fake-key-two'], { CHAT: at }, at)
+  values.set('AI_COOLDOWN:GROQ:1:' + model, JSON.stringify({ until: new Date(ends).toISOString(), reason: '429 quota', status: 429 }))
+  const getChat = async () => (await (await GET()).json()).rankings.find((r: any) => r.purpose === 'CHAT')
+  expect((await getChat()).top).toMatchObject({ qualified: true, model })
+  values.set('AI_COOLDOWN:GROQ:2:' + model, JSON.stringify({ until: new Date(ends + 10_000).toISOString(), reason: '429 quota', status: 429 }))
+  const blocked = await getChat()
+  expect(blocked.top).toBeNull()
+  expect(blocked.retryAt).toBe(new Date(ends).toISOString())
+  expect(blocked.candidates[0]).toMatchObject({ qualified: false, excludedReason: 'QUOTA_COOLDOWN' })
+  values.set('AI_AUTO_READINESS:GROQ:' + model, JSON.stringify({
+    state: 'QUOTA', source: 'task', at, until: ends + 30_000, keyScope: readinessKeyScope(['fake-key-one', 'fake-key-two']),
+  }))
+  expect((await getChat()).retryAt).toBe(new Date(ends + 30_000).toISOString())
+  proof('GROQ', model, ['fake-key-one', 'fake-key-two'], { CHAT: at }, at)
+  values.delete('AI_COOLDOWN:GROQ:1:' + model)
+  values.delete('AI_COOLDOWN:GROQ:2:' + model)
+  process.env.GROQ_API_KEYS = 'fake-key-one,fake-key-rotated'
+  expect((await getChat()).candidates[0]).toMatchObject({ qualified: false, excludedReason: 'READINESS_REQUIRED' })
+  proof('GROQ', model, ['fake-key-one', 'fake-key-rotated'], { CHAT: at }, at)
+  expect((await getChat()).top).toMatchObject({ qualified: true, model })
+  expect(fetchCalls).toBe(0)
+})
+
+test('read-only local rate windows exclude exhausted keys without spending a slot', async () => {
+  process.env.GROQ_API_KEY = 'fake-local-rate-key'
+  // The db module above is mocked; no actual connection is used.
+  process.env.DATABASE_URL = 'postgresql://fake@127.0.0.1:9/local_monitoring_mock'
+  const now = Date.now() - 10
+  const model = 'rate-model'
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model, costTier: 'free', costEvidence: 'zero_price' }]))
+  values.set('AI_KEY_LIMIT:GROQ', JSON.stringify({ rpm: 1 }))
+  proof('GROQ', model, ['fake-local-rate-key'], { CHAT: now }, now)
+  const windowStart = new Date(Math.floor(Date.now() / 60000) * 60000)
+  rateRows = [windowStart, new Date(windowStart.getTime() + 60000)].map(start => ({ keyHash: keyHashForRateLimit('fake-local-rate-key'), window: 'rpm', windowStart: start, count: 1 }))
+  const before = [...values.entries()]
+  const body = await (await GET()).json()
+  const chat = body.rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.top).toBeNull()
+  expect(chat.candidates[0]).toMatchObject({ qualified: false, excludedReason: 'QUOTA_COOLDOWN' })
+  expect(rateReads).toBe(1)
+  expect(JSON.stringify(body)).not.toContain(rateRows[0].keyHash)
+  expect([...values.entries()]).toEqual(before)
+  expect(fetchCalls).toBe(0)
+})
+
+test('health, cooldown and purpose snapshots never disclose internal fingerprints or other task check timestamps', async () => {
+  seedDashboard()
+  const at = Date.now() - 1000
+  const model = 'llama-3.3-70b-versatile'
+  const fingerprint = 'private-fingerprint-fixture'
+  const scope = readinessKeyScope(['fake-monitor-groq'])
+  proof('GROQ', model, ['fake-monitor-groq'], { CHAT: at, REVIEW: at - 1 }, at)
+  values.set('AI_MODEL_HEALTH:GROQ:' + model, JSON.stringify({ ok: true, checkedAt: new Date(at).toISOString(), keyScope: scope, keyFingerprint: fingerprint }))
+  values.set('AI_COOLDOWN:GROQ:1:auto-subscription:' + fingerprint + ':' + model,
+    JSON.stringify({ until: new Date(at + 300_000).toISOString(), status: 429, reason: 'quota' }))
+  values.set('AI_COOLDOWN:GROQ:1:expired-model', JSON.stringify({ until: new Date(at - 1).toISOString(), reason: 'expired' }))
+  const before = [...values.entries()]
+  const body = await (await GET()).json()
+  const chat = body.rankings.find((r: any) => r.purpose === 'CHAT')
+  expect(chat.top).toMatchObject({ qualified: true, readiness: { at } })
+  expect(body.routerState.some((row: any) => row.model === model)).toBe(true)
+  expect(JSON.stringify(body)).not.toContain(fingerprint)
+  expect(JSON.stringify(body)).not.toContain(scope!)
+  expect(JSON.stringify(body)).not.toContain('"checks"')
+  expect(JSON.stringify(body)).not.toContain('keyFingerprint')
+  expect([...values.entries()]).toEqual(before)
   expect(fetchCalls).toBe(0)
 })
 

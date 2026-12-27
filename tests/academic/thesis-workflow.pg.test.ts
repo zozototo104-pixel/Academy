@@ -1,3 +1,4 @@
+import { readyFixture } from '../ai/auto-ready-fixture'
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { Prisma, PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
@@ -949,6 +950,8 @@ async function interruptAiSettingsRead(
     throw new Error('External network prohibited in this fixture')
   }, { preconnect: originalFetch.preconnect })
   runRealSettingsFailure = true
+  // The read checks freshness against its start time, so seed the verdict first.
+  const confirmed = readyFixture(counter?.key ?? 'fixture-key-not-a-real-credential')
   text_aiExports.__setTextAiSettingStoreForTests({
     async read(keys): Promise<Record<string, string>> {
       const fail = readFault === 'main' ? keys.includes('AI_TEXT_PROVIDER')
@@ -958,6 +961,9 @@ async function interruptAiSettingsRead(
         : keys.includes('AI_KEY_LIMIT:GEMINI')
       if (fail && !counter) { failedReads.push(keys); throw error }
       if (counter && keys.includes('AI_KEY_LIMIT:GEMINI')) return { 'AI_KEY_LIMIT:GEMINI': JSON.stringify({ rpm: 1, rpd: 5 }) }
+      if (keys.includes('AI_AUTO_READINESS:GEMINI:gemini-2.5-flash')) return {
+        'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': confirmed,
+      }
       if (!keys.includes('AI_TEXT_PROVIDER')) return {}
       if (readFault === 'custom') return {
         AI_CUSTOM_PROVIDERS: JSON.stringify([{ id: 'CUSTOM_TEST', name: 'Fixture', baseUrl: 'https://fixture.example.org/v1', enabled: true, selectedModel: 'fixture-model' }]),
@@ -969,6 +975,7 @@ async function interruptAiSettingsRead(
         GEMINI_API_KEY: counter?.key ?? 'fixture-key-not-a-real-credential',
         'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{
           provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: readFault === 'paidBudget' ? 'paid' : 'free', score: 100,
+          costEvidence: readFault === 'keyLimit' ? 'zero_price' : undefined,
         }]),
       }
       return {}
@@ -1081,6 +1088,7 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
       AI_AUTO_MODE_ENABLED: 'true',
       AI_PAID_USAGE_MODE: 'last_resort',
       GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-paid-key-not-a-real-credential'),
       'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
     }
     const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
@@ -1149,6 +1157,7 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
       AI_AUTO_MODE_ENABLED: 'true',
       AI_PAID_USAGE_MODE: 'last_resort',
       GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-paid-key-not-a-real-credential'),
       'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
     }
     const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
@@ -1220,7 +1229,10 @@ for (const stage of ['probes', 'stats', 'write'] as const) {
     const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' ? 'P2024' : 'P1017' })
     let faults = 0, discoveries = 0, completions = 0
     try {
-      for (const [key, value] of Object.entries({ AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential' })) {
+      for (const [key, value] of Object.entries({
+        AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential',
+        'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-key-not-a-real-credential'),
+      })) {
         await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
       }
       runRealSettingsFailure = true
@@ -1232,7 +1244,7 @@ for (const stage of ['probes', 'stats', 'write'] as const) {
         }
         if (url.includes('/v1beta/models')) {
           discoveries++
-          return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+          return Response.json({ models: [{ pricing: { input: 0, output: 0 }, name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
         }
         throw new Error('External network prohibited in this fixture')
       }, { preconnect: originalFetch.preconnect })

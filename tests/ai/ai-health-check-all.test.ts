@@ -29,6 +29,7 @@ mock.module('@/lib/db', () => ({ db }))
 mock.module('@/lib/settings', () => ({ getSetting: async (key: string) => values.get(key) || '' }))
 
 const textAi = await import('../../src/lib/text-ai')
+const { readinessKeyScope, verdict } = await import('../../src/lib/ai-auto-readiness')
 
 function makeStore(backing: Map<string, string>) {
   return {
@@ -37,6 +38,11 @@ function makeStore(backing: Map<string, string>) {
     },
     async write(key: string, value: string) {
       backing.set(key, value)
+    },
+    async compareAndSet(key: string, expected: string, value: string) {
+      if ((backing.get(key) || '') !== expected) return false
+      backing.set(key, value)
+      return true
     },
     async delete(key: string) {
       backing.delete(key)
@@ -102,14 +108,14 @@ afterAll(() => {
   }
 })
 
-describe('text-ai-check-all restored (Haris 2026-11-14: bring back the pre-#205 display)', () => {
-  test('check-all probes up to 3 models per provider, as before', async () => {
+describe('text-ai-check-all cost guard', () => {
+  test('unpriced inventory remains visible without generative calls', async () => {
     configureThreeProviders()
     mockProviderFetch()
 
     const result = await textAi.textAiCheckAllModelHealth({ maxMs: 30_000 })
 
-    expect(result.checked).toBe(9)
+    expect(result.checked).toBe(0)
     const byProvider = new Map<string, string[]>()
     for (const row of result.results) {
       const list = byProvider.get(row.provider) || []
@@ -123,17 +129,221 @@ describe('text-ai-check-all restored (Haris 2026-11-14: bring back the pre-#205 
     expect(byProvider.get('APINEX')).toContain('free/deepseek-v4.1-flash')
     expect(byProvider.get('GROQ')).toContain(GROQ_MODELS[0])
     expect(byProvider.get('MISTRAL')).toContain(MISTRAL_MODELS[0])
-    expect(result.results.every((row) => row.ok)).toBe(true)
+    expect(result.results.every((row) => row.skipped === 'COST_NOT_PROVEN')).toBe(true)
+    expect((globalThis.fetch as any).mock.calls.filter((args: any[]) => String(args[0]).endsWith('/chat/completions'))).toHaveLength(0)
+    expect((await textAi.textAiFreeModelsForProvider('GROQ')).models).toContain(GROQ_MODELS[0])
   })
 
-  test('check-all still honours an explicit provider + models scope (provider check path)', async () => {
+  test('explicit provider scope does not override missing cost evidence', async () => {
     configureThreeProviders()
     mockProviderFetch()
 
     const result = await textAi.textAiCheckAllModelHealth({ maxMs: 30_000, provider: 'GROQ', models: GROQ_MODELS })
-    expect(result.checked).toBe(3)
+    expect(result.checked).toBe(0)
     expect(result.results.map((row) => row.provider)).toEqual(['GROQ', 'GROQ', 'GROQ'])
     expect(result.results.map((row) => row.model)).toEqual(GROQ_MODELS)
+    expect(result.results.every(row => row.skipped === 'COST_NOT_PROVEN')).toBe(true)
+  })
+
+  test('only source-proven free rows call the model, and health stays bound to its actual key', async () => {
+    process.env.GROQ_API_KEYS = 'health-test-key-a'
+    const calls: string[] = []
+    const auths: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url)
+      calls.push(path)
+      auths.push(String((init?.headers as Record<string, string> | undefined)?.Authorization || ''))
+      if (path.endsWith('/models')) return new Response(JSON.stringify({ data: [
+        { id: GROQ_MODELS[0], object: 'model', free: true },
+        { id: GROQ_MODELS[1], object: 'model', free: true, pricing: { prompt: '0.01', completion: '0' } },
+        { id: GROQ_MODELS[2], object: 'model' },
+      ] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (path.endsWith('/chat/completions')) return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      throw new Error(`unexpected fetch: ${path}`)
+    }) as any
+
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', models: GROQ_MODELS })
+    expect(result.checked).toBe(1)
+    expect(calls.filter(path => path.endsWith('/chat/completions'))).toHaveLength(1)
+    expect(auths[calls.findIndex(path => path.endsWith('/models'))]).toBe('Bearer health-test-key-a')
+    expect(auths[calls.findIndex(path => path.endsWith('/chat/completions'))]).toBe('Bearer health-test-key-a')
+    expect(result.results[0].ok).toBe(true)
+    expect(result.results.slice(1).every(row => row.skipped === 'COST_NOT_PROVEN')).toBe(true)
+    expect(textAi.__testHealthFreeEvidenceFromCatalogForTests({ free: true, pricing: { prompt: 0.01, completion: 0 } })).toBeUndefined()
+    const saved = JSON.parse(values.get(`AI_MODEL_HEALTH:GROQ:${GROQ_MODELS[0]}`) || '{}')
+    expect(saved.checkedAt).toBeTruthy()
+    expect(saved.catalogCheckedAt).toBeTruthy()
+    expect(saved.freeEvidence).toBe('free_flag')
+    expect(saved.keyScope).toBeTruthy()
+    expect(saved.keyFingerprint).toMatch(/^[a-f0-9]{64}$/)
+    expect(JSON.stringify(saved)).not.toContain('health-test-key-a')
+    expect([...values.keys()].some(key => key.startsWith('AI_AUTO_READINESS:'))).toBe(false)
+    const snapshot = await textAi.textAiModelHealthSnapshot()
+    const visible = snapshot.find(row => row.provider === 'GROQ' && row.model === GROQ_MODELS[0])
+    expect(visible?.health?.ok).toBe(true)
+    expect(JSON.stringify(snapshot)).not.toContain('keyFingerprint')
+    expect(JSON.stringify(snapshot)).not.toContain('keyScope')
+
+    process.env.GROQ_API_KEYS = 'health-test-key-b'
+    const afterKeyChange = await textAi.textAiModelHealthSnapshot()
+    expect(afterKeyChange.find(row => row.provider === 'GROQ' && row.model === GROQ_MODELS[0])?.health).toBeNull()
+  })
+
+  const healthModel = GROQ_MODELS[0]
+  const readinessKey = `AI_AUTO_READINESS:GROQ:${healthModel}`
+  const response = (content: string) => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })
+  const freeCatalog = () => new Response(JSON.stringify({ data: [{ id: healthModel, object: 'model', free: true }] }), { status: 200 })
+  function setupAutoHealth() {
+    process.env.GROQ_API_KEYS = 'test-current-health-key'
+    values.set('AI_AUTO_MODE_ENABLED', 'true')
+    return readinessKeyScope(['test-current-health-key'])!
+  }
+
+  test('a failed rediscovery may recover old inventory but authorizes zero generative requests', async () => {
+    process.env.GROQ_API_KEYS = 'test-current-health-key'
+    let discoveryOk = true
+    let generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) return discoveryOk ? freeCatalog() : new Response('unavailable', { status: 503 })
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('ok') }
+      throw new Error('unexpected fetch')
+    }) as any
+    expect((await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })).checked).toBe(1)
+    discoveryOk = false
+    const second = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(second.checked).toBe(0)
+    expect(second.results[0].skipped).toBe('COST_NOT_PROVEN')
+    expect(generations).toBe(1)
+  })
+
+  test('a key change during a real catalog fetch does not authorize generation on the old or new key', async () => {
+    process.env.GROQ_API_KEYS = 'test-current-health-key'
+    let generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) {
+        process.env.GROQ_API_KEYS = 'test-rotated-health-key'
+        return freeCatalog()
+      }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('ok') }
+      throw new Error('unexpected fetch')
+    }) as any
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(result.checked).toBe(0)
+    expect(result.results[0].skipped).toBe('KEY_CHANGED')
+    expect(generations).toBe(0)
+  })
+
+  test('a successful CHAT challenge reuses one generative call and records only current CHAT evidence', async () => {
+    const keyScope = setupAutoHealth()
+    let generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return freeCatalog()
+      if (String(url).endsWith('/chat/completions')) {
+        generations++
+        expect(String(init?.body)).toContain('6 multiplied by 7')
+        expect(String(init?.body)).not.toContain('اكتب: ok')
+        return response('{"probe":true,"value":42}')
+      }
+      throw new Error('unexpected fetch')
+    }) as any
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(result.checked).toBe(1)
+    expect(generations).toBe(1)
+    expect(result.results[0]).toMatchObject({ ok: true, chatChallengePassed: true })
+    const saved = JSON.parse(values.get(readinessKey) || '{}')
+    expect(saved.state).toBe('READY')
+    expect(saved.source).toBe('health')
+    expect(saved.keyScope).toBe(keyScope)
+    expect(saved.checks).toEqual({ CHAT: saved.at })
+    expect(saved.checks.CHAT).toBeGreaterThan(0)
+    expect(JSON.stringify(result)).not.toContain('keyFingerprint')
+  })
+
+  test('generic ok in AUTO is a response but not task success, invalidates CHAT alone', async () => {
+    const keyScope = setupAutoHealth()
+    const at = Date.now() - 500
+    values.set(readinessKey, JSON.stringify({ ...verdict('READY', 'task', at, undefined, keyScope), checks: { CHAT: at, ANALYSIS: at } }))
+    let generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) return freeCatalog()
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('ok') }
+      throw new Error('unexpected fetch')
+    }) as any
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(generations).toBe(1)
+    expect(result.results[0]).toMatchObject({ ok: true, chatChallengePassed: false })
+    expect(JSON.parse(values.get(readinessKey) || '{}').checks).toEqual({ CHAT: 0, ANALYSIS: at })
+  })
+
+  test('active quota and payment block do not run a health challenge or mutate readiness', async () => {
+    const keyScope = setupAutoHealth()
+    let generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) return freeCatalog()
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('{"probe":true,"value":42}') }
+      throw new Error('unexpected fetch')
+    }) as any
+    for (const state of ['PAYMENT_REQUIRED', 'QUOTA'] as const) {
+      const blocked = JSON.stringify(verdict(state, 'task', Date.now() - 100, undefined, keyScope))
+      values.set(readinessKey, blocked)
+      const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+      expect(result.checked).toBe(0)
+      expect(result.results[0].skipped).toBe('ACTIVE_BLOCK')
+      expect(values.get(readinessKey)).toBe(blocked)
+    }
+    expect(generations).toBe(0)
+  })
+
+  test('concurrent payment block survives the later successful health response', async () => {
+    const keyScope = setupAutoHealth()
+    let blocked = ''
+    let generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) return freeCatalog()
+      if (String(url).endsWith('/chat/completions')) {
+        generations++
+        blocked = JSON.stringify(verdict('PAYMENT_REQUIRED', 'task', Date.now(), undefined, keyScope))
+        values.set(readinessKey, blocked)
+        return response('{"probe":true,"value":42}')
+      }
+      throw new Error('unexpected fetch')
+    }) as any
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(generations).toBe(1)
+    expect(result.results[0].chatChallengePassed).toBe(true)
+    expect(values.get(readinessKey)).toBe(blocked)
+  })
+
+  test('a failed health check on one key does not revoke the qualified model on another key', async () => {
+    const a = 'test-health-key-a', b = 'test-health-key-b'
+    process.env.GROQ_API_KEYS = `${a},${b}`
+    values.set('AI_AUTO_MODE_ENABLED', 'true')
+    values.set('AI_PAID_USAGE_MODE', 'off')
+    const keyScope = readinessKeyScope([a, b])!
+    const at = Date.now() - 500
+    const previous = JSON.stringify({ ...verdict('READY', 'task', at, undefined, keyScope), checks: { CHAT: at } })
+    values.set(readinessKey, previous)
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: healthModel, score: 1, costTier: 'free', costEvidence: 'free_flag' }]))
+    let failedKey = '', healthCalls = 0, taskCalls = 0
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return freeCatalog()
+      if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected fetch')
+      const auth = new Headers(init?.headers).get('authorization') || ''
+      if (String(init?.body).includes('6 multiplied by 7')) {
+        healthCalls++; failedKey = auth
+        return Response.json({ error: { message: 'unauthorized' } }, { status: 401 })
+      }
+      taskCalls++
+      if (auth === failedKey) return Response.json({ error: { message: 'unauthorized' } }, { status: 401 })
+      return response('{"ok":true}')
+    }) as any
+    const result = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: healthModel })
+    expect(result.results[0].ok).toBe(false)
+    expect(healthCalls).toBe(1)
+    expect(values.get(readinessKey)).toBe(previous)
+    const answer = await textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'synthetic health test', history: [{ role: 'user', text: 'student task' }], deadlineMs: Date.now() + 10000 })
+    expect(JSON.parse(answer)).toEqual({ ok: true })
+    expect(taskCalls).toBeGreaterThan(0)
   })
 
   test('health list shows the first 40 rows across all providers, not just the current one', () => {

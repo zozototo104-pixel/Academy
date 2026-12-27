@@ -51,6 +51,8 @@ export interface AutoCandidate {
   score?: number
   // Catalog metadata only. Admin policy is applied again at request time.
   costTier?: 'free' | 'paid' | 'unknown'
+  // Legacy rankings could infer 'free' from a model name alone.
+  costEvidence?: ModelCapability['costEvidence']
   // Transient, derived from the current purpose's verified observations.
   availability?: 'worked' | 'passed' | 'failed'
   readiness?: Readiness
@@ -84,12 +86,17 @@ export function readLastSuccess(raw?: string) {
 }
 
 export function autoCostTier(candidate: AutoCandidate, providerTier: string | undefined, paidModels: ReadonlySet<string>, compatTier?: string): AutoTier {
+  if (candidate.costEvidence === 'unverified') return 'unknown'
   const tier = providerTier?.toLowerCase()
   const compat = candidate.provider === 'OPENAI_COMPAT' ? compatTier?.toLowerCase() : undefined
   if (tier === 'paid' || compat === 'paid' || candidate.costTier === 'paid' || paidModels.has(candidate.model.toLowerCase())) return 'paid'
-  return tier === 'free' || compat === 'free' || candidate.costTier === 'free' ? 'free' : 'unknown'
+  const catalogFree = candidate.costTier === 'free' &&
+    (candidate.costEvidence === 'zero_price' || candidate.costEvidence === 'free_flag')
+  return tier === 'free' || compat === 'free' || catalogFree ? 'free' : 'unknown'
 }
 
+// The monitoring view also sorts catalog-only rows. Execution filters
+// unknown prices before resolving preferences and again before batching.
 export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[] {
   if (mode === 'off') return ['free', 'unknown']
   return mode === 'critical_first' && critical ? ['paid', 'free', 'unknown'] : ['free', 'unknown', 'paid']
@@ -118,8 +125,10 @@ export function autoBatches<P extends string>(
   const groups = new Map<number, Map<P, AutoCandidate[]>>()
   const now = Date.now()
   for (const c of candidates) {
-    if (c.readiness && c.readiness.state !== 'READY') continue
-    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier || 'unknown')) continue
+    if (c.costTier !== 'free' && c.costTier !== 'paid') continue
+    if (c.availability === 'failed' || c.readiness?.state !== 'READY' ||
+        !(c.readiness.at <= now && c.readiness.until > now)) continue
+    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier)) continue
     const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
       (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))
     const rank = autoPriority(c, order, pinned)
@@ -246,6 +255,7 @@ export function parseAutoRanking(raw: unknown): AutoCandidate[] {
       model: String(row.model),
     }
     if (row.costTier === 'paid' || row.costTier === 'free') candidate.costTier = row.costTier
+    if (row.costEvidence === 'zero_price' || row.costEvidence === 'free_flag' || row.costEvidence === 'unverified') candidate.costEvidence = row.costEvidence
     const score = Number((row as unknown as Record<string, unknown>).score)
     if (Number.isFinite(score)) candidate.score = score
     // Score breakdown, when the stored row carries one: six 0..1 numbers.
@@ -414,6 +424,10 @@ export function resolveAutoCandidates(input: ResolveAutoCandidatesInput): Resolv
     }
     if (paidBlocked.has(candidate.model.toLowerCase())) {
       excludedReasons.push(`${candidate.provider}:${candidate.model} PAID_BLOCKED`)
+      return false
+    }
+    if (candidate.costTier !== 'free' && candidate.costTier !== 'paid') {
+      excludedReasons.push(candidate.provider + ':' + candidate.model + ' COST_UNKNOWN')
       return false
     }
     return true
@@ -937,6 +951,7 @@ export interface ScoreComponents {
 
 export interface ScoredModel {
   costTier?: AutoTier
+  costEvidence?: ModelCapability['costEvidence']
   provider: string
   model: string
   score: number
@@ -1067,7 +1082,10 @@ export function scoreModelForTask(input: ScoreModelInput): ScoredModel {
   const score = Math.round((quality * weights.quality + recentRate * weights.recentSuccess
     + adherence * weights.adherence + latency * weights.latency
     + quota * weights.quota + cost * weights.cost) * 1000) / 1000
-  const base: ScoredModel = { provider, model, score, components, balance: 'unknown', costTier: input.capability?.costTier }
+  const base: ScoredModel = {
+    provider, model, score, components, balance: 'unknown',
+    costTier: input.capability?.costTier, costEvidence: input.capability?.costEvidence,
+  }
   // Exclusions, in the order an admin reads them: safety first
   // (verifier exclusion), then capability, context, quota, paid, health.
   if ((input.excludeProviders || []).map((p) => String(p).toUpperCase()).includes(provider)) {
@@ -1136,6 +1154,7 @@ export function buildAutoRankingPayload(args: {
       model: m.model,
       score: m.score,
       components: m.components,
+      ...(m.costEvidence ? { costEvidence: m.costEvidence } : {}),
       ...(m.costTier && m.costTier !== 'unknown' ? { costTier: m.costTier } : {}),
       ...(m.excludedReason ? { excludedReason: m.excludedReason } : {}),
     })),

@@ -1,11 +1,12 @@
 import { createHash } from 'crypto'
-import { failureState, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { evaluateProbeResponse } from './ai-capability-probes'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
-import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
+import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isAutoRankingStale, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
 
@@ -424,6 +425,8 @@ type ModelCapability = {
   pdf?: boolean; ocr?: boolean; academic?: boolean; extraction?: boolean;
   enrichment?: boolean; audit?: boolean; tools?: boolean; voice?: boolean;
   maxOutputTokens?: number; costTier?: 'free' | 'paid' | 'unknown';
+  costEvidence?: 'zero_price' | 'free_flag' | 'unverified';
+  healthFreeEvidence?: 'zero_price' | 'free_flag';
   inferred?: boolean;
 }
 export type { ModelCapability }
@@ -439,10 +442,14 @@ type FreeModelsCacheEntry = {
   discoveredAt?: number; lastError?: string; retired?: string[]; renamed?: Record<string, string>; missedCounts?: Record<string, number>;
 }
 const freeModelsCache = new Map<string, FreeModelsCacheEntry>()
+// A per-call observation, not the shared or persistent discovery cache.
+// It is emitted only by a successful network fetch using the supplied key.
+type HealthCatalogCapture = (entry: FreeModelsCacheEntry) => void
 
 type TextAiSettingStore = {
   read(keys: string[]): Promise<Record<string, string>>
   write(key: string, value: string): Promise<void>
+  compareAndSet?(key: string, expected: string, value: string): Promise<boolean>
   delete?(key: string): Promise<void>
   increment?(key: string, amount: number): Promise<number>
   scan?(prefix: string): Promise<Record<string, string>>
@@ -470,6 +477,16 @@ function defaultSettingStore(): TextAiSettingStore {
     async write(key, value) {
       if (!hasDatabaseUrl()) return
       await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+    },
+    async compareAndSet(key, expected, value) {
+      if (!hasDatabaseUrl()) return false
+      if (expected) return (await db.setting.updateMany({ where: { key, value: expected }, data: { value } })).count === 1
+      return (await db.$executeRaw`
+        INSERT INTO "Setting" ("key", "value", "updatedAt")
+        VALUES (${key}, ${value}, NOW())
+        ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = NOW()
+        WHERE "Setting"."value" = ${expected}
+      `) === 1
     },
     async delete(key) {
       if (!hasDatabaseUrl()) return
@@ -1424,6 +1441,8 @@ async function settings(preserveDbError = false) {
     // code — the ranking only wins at call time, when ON.
     autoMode: isAutoModeEnabled(rows[AI_AUTO_MODE_ENABLED_KEY] || env(AI_AUTO_MODE_ENABLED_KEY)),
     autoConfig: parseAutoModeConfig(rows[AI_AUTO_MODE_CONFIG_KEY] || env(AI_AUTO_MODE_CONFIG_KEY) || ''),
+    autoRankingDates: Object.fromEntries(AUTO_PURPOSES.map(purpose =>
+      [purpose, parseAutoRankingPayload(rows[autoRankingKey(purpose)]).computedAt])),
     autoRankings: Object.fromEntries(
       // Step 7h: a live/TTS model id can never enter text routing, even
       // if a stored ranking row lists one — it is dropped here, at the
@@ -1871,14 +1890,6 @@ function capabilityFromModelRow(row: any): ModelCapability {
   } else vision = false
   // Step 4 — further flags, each from explicit provider metadata only.
   // No name heuristic feeds these: a name is never proof of a capability.
-  const pricing = row?.pricing ?? row?.price ?? row?.cost
-  const pricedFields = pricing && typeof pricing === 'object' && !Array.isArray(pricing)
-    ? [pricing.prompt ?? pricing.input ?? pricing.prompt_tokens ?? pricing.input_tokens,
-       pricing.completion ?? pricing.output ?? pricing.completion_tokens ?? pricing.output_tokens]
-    : []
-  const costTier: ModelCapability['costTier'] = pricedFields.length && pricedFields.every((v: unknown) => v !== undefined)
-    ? (pricedFields.every((v: unknown) => zeroish(v)) ? 'free' : 'paid')
-    : (modelId(row).endsWith(':free') || row?.is_free === true || row?.free === true ? 'free' : 'unknown')
   const maxOutputTokens = Number(row?.max_output_tokens ?? row?.max_completion_tokens ?? capsObj?.max_output_tokens ?? NaN)
   return {
     contextLength: Number.isFinite(contextLength) ? contextLength : undefined,
@@ -1895,7 +1906,8 @@ function capabilityFromModelRow(row: any): ModelCapability {
     tools: boolCap('tools') === true || boolCap('function_calling') === true || supportedParameters.some((p) => /^(tools|function_calling|tool_choice)$/i.test(p)) ? true : undefined,
     voice: boolCap('voice') === true ? true : undefined,
     maxOutputTokens: Number.isFinite(maxOutputTokens) ? maxOutputTokens : undefined,
-    costTier,
+    ...catalogCost(row),
+    healthFreeEvidence: healthFreeEvidenceFromCatalog(row),
     inferred,
   }
 }
@@ -1910,6 +1922,44 @@ function zeroish(value: unknown): boolean {
   return Number.isFinite(n) && n === 0
 }
 
+const explicitlyZero = (value: unknown) => typeof value === 'number'
+  ? Number.isFinite(value) && value === 0
+  : typeof value === 'string' && /^(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/i.test(value.trim())
+
+// AUTO requires explicit evidence. Legacy name heuristics below are
+// confined to catalog discovery and never authorize a completion.
+function catalogCost(row: any): Pick<ModelCapability, 'costTier' | 'costEvidence'> {
+  const pricing = row?.pricing ?? row?.price ?? row?.cost
+  const denied = row?.free === false || row?.is_free === false
+  const unverified = { costTier: 'unknown', costEvidence: 'unverified' } as const
+  if (pricing == null) {
+    if (denied) return unverified
+    return row?.free === true || row?.is_free === true
+      ? { costTier: 'free', costEvidence: 'free_flag' } : { costTier: 'unknown' }
+  }
+  if (typeof pricing !== 'object' || Array.isArray(pricing)) return unverified
+  const input = pricing.prompt ?? pricing.input ?? pricing.prompt_tokens ?? pricing.input_tokens
+  const output = pricing.completion ?? pricing.output ?? pricing.completion_tokens ?? pricing.output_tokens
+  // Require both token prices and account for request or modality fees.
+  const charges = [input, output, ...Object.values(pricing)]
+  const positive = (v: unknown) => (typeof v === 'number' ||
+    (typeof v === 'string' && /^(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim()))) &&
+    Number.isFinite(Number(v)) && Number(v) > 0
+  if (!charges.every(v => explicitlyZero(v) || positive(v))) return unverified
+  if (charges.some(positive)) return { costTier: 'paid' }
+  return denied ? unverified : { costTier: 'free', costEvidence: 'zero_price' }
+}
+
+// The health button uses the same strict pricing evidence as discovery.
+function healthFreeEvidenceFromCatalog(row: unknown): ModelCapability['healthFreeEvidence'] {
+  const cost = catalogCost(row)
+  return cost.costTier === 'free' && (cost.costEvidence === 'zero_price' || cost.costEvidence === 'free_flag') ? cost.costEvidence : undefined
+}
+
+export function __testHealthFreeEvidenceFromCatalogForTests(row: unknown) {
+  return healthFreeEvidenceFromCatalog(row)
+}
+
 function strictlyFreeCustomModel(row: any, id: string): boolean {
   if (!id) return false
   // Explicit pricing always outranks free labels and model-name suffixes.
@@ -1919,9 +1969,6 @@ function strictlyFreeCustomModel(row: any, id: string): boolean {
     if (typeof publishedPrice !== 'object' || Array.isArray(publishedPrice)) return false
     const input = publishedPrice.prompt ?? publishedPrice.input ?? publishedPrice.prompt_tokens ?? publishedPrice.input_tokens
     const output = publishedPrice.completion ?? publishedPrice.output ?? publishedPrice.completion_tokens ?? publishedPrice.output_tokens
-    const explicitlyZero = (value: unknown) => typeof value === 'number'
-      ? Number.isFinite(value) && value === 0
-      : typeof value === 'string' && /^(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/i.test(value.trim())
     return explicitlyZero(input) && explicitlyZero(output)
   }
   return id.endsWith(':free') || /(^|[-_/:])free($|[-_/:])/.test(id) || row?.is_free === true || row?.free === true
@@ -2131,7 +2178,7 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
 
 type AutoCatalogObserver = (id: string, raw: Record<string, unknown>) => void
 
-async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
+async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
   const normalizedBaseUrl = provider === 'OPENAI_COMPAT'
     ? normalizeOpenAiCompatibleBaseUrl(baseUrl)
     : (baseUrl || '').replace(/\/$/, '')
@@ -2174,7 +2221,9 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
         : rows
     const models = orderedRows.map(({ id }) => id)
     const capabilities = Object.fromEntries(orderedRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels(provider, normalizedBaseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined }
+    freeModelsCache.set(cacheKeyForFreeModels(provider, normalizedBaseUrl, key), observed)
+    capture?.(observed)
     return { models, discoveryOk: true, sourceCount }
   } catch {
     return { models: [], discoveryOk: false, sourceCount: 0, lastError: 'DISCOVERY_ERROR' }
@@ -2201,7 +2250,7 @@ function isGroqTextChatModel(row: any): boolean {
   return true
 }
 
-async function fetchGroqTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchGroqTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('GROQ', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2217,7 +2266,9 @@ async function fetchGroqTextModels(baseUrl: string, key?: string): Promise<strin
       .filter(({ id }) => validModelName(id))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('GROQ', baseUrl, key), { at: Date.now(), models, capabilities })
+    const observed = { at: Date.now(), models, capabilities }
+    freeModelsCache.set(cacheKeyForFreeModels('GROQ', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] groq models discovered', { count: models.length })
     return models
   } catch {
@@ -2241,7 +2292,7 @@ export async function __testGroqTextModelsWithFallbackForTests(baseUrl: string, 
 // credit-based rather than price-zero.
 const MISTRAL_CHAT_MODEL_PATTERN = /^(mistral-(large|medium|small)|codestral|ministral|open-mistral|open-mixtral)/
 
-async function fetchMistralTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchMistralTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('MISTRAL', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2258,7 +2309,9 @@ async function fetchMistralTextModels(baseUrl: string, key?: string): Promise<st
       .filter(({ id }) => validModelName(id))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('MISTRAL', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('MISTRAL', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] mistral models discovered', { count: models.length })
     return models
   } catch {
@@ -2289,7 +2342,7 @@ const APINEX_SUBSCRIPTION_ONLY_MODELS = new Set([
   'free/kimi-k2.8',
 ])
 
-async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver): Promise<string[]> {
+async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('APINEX', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2310,7 +2363,9 @@ async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: Au
       })
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('APINEX', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('APINEX', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] apinex models discovered', { count: models.length })
     return models
   } catch {
@@ -2327,7 +2382,7 @@ export async function __testDiscoverApinexTextModelsForTests(baseUrl: string, ke
 // came only from the coded static lists. Each now reads its own live catalog
 // through the same cache as the gateways; the static list stays as the
 // fallback when discovery fails or returns nothing (modelFallbacks).
-async function fetchGeminiTextModels(key?: string): Promise<string[]> {
+async function fetchGeminiTextModels(key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
   if (!key) return []
   try {
     const response = await fetchWithTimeout('GEMINI', `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`, {
@@ -2341,7 +2396,9 @@ async function fetchGeminiTextModels(key?: string): Promise<string[]> {
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('GEMINI', '', key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('GEMINI', '', key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] gemini models discovered', { count: models.length })
     return models
   } catch {
@@ -2353,7 +2410,7 @@ export async function __testDiscoverGeminiTextModelsForTests(key?: string): Prom
   return fetchGeminiTextModels(key)
 }
 
-async function fetchAnthropicTextModels(key?: string): Promise<string[]> {
+async function fetchAnthropicTextModels(key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
   if (!key) return []
   try {
     const response = await fetchWithTimeout('ANTHROPIC', 'https://api.anthropic.com/v1/models?limit=100', {
@@ -2367,7 +2424,9 @@ async function fetchAnthropicTextModels(key?: string): Promise<string[]> {
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('ANTHROPIC', '', key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('ANTHROPIC', '', key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] anthropic models discovered', { count: models.length })
     return models
   } catch {
@@ -2383,7 +2442,7 @@ export async function __testDiscoverAnthropicTextModelsForTests(key?: string): P
 // realtime, search, legacy completions). Discovery keeps only first-party
 // chat families and drops fine-tunes and non-chat variants explicitly; the
 // shared text-like filter and the health ordering do the rest.
-async function fetchOpenAiTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchOpenAiTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('OPENAI', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2399,7 +2458,9 @@ async function fetchOpenAiTextModels(baseUrl: string, key?: string): Promise<str
       .filter(({ id }) => !/^ft:/i.test(id) && !/audio|realtime|image|tts|transcribe|search|instruct/i.test(id))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('OPENAI', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('OPENAI', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] openai models discovered', { count: models.length })
     return models
   } catch {
@@ -2447,13 +2508,14 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings, preserveDbE
   return keys[0]
 }
 
-async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean }): Promise<string[]> {
+async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean; healthDiscovery?: { key: string; capture: HealthCatalogCapture } }): Promise<string[]> {
   const baseUrl = baseFor(s, provider)
-  const key = await discoveryKey(provider, s, opts?.preserveDbError)
+  const key = opts?.healthDiscovery?.key ?? await discoveryKey(provider, s, opts?.preserveDbError)
+  const capture = opts?.healthDiscovery?.capture
   const cacheKey = cacheKeyForFreeModels(provider, baseUrl, key)
   const now = Date.now()
   const cached = freeModelsCache.get(cacheKey)
-  if (cached && now - cached.at < freeModelsMemoryCacheMs(provider)) return cached.models
+  if (cached && !opts?.forceRefresh && now - cached.at < freeModelsMemoryCacheMs(provider)) return cached.models
   // Previous persistent catalog (stale or absent): the transient-failure
   // rule and the retirement reconciler both read from it. It is captured
   // BEFORE the fetch so a failed fetch can restore it verbatim.
@@ -2514,17 +2576,17 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       models = []
     }
   } else if (provider === 'GEMINI') {
-    models = await fetchGeminiTextModels(key)
+    models = await fetchGeminiTextModels(key, capture)
   } else if (provider === 'ANTHROPIC') {
-    models = await fetchAnthropicTextModels(key)
+    models = await fetchAnthropicTextModels(key, capture)
   } else if (provider === 'OPENAI') {
-    models = await fetchOpenAiTextModels(baseUrl, key)
+    models = await fetchOpenAiTextModels(baseUrl, key, capture)
   } else if (provider === 'GROQ') {
-    models = await fetchGroqTextModels(baseUrl, key)
+    models = await fetchGroqTextModels(baseUrl, key, capture)
   } else if (provider === 'MISTRAL') {
-    models = await fetchMistralTextModels(baseUrl, key)
+    models = await fetchMistralTextModels(baseUrl, key, capture)
   } else if (provider === 'APINEX') {
-    models = await fetchApinexTextModels(baseUrl, key, opts?.observe)
+    models = await fetchApinexTextModels(baseUrl, key, opts?.observe, capture)
   } else if (isCustomTextAiProviderId(provider) || discoveryAdapterFor(provider)) {
     const adapter = discoveryAdapterFor(provider)
     if (adapter?.kind === 'static') {
@@ -2534,7 +2596,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: 0 })
     } else {
       const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
-      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe)
+      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe, capture)
       genericResult = result
       models = result.models
     }
@@ -2624,15 +2686,11 @@ export async function refreshDiscoveryForProvider(providerValue: unknown, forAut
     if (raw.is_free === false || raw.free === false || raw.active === false || raw.enabled === false) return
     if (s.autoPaidModels.has(id.toLowerCase()) || s.providerTiers[concrete] === 'PAID' ||
         (concrete === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')) return
-    const prices = raw.pricing ?? raw.price ?? raw.cost
-    // No marker is needed for explicit zero prices or an administrator's
-    // FREE account. Missing prices alone never prove that a call is free.
-    if (prices != null && !strictlyFreeCustomModel(raw, id)) return
     const capability = capabilityFromModelRow(raw)
     if (capability.costTier === 'paid') return
-    const accountFree = s.providerTiers[concrete] === 'FREE' ||
-      (concrete === 'OPENAI_COMPAT' && s.autoCompatTier?.toUpperCase() === 'FREE')
-    if (accountFree || capability.costTier === 'free') extra.set(id, capability)
+    // Preserve unpriced text models in AUTO inventory. Price and health
+    // are resolved independently downstream. Manual lists stay unchanged.
+    extra.set(id, capability)
   } : undefined
   const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError })
   const entry = freeModelsCache.get(cacheKey)
@@ -2769,13 +2827,21 @@ function modelHealthKey(provider: string, model: string): string {
   return `AI_MODEL_HEALTH:${provider}:${model}`
 }
 
-type ModelHealth = { ok: boolean; latencyMs?: number; checkedAt?: string; status?: number; error?: string }
+type ModelHealth = { ok: boolean; latencyMs?: number; checkedAt?: string; status?: number; error?: string;
+  keyScope?: string; keyFingerprint?: string; freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
+
+type PublicModelHealth = Omit<ModelHealth, 'keyScope' | 'keyFingerprint'>
 
 function parseModelHealth(raw: unknown): ModelHealth | null {
   try {
     const parsed = JSON.parse(String(raw || '{}'))
     if (typeof parsed.ok !== 'boolean') return null
-    return { ok: parsed.ok, latencyMs: Number(parsed.latencyMs || 0) || undefined, checkedAt: String(parsed.checkedAt || ''), status: Number(parsed.status || 0) || undefined, error: String(parsed.error || '').slice(0, 240) }
+    return { ok: parsed.ok, latencyMs: Number(parsed.latencyMs || 0) || undefined, checkedAt: String(parsed.checkedAt || ''), status: Number(parsed.status || 0) || undefined, error: String(parsed.error || '').slice(0, 240),
+      keyScope: typeof parsed.keyScope === 'string' ? parsed.keyScope : undefined,
+      keyFingerprint: typeof parsed.keyFingerprint === 'string' ? parsed.keyFingerprint : undefined,
+      freeEvidence: parsed.freeEvidence === 'zero_price' || parsed.freeEvidence === 'free_flag' ? parsed.freeEvidence : undefined,
+      catalogCheckedAt: typeof parsed.catalogCheckedAt === 'string' ? parsed.catalogCheckedAt : undefined,
+      chatChallengePassed: typeof parsed.chatChallengePassed === 'boolean' ? parsed.chatChallengePassed : undefined }
   } catch {
     return null
   }
@@ -2784,7 +2850,7 @@ function parseModelHealth(raw: unknown): ModelHealth | null {
 function recentFailedHealth(health: ModelHealth | null): boolean {
   if (!health || health.ok) return false
   const checkedAt = Date.parse(String(health.checkedAt || ''))
-  if (!Number.isFinite(checkedAt) || Date.now() - checkedAt >= 30 * 60 * 1000) return false
+  if (!Number.isFinite(checkedAt) || checkedAt > Date.now() || Date.now() - checkedAt >= 30 * 60 * 1000) return false
   const status = Number(health.status || 0)
   const error = String(health.error || '').toLowerCase()
   if (/empty_response|timeout|deadline|provider_timeout|timed out/.test(error)) return false
@@ -2803,11 +2869,19 @@ export function __testApplyRecentFailedHealthSkip(models: string[], failedModels
   return filtered.length ? filtered : models
 }
 
-async function readModelHealth(provider: ConcreteProvider, models: string[]): Promise<Map<string, ModelHealth | null>> {
+function healthForCurrentKeys(health: ModelHealth | null, keys: string[]): ModelHealth | null {
+  if (!health) return null
+  if (health.keyScope && health.keyScope !== readinessKeyScope(keys)) return null
+  // A failed probe of one key is not evidence all other keys are unavailable.
+  if (!health.ok && health.keyFingerprint && keys.length > 1) return null
+  return health
+}
+
+async function readModelHealth(provider: ConcreteProvider, models: string[], activeKeys: string[]): Promise<Map<string, ModelHealth | null>> {
   try {
     const keys = models.map((model) => modelHealthKey(provider, model))
     const rows = await settingStore().read(keys)
-    return new Map(models.map((model) => [model, parseModelHealth(rows[modelHealthKey(provider, model)])]))
+    return new Map(models.map((model) => [model, healthForCurrentKeys(parseModelHealth(rows[modelHealthKey(provider, model)]), activeKeys)]))
   } catch {
     return new Map(models.map((model) => [model, null]))
   }
@@ -3337,10 +3411,14 @@ export function __testHealthCheckMaxOutputTokensForTests(provider: Exclude<TextA
   return healthCheckMaxOutputTokens(provider, model)
 }
 
-export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[] } = {}): Promise<{ checked: number; results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }> }> {
+type HealthCheckResult = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string;
+  skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE';
+  freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
+
+export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[] } = {}): Promise<{ checked: number; results: HealthCheckResult[] }> {
   const s = await settings()
   const deadlineMs = Date.now() + Math.max(5_000, Math.min(120_000, opts.maxMs || 120_000))
-  const results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }> = []
+  const results: HealthCheckResult[] = []
   const selectedProvider = opts.provider?.trim().toUpperCase()
   const selectedModel = opts.model?.trim()
   if (selectedModel && !selectedProvider) throw new Error('المزود مطلوب')
@@ -3352,37 +3430,122 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
   for (const provider of providers) {
     if (selectedProvider && provider !== selectedProvider) continue
     if (Date.now() >= deadlineMs - 1000) break
-    const key = providerKeys(s, provider)[0]
-    if (!key) continue
-    for (const model of opts.models ? [...new Set(opts.models)] : selectedModel ? [selectedModel] : (await modelFallbacks(s, provider, 'GENERAL', false)).slice(0, 3)) {
+    const key = await discoveryKey(provider, s)
+    // Pin the actual key for the fetch and the generation; the capture is
+    // private to this invocation and never populated by a cached/fallback row.
+    const discoveryStarted = Date.now()
+    const observation: { catalog?: FreeModelsCacheEntry } = {}
+    const inventory = key ? await liveFreeModels(provider, s, {
+      forceRefresh: true,
+      healthDiscovery: { key, capture: entry => { observation.catalog = entry } },
+    }) : []
+    const catalog = observation.catalog
+    const selected = modelFor(s, provider)
+    const candidates = [...new Set([...(selected && !/(^|\/|-)auto$/i.test(selected) ? [selected] : []),
+      ...(inventory.length ? inventory : staticTextModelsForProvider(provider, s))])].filter(modelCapabilityAllowed)
+    const models = opts.models ? [...new Set(opts.models)] : selectedModel ? [selectedModel] :
+      (await orderModelsByHealth(provider, sortModelsByFamily(s, provider, candidates, 'GENERAL'), 'GENERAL', false)).slice(0, 3)
+    for (const model of models) {
+      if (Date.now() >= deadlineMs - 1000) break
+      if (!key) { results.push({ provider, model, ok: false, skipped: 'NO_KEY', error: 'لا يوجد مفتاح لهذا المزود' }); continue }
+      const freeEvidence = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs && catalog.models.includes(model)
+        ? catalog.capabilities?.[model]?.healthFreeEvidence : undefined
+      if (!freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) !== 'free') {
+        results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: 'لم يثبت سعر مجاني لهذا المفتاح والنموذج من كتالوج المزود' })
+        continue
+      }
+      const keyScope = readinessKeyScope(providerKeys(s, provider))
+      const identity = { provider, model, keyScope }
+      const keyFingerprint = createHash('sha256').update(key).digest('hex')
+      const catalogCheckedAt = new Date(catalog!.at).toISOString()
+      // Re-read the active settings immediately before dispatch so a key
+      // rotation or paid policy change during discovery cannot reuse evidence.
+      const active = await settings(true)
+      const activeKeys = providerKeys(active, provider)
+      if (!keyScope || !activeKeys.includes(key) || readinessKeyScope(activeKeys) !== keyScope || baseFor(active, provider) !== baseFor(s, provider)) {
+        results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
+        continue
+      }
+      if (autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free') {
+        results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: 'تغير تصنيف كلفة النموذج أثناء الفحص' })
+        continue
+      }
+      if (active.autoMode) {
+        try {
+          const current = (await loadVerdicts(settingStore(), [identity])).get(readinessKey(identity))
+          if (current && current.state !== 'READY') {
+            results.push({ provider, model, ok: false, skipped: 'ACTIVE_BLOCK', error: 'حظر تنفيذ نشط؛ لم يُستدعَ النموذج' })
+            continue
+          }
+        } catch {
+          results.push({ provider, model, ok: false, skipped: 'READINESS_UNAVAILABLE', error: 'تعذر التحقق من حكم الجاهزية' })
+          continue
+        }
+      }
       if (Date.now() >= deadlineMs - 1000) break
       const started = Date.now()
       try {
         const healthTimeoutMs = (provider === 'GEMINI' && /(?:3\.8|pro)/i.test(model)) || (provider === 'CUSTOM_421999B38709' && healthCheckMaxOutputTokens(provider, model) === 1024) ? 30_000 : 15_000
-        await callProvider(provider, s, key, model, { system: 'أجب بكلمة واحدة.', history: [{ role: 'user', text: 'اكتب: ok' }], maxOutputTokens: healthCheckMaxOutputTokens(provider, model), timeoutMs: healthTimeoutMs, deadlineMs: Math.min(Date.now() + healthTimeoutMs, deadlineMs) })
-        const result = { provider, model, ok: true, latencyMs: Date.now() - started }
+        // Reuse the SAME single generative request, not a second health call.
+        // This matches the CHAT task preflight's synthetic arithmetic/JSON
+        // contract, rather than treating an arbitrary reply of "ok" as evidence.
+        const probe = (await import('./ai-auto-refresh')).taskProbe('CHAT')
+        const maxOutputTokens = healthCheckMaxOutputTokens(provider, model)
+        const answer = await callProvider(provider, active, key, model, {
+          system: active.autoMode ? 'Answer the prompt exactly as instructed, with nothing else.' : 'أجب بكلمة واحدة.',
+          history: [{ role: 'user', text: active.autoMode ? probe.prompt : 'اكتب: ok' }],
+          maxOutputTokens: active.autoMode ? Math.max(128, maxOutputTokens) : maxOutputTokens,
+          ...(active.autoMode ? { json: true } : {}),
+          timeoutMs: healthTimeoutMs, deadlineMs: Math.min(Date.now() + healthTimeoutMs, deadlineMs),
+        })
+        const chatChallengePassed = active.autoMode ? evaluateProbeResponse('json', { ok: true, text: answer }, probe).pass : undefined
+        const result = { provider, model, ok: active.autoMode ? !!answer.trim() : /^ok[.!]?$/i.test(answer.trim()),
+          latencyMs: Date.now() - started, freeEvidence, catalogCheckedAt, chatChallengePassed }
         results.push(result)
-        await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString() }))
+        // Persistence failure must not be interpreted as a second failed
+        // model attempt, or create readiness without its actual-key evidence.
+        try {
+          await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString(), keyScope, keyFingerprint }))
+          // CAS rejects newer negative observations and active blocks and
+          // merges task evidence. A contract-invalid CHAT response invalidates
+          // only CHAT. Generic/manual or skipped checks do not change it.
+          if (chatChallengePassed !== undefined && result.ok) {
+            await saveVerdict(settingStore(), identity, {
+              ...verdict('READY', 'health', started, undefined, keyScope),
+              checks: { CHAT: chatChallengePassed ? started : 0 },
+            })
+          }
+        } catch { /* No second provider attempt or readiness claim. */ }
       } catch (e: any) {
         const status = Number(e?.status || e?.code || 0) || undefined
         const raw = String(e?.message || e)
-        const error = redactSecrets(isCustomTextAiProviderId(provider) && key ? raw.split(key).join('[redacted]') : raw).slice(0, 240)
+        const error = redactSecrets(raw.split(key).join('[redacted]')).slice(0, 240)
         console.warn('[ai-health] check failed', { provider, model, status, error: error.slice(0, 120) })
-        const result = { provider, model, ok: false, latencyMs: Date.now() - started, status, error }
+        const result = { provider, model, ok: false, latencyMs: Date.now() - started, status, error, freeEvidence, catalogCheckedAt }
         results.push(result)
-        await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString() }))
+        try {
+          await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString(), keyScope, keyFingerprint }))
+        } catch { /* A storage failure is not a provider response. */ }
+        // This health request used one key; it cannot block untested keys.
+        const failedState = active.autoMode && activeKeys.length === 1 ? failureState(status, error) : undefined
+        if (failedState) {
+          const retryAt = Number(e?.retryAt)
+          await saveVerdict(settingStore(), identity, verdict(failedState, 'health', started,
+            Number.isFinite(retryAt) && retryAt > started ? retryAt - started : undefined, keyScope, { status, detail: error }))
+        }
       }
     }
   }
-  return { checked: results.length, results }
+  return { checked: results.filter(row => !row.skipped).length, results }
 }
 
-export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: string; model: string; status: string; health?: ModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>> {
+export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: string; model: string; status: string; health?: PublicModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>> {
   // Keep historical stats in storage, but don't list deleted custom providers
   // as live/healthy models in the administrator's model-health view.
   const registry = await settingStore().read([CUSTOM_AI_PROVIDERS_SETTING])
   const registeredCustomIds = new Set(parseCustomTextAiProviders(registry[CUSTOM_AI_PROVIDERS_SETTING]).map((entry) => entry.id))
   const rows = await settingStore().scan?.('AI_MODEL_') || {}
+  const active = await settings()
   const models = new Map<string, { provider: string; model: string; status?: string; health?: ModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>()
   const ensure = (provider: string, model: string) => {
     const id = `${provider}:${model}`
@@ -3409,7 +3572,24 @@ export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: str
   }
   return [...models.values()]
     .filter((row) => !isCustomTextAiProviderId(row.provider) || registeredCustomIds.has(row.provider))
-    .map((row) => ({ ...row, status: row.status || (recentFailedHealth(row.health || null) ? 'فشل الفحص' : 'شغّال') }))
+    .map((row) => {
+      const keys = providerKeys(active, row.provider as ConcreteProvider)
+      const health = row.health
+      const checkedAt = Date.parse(health?.checkedAt || '')
+      const current = !!health?.keyScope && health.keyScope === readinessKeyScope(keys) &&
+        !!health.keyFingerprint && keys.some(key => createHash('sha256').update(key).digest('hex') === health.keyFingerprint) &&
+        Number.isFinite(checkedAt) && checkedAt <= Date.now() && Date.now() - checkedAt < 24 * 60 * 60_000
+      // The key hashes are internal evidence. The admin API only receives
+      // the observation and its time, never either fingerprint.
+      const visibleHealth: PublicModelHealth | null = current && health ? {
+        ok: health.ok, latencyMs: health.latencyMs, checkedAt: health.checkedAt,
+        status: health.status, error: health.error, freeEvidence: health.freeEvidence,
+        catalogCheckedAt: health.catalogCheckedAt, chatChallengePassed: health.chatChallengePassed,
+      } : null
+      return { ...row, health: visibleHealth,
+        status: row.status || (health && !current ? 'فحص قديم أو بمفتاح سابق' :
+          visibleHealth ? recentFailedHealth(visibleHealth) ? 'فشل الفحص' : visibleHealth.ok ? 'استجاب مفتاح واحد' : 'لم يطابق الفحص' : 'غير مفحوص') }
+    })
 }
 
 export async function textAiDiagnostics(): Promise<TextAiDiagnostics> {
@@ -4691,6 +4871,34 @@ async function buildAutoNoModelError(args: {
   })
 }
 
+// Inventory may change between ranking and dispatch. Never interpret a
+// stale FREE label or an account spend ceiling as fresh price evidence.
+function autoCostTierAtDispatch(s: Settings, provider: ConcreteProvider, model: string, ranked?: Pick<AutoCandidate, 'costTier' | 'costEvidence'>) {
+  const catalog = modelCapabilitiesFor(provider, s, model)
+  const tier = (row?: Pick<AutoCandidate, 'costTier' | 'costEvidence'>) =>
+    autoCostTier({ provider, model, costTier: row?.costTier, costEvidence: row?.costEvidence },
+      s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
+  const observed = [ranked ? tier(ranked) : undefined, catalog ? tier(catalog) : undefined].filter(v => v !== undefined)
+  if (observed.includes('unknown')) return 'unknown'
+  if (observed.includes('paid')) return 'paid'
+  return observed.includes('free') ? 'free' : tier()
+}
+
+function autoProbeCostTier(s: Settings, provider: ConcreteProvider, model: string) {
+  // A known free catalog can qualify a new model before its ranking exists;
+  // a contradictory newer inventory observation cannot be ignored.
+  const ranked = s.autoRankings.CHAT.find(c => c.provider === provider && c.model === model)
+  const catalog = modelCapabilitiesFor(provider, s, model)
+  // Discovery just priced a formerly UNKNOWN model: allow this one free
+  // synthetic test before the new ranking is persisted. Never overrule a
+  // known paid classification, or treat missing pricing as free.
+  if (catalog && ranked &&
+      autoCostTier(ranked, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'unknown' &&
+      autoCostTier({ provider, model, costTier: catalog.costTier, costEvidence: catalog.costEvidence },
+        s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier) === 'free') return 'free'
+  return autoCostTierAtDispatch(s, provider, model, ranked)
+}
+
 export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
@@ -4705,8 +4913,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // one records a "no model" event for Haris to choose on.
   let bootstrapOutcome: AutoNoModelBootstrapSummary | null = null
   let bootstrapConfiguredProviders: string[] = []
+  const computedAt = baseSettings.autoRankingDates[taskPurpose]
+  // Reuse the catalog lease for expired rankings. A deadline-bound live
+  // request never starts an additional sweep of a populated catalog.
+  const stale = computedAt && !effectiveOpts.deadlineMs &&
+    isAutoRankingStale({ computedAt }, baseSettings.autoConfig.refreshIntervalMinutes)
   if (baseSettings.autoMode && !effectiveOpts.skipAutoSelection &&
-    !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !item.excludedReason)) {
+    (stale || !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !item.excludedReason))) {
     try {
       const autoRefresh = await import('./ai-auto-refresh')
       const providers = [...new Set([
@@ -4770,7 +4983,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       .map(candidate => {
         if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
         const provider = candidate.provider as ConcreteProvider
-        const costTier = autoCostTier(candidate, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
+        const costTier = autoCostTierAtDispatch(s, provider, candidate.model, candidate)
         return { ...candidate, costTier, excludedReason: candidate.excludedReason ||
           (costTier === 'paid' && s.paidUsageMode === 'off' ? 'PAID_BLOCKED' : undefined) }
       })
@@ -4807,14 +5020,20 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const store = settingStore()
     const scopedPool = pool.map(c => ({ provider: c.provider, model: c.model, keyScope: providerScope(c.provider) }))
     let records = await loadVerdicts(store, scopedPool)
-    let candidates = pool
+    const withReadiness = () => pool.map(candidate => ({
+      ...candidate, readiness: providerScope(candidate.provider) ? readinessForTask(records.get(readinessKey(candidate)), taskPurpose) : undefined,
+    }))
+    let candidates: typeof pool = withReadiness()
     try {
       const refresh = await import('./ai-auto-refresh')
       const key = refresh.taskPreflightKey(taskPurpose)
-      const free = pool.filter(c => c.costTier === 'free' && !records.has(readinessKey({ provider: c.provider, model: c.model, keyScope: providerScope(c.provider) })))
-      if (bootstrapOutcome?.claimed && free.length && s.autoConfig.probeBudgetPerRun > 0 && !effectiveOpts.deadlineMs) {
+      const free = candidates.filter(c => c.costTier === 'free' && !c.readiness && providerScope(c.provider))
+      if (!candidates.some(c => c.readiness?.state === 'READY' &&
+          (c.costTier === 'free' || s.paidUsageMode === 'critical_first' && taskLevel === 'ACADEMIC_CRITICAL')) && free.length &&
+          s.autoConfig.probeBudgetPerRun > 0 && !effectiveOpts.deadlineMs) {
         await refresh.preflightAutoCandidatesForTask({
-          store, purpose: taskPurpose, candidates: free,
+          store, purpose: taskPurpose, candidates: free, renewMissingEvidence: true,
+          maxModels: s.autoConfig.probeBudgetPerRun,
           callModel: refresh.callFastAutoProbeModel, keyScopeForProvider: providerScope, timeoutMs: 2000,
         })
         records = await loadVerdicts(store, scopedPool)
@@ -4824,13 +5043,18 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const saved = refresh.parseTaskPreflight(observations[key] || '')
       const age = saved ? Date.now() - saved.at : Infinity
       candidates = refresh.orderByTaskPreflight(
-        pool, age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null,
-        readLastSuccess(observations[lastKey]),
+        withReadiness(), age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null,
+        readLastSuccess(observations[lastKey]), taskPurpose,
       )
-    } catch { /* Optional probe evidence never overrides known blocks. */ }
+    } catch (error) {
+      rethrowDbConnectionIfPreserved(error, preserveDbError)
+      // A failed preflight read must not bypass a saved negative.
+      candidates = candidates.filter(c => c.readiness && c.readiness.state !== 'READY')
+    }
     candidates = candidates.filter(candidate => {
-      const record = records.get(readinessKey({ provider: candidate.provider, model: candidate.model, keyScope: providerScope(candidate.provider) }))
-      if (!record || record.state === 'READY') return true
+      const record = candidate.readiness
+      if (!record) return false
+      if (record.state === 'READY') return candidate.availability !== 'failed'
       // A stale catalog entry without credentials has no usable retry time.
       const provider = candidate.provider as ConcreteProvider
       if (providerKeys(s, provider).length && (!visionCall ||
@@ -4838,8 +5062,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         waiting.push(record)
       }
       return false
-    }).map(candidate => ({ ...candidate, readiness: records.get(readinessKey({ provider: candidate.provider, model: candidate.model, keyScope: providerScope(candidate.provider) })) }))
-    if (!candidates.length && waiting.length) throw readinessWaitError(waiting)
+    })
+    if (!candidates.length) {
+      if (waiting.length) throw readinessWaitError(waiting)
+      throw Object.assign(new Error('AI_AUTO_READINESS_REQUIRED'), { code: 'AI_AUTO_READINESS_REQUIRED' })
+    }
     autoResolution.autoCandidates = candidates
     autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
     autoResolution.preferredProviders = [...new Set(candidates.map(({ provider }) => provider))]
@@ -4855,6 +5082,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     ? autoResolution.preferredModels
     : effectiveOpts.restrictToModels
   const probePinnedModels = effectiveOpts.skipAutoSelection ? (effectiveOpts.restrictToModels || []) : []
+  if (effectiveOpts.skipAutoSelection && (probePinnedModels.length !== 1 ||
+      autoProbeCostTier(s, probePinnedModels[0].provider, probePinnedModels[0].model) !== 'free')) {
+    throw Object.assign(new Error('AI_PROBE_NOT_FREE'), { code: 'AI_PROBE_NOT_FREE' })
+  }
   const probePinnedProviders = probePinnedModels.length
     ? [...new Set(probePinnedModels.map((item) => item.provider))] as ConcreteProvider[] : null
   const publicGateways = new Set(['OPENROUTER', 'DEEPINFRA', 'TOGETHER', 'UNOROUTER', 'RELAYROUTER', 'TOPTOOLS', 'OPENAI_COMPAT'])
@@ -4983,6 +5214,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const batches = autoResolution.autoOverride
     ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky)
     : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
+  const readyUntil = autoResolution.autoOverride
+    ? new Map(autoResolution.autoCandidates.map(c => [readinessKey(c), c.readiness?.until]))
+    : null
   const spentSlots = new Map<ConcreteProvider, number>()
   for (const batch of batches) {
     const { provider } = batch
@@ -5027,7 +5261,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const orderedModels = stickyFirst && usableSticky && usableSticky.provider === provider && baseModels.includes(usableSticky.model)
       ? [usableSticky.model, ...baseModels.filter((model) => model !== usableSticky.model)]
       : baseModels
-    const health = await readModelHealth(provider, orderedModels)
+    const health = await readModelHealth(provider, orderedModels, providerKeys(s, provider))
     for (const model of orderedModels) {
       if (recentFailedHealth(health.get(model) || null)) {
         noteNoCandidate(provider, model, 'HEALTH_SKIP')
@@ -5119,6 +5353,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           continue
         }
         if (Number.isFinite(effectiveOpts.deadlineMs || NaN) && Date.now() >= Number(effectiveOpts.deadlineMs)) throw deadlineExceeded()
+        // The initial batch may have consumed the remaining lifetime of
+        // this reserve. Recheck locally before using a slot or reserving spend.
+        if (readyUntil && (readyUntil.get(readinessKey({ provider, model })) ?? 0) <= Date.now()) {
+          noteNoCandidate(provider, model, 'READINESS_EXPIRED')
+          continue modelLoop
+        }
         if (autoResolution.autoOverride && !countedSlot) {
           spentSlots.set(provider, (spentSlots.get(provider) || 0) + 1)
           countedSlot = true
@@ -5153,7 +5393,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             outputText: text,
           })
           if (autoResolution.autoOverride) {
-            await saveVerdict(settingStore(), { provider, model, keyScope: providerScope(provider) }, verdict('READY', 'task'))
+            const success = verdict('READY', 'task', started)
+            if (providerResult.jsonOk || effectiveOpts.validate && (taskPurpose === 'VISION' || taskPurpose === 'LONG_CONTEXT')) success.checks = { [taskPurpose]: success.at }
+            await saveVerdict(settingStore(), { provider, model, keyScope: providerScope(provider) }, success)
             const reason = attempts.length > 1 ? 'fallback' :
               usableSticky?.provider === provider && usableSticky.model === model ? 'sticky' : 'eligible'
             try {
@@ -5481,6 +5723,108 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
   }
   const otherErrors = accountStop ? errors.filter((entry) => !entry.startsWith(`${accountStop.provider}/`)).slice(0, 2) : errors.slice(0, 4)
   return { ok: false, error: [accountStop?.message, ...otherErrors].filter(Boolean).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
+}
+
+// Read-only current key-set scope for health scoring. Never expose credentials.
+export async function textAiMonitoringKeyState(provider: string): Promise<{ scope?: string; singleKey: boolean }> {
+  try {
+    const s = await settings()
+    const keys = providerKeys(s, provider as ConcreteProvider)
+    return { scope: readinessKeyScope(keys), singleKey: keys.length === 1 }
+  } catch {
+    return { singleKey: false }
+  }
+}
+
+// Admin GET snapshot only: share the router's cost/key/health evidence,
+// never run discovery, increment key usage, reserve spend, or probe a model.
+export async function textAiAutoMonitoringPolicy(candidates: AutoCandidate[]) {
+  const s = await settings()
+  const store = settingStore()
+  const providers = [...new Set(candidates.map(c => c.provider))] as ConcreteProvider[]
+  const modelKeys = [...new Set(candidates.map(c => modelHealthKey(c.provider, c.model)))]
+  const limitKeys = providers.map(provider => `AI_KEY_LIMIT:${provider}`)
+  const [healthRows, limitRows, persistedCooldowns, dead, noBalance, budgetAvailable] = await Promise.all([
+    store.read(modelKeys), store.read(limitKeys),
+    store.scan?.('AI_COOLDOWN:') || {}, store.scan?.('AI_MODEL_DEAD:') || {}, store.scan?.('AI_NO_BALANCE:') || {},
+    paidBudgetAvailable(s, estimatedPaidCostUsd({ history: [], system: '', maxOutputTokens: 1 }), true),
+  ])
+  const persistent = { ...persistedCooldowns, ...dead, ...noBalance } as Record<string, string>
+  const rateWait = new Map<string, number>()
+  // The real counter helper increments BEFORE a call; never invoke it
+  // here. Only read existing windows to assess the next local slot.
+  if (hasDatabaseUrl()) {
+    const checks: Array<{ provider: string; keyHash: string; window: 'rpm' | 'rpd'; windowStart: Date; max: number }> = []
+    for (const provider of providers) {
+      let limits: { rpm?: number; rpd?: number }
+      try { limits = JSON.parse(limitRows[`AI_KEY_LIMIT:${provider}`] || '{}') || {} } catch { continue }
+      for (const window of ['rpm', 'rpd'] as const) {
+        const max = Number(limits[window])
+        if (!Number.isFinite(max) || max <= 0) continue
+        const windowStart = rateWindowStart(window)
+        for (const key of providerKeys(s, provider)) checks.push({ provider, keyHash: keyHashForRateLimit(key), window, windowStart, max })
+      }
+    }
+    if (checks.length) {
+      const rows = await db.keyRateWindow.findMany({
+        where: { OR: checks.map(({ keyHash, window, windowStart }) => ({ keyHash, window, windowStart })) },
+        select: { keyHash: true, window: true, windowStart: true, count: true },
+      })
+      const counts = new Map(rows.map(row => [`${row.keyHash}:${row.window}:${row.windowStart.getTime()}`, row.count]))
+      for (const check of checks) {
+        if ((counts.get(`${check.keyHash}:${check.window}:${check.windowStart.getTime()}`) || 0) >= check.max) {
+          const key = `${check.provider}:${check.keyHash}`
+          rateWait.set(key, Math.max(rateWait.get(key) || 0, check.windowStart.getTime() + (check.window === 'rpm' ? 60_000 : 86_400_000)))
+        }
+      }
+    }
+  }
+  const routerState = [
+    ...Object.entries(persistent).map(([key, value]) => persistentRouterStateItem(key, value)).filter((item): item is TextAiRouterStateItem => Boolean(item)),
+    ...memoryRouterStateItems(s),
+  ].sort((a, b) => a.provider.localeCompare(b.provider) || a.type.localeCompare(b.type) || String(a.keyIndex ?? '').localeCompare(String(b.keyIndex ?? '')) || String(a.model || '').localeCompare(String(b.model || '')))
+    // Scoped subscription cooldown identifiers contain a key fingerprint;
+    // only the public model identifier belongs in the dashboard.
+    .map(item => ({ ...item, model: item.model?.replace(/^auto-subscription:[^:]+:/, '') || null }))
+  return {
+    auto: s.autoMode, paidMode: s.paidUsageMode, budgetAvailable, routerState,
+    inspect(candidate: AutoCandidate, purpose: TextAiPurpose): { costTier: ReturnType<typeof autoCostTierAtDispatch>; keyScope?: string; excludedReason?: string; retryAt?: number } {
+      const provider = candidate.provider as ConcreteProvider
+      const model = candidate.model
+      const keys = providerKeys(s, provider)
+      const keyScope = readinessKeyScope(keys)
+      const costTier = autoCostTierAtDispatch(s, provider, model, candidate)
+      const evidence = { costTier, keyScope }
+      if (!keys.length) return { ...evidence, excludedReason: 'NO_KEY' }
+      // Same gateway restriction as the router's GENERAL request path.
+      if (!s.allowPublicGateways && ['DEEPINFRA', 'TOGETHER', 'RELAYROUTER', 'OPENAI_COMPAT'].includes(provider)) return { ...evidence, excludedReason: 'GATEWAY_BLOCKED' }
+      if (!filterVoiceModelsFromTextRanking([candidate]).length) return { ...evidence, excludedReason: 'UNSUPPORTED_TEXT_MODEL' }
+      if (purpose === 'VISION' && !modelSupportsVisionAttachment(provider, model, modelCapabilitiesFor(provider, s, model), [{ mimeType: 'image/png', base64: '' }])) return { ...evidence, excludedReason: 'CAPABILITY_MISSING:vision/ocr' }
+      const health = healthForCurrentKeys(parseModelHealth(healthRows[modelHealthKey(provider, model)]), keys)
+      if (recentFailedHealth(health)) return { ...evidence, excludedReason: 'HEALTH_SKIP' }
+      if (isPersistentModelDead(persistent, provider, model)) return { ...evidence, excludedReason: 'MODEL_DEAD' }
+      const cooldownEnds = candidateKeys(provider, s).map(key => {
+        const index = Math.max(1, keys.indexOf(key) + 1)
+        const autoKeyModel = keys.length > 1 ? `auto-subscription:${keyHashForRateLimit(key)}:${model}` : undefined
+        return Math.max(
+          cooldownForKey(persistent[noBalanceKey(provider, index)], key)?.until || 0,
+          persistentKeyCooldown(persistent, provider, index, key)?.until || 0,
+          persistentModelCooldown(persistent, provider, index, model, key)?.until || 0,
+          autoKeyModel ? persistentModelCooldown(persistent, provider, index, autoKeyModel, key)?.until || 0 : 0,
+          activeMemoryCooldown(provider, key)?.until || 0,
+          activeMemoryModelCooldown(provider, key, model)?.until || 0,
+          autoKeyModel ? activeMemoryModelCooldown(provider, key, autoKeyModel)?.until || 0 : 0,
+          rateWait.get(`${provider}:${keyHashForRateLimit(key)}`) || 0,
+        )
+      })
+      // A single cooled key does not prohibit the same model on its other
+      // configured keys. This is key-set readiness, not per-key proof.
+      if (cooldownEnds.length && cooldownEnds.every(until => until > Date.now())) return {
+        ...evidence, excludedReason: 'QUOTA_COOLDOWN', retryAt: Math.min(...cooldownEnds),
+      }
+      return evidence
+    },
+  }
 }
 
 export async function textAiProviderKeyScope(provider: string): Promise<string | undefined> {

@@ -75,7 +75,7 @@ describe('capabilityFromModelRow — provider metadata mapping', () => {
     expect(__testCapabilityFromModelRowForTests({ id: 'm-paid', pricing: { prompt: 0.001, completion: 0.002 } }).costTier).toBe('paid')
     // No balance API exists: an unpriced row is 'unknown', never 'free'.
     expect(__testCapabilityFromModelRowForTests({ id: 'm-plain', modalities: ['text'] }).costTier).toBe('unknown')
-    expect(__testCapabilityFromModelRowForTests({ id: 'm-suffix:free', modalities: ['text'] }).costTier).toBe('free')
+    expect(__testCapabilityFromModelRowForTests({ id: 'm-suffix:free', modalities: ['text'] }).costTier).toBe('unknown')
   })
 
   test('a model named *-vision-* with text-only metadata is NOT classified vision', () => {

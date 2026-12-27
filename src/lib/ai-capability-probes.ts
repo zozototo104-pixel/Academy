@@ -13,7 +13,7 @@
 // and asks the model to return it. The evaluator below only checks the
 // returned text for the planted literal — it never sees the image itself,
 // so it is unit-testable with a stubbed call function.
-import type { ModelCapability } from './text-ai'
+import type { ModelCapability, TextAiPurpose } from './text-ai'
 import { failureReason, failureState, type ReadinessReason, type ReadinessState } from './ai-auto-readiness'
 
 export type ProbeKind = 'ocr' | 'json' | 'long-context'
@@ -23,6 +23,7 @@ export interface ProbeCallInput {
   prompt: string
   planted?: string
   inputChars?: number
+  purpose?: TextAiPurpose
 }
 
 export interface ProbeCallResult {
@@ -31,6 +32,7 @@ export interface ProbeCallResult {
   error?: string
   status?: number
   retryAt?: number
+  policyBlocked?: boolean
 }
 
 export type ProbeCallFn = (input: ProbeCallInput & { provider: string; model: string }) => Promise<ProbeCallResult>
@@ -39,6 +41,7 @@ export interface ProbeResult {
   kind: ProbeKind
   provider: string
   model: string
+  purpose?: TextAiPurpose
   pass: boolean
   detail: string
   readiness?: ReadinessState
@@ -134,6 +137,8 @@ export interface RunCapabilityProbesInput {
   provider: string
   models: string[]
   kinds?: ProbeKind[]
+  // Existing call slots may perform a different task-specific challenge.
+  probeFor?: (model: string, slot: ProbeKind) => ProbeCallInput | null
   callModel: ProbeCallFn
   maxModelsPerRun?: number
   timeoutMs?: number
@@ -143,6 +148,7 @@ export interface RunCapabilityProbesResult {
   results: ProbeResult[]
   capabilityUpdates: Record<string, Partial<ModelCapability>>
   probedModels: string[]
+  lastConsidered?: string
   skipped: string[]
 }
 
@@ -171,20 +177,28 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
     }
   }
   for (const model of probedModels) {
-    for (const kind of kinds) {
-      const probe = kind === 'ocr' ? buildOcrProbe() : kind === 'json' ? buildJsonProbe() : buildLongContextProbe()
+    for (const slot of kinds) {
+      const probe = input.probeFor ? input.probeFor(model, slot)
+        : slot === 'ocr' ? buildOcrProbe() : slot === 'json' ? buildJsonProbe() : buildLongContextProbe()
+      if (!probe) continue
+      const kind = probe.kind
       let outcome: ProbeCallResult
       try {
         outcome = await withTimeout({ ...probe, provider, model })
       } catch (e: any) {
         outcome = { text: '', ok: false, status: Number(e?.status) || undefined, error: String(e?.message || 'PROBE_ERROR').slice(0, 120) }
       }
+      // A local policy refusal is not evidence about the provider.
+      if (outcome.policyBlocked) {
+        if (!results.some(result => result.model === model)) skipped.push(model)
+        break
+      }
       const evaluated = evaluateProbeResponse(kind, outcome, probe)
       // A format mismatch is capability evidence, not an outage.
       const readiness = outcome.ok
         ? (evaluated.pass ? 'READY' : undefined)
         : failureState(outcome.status, outcome.error) || 'UNAVAILABLE'
-      results.push({ kind, provider, model, pass: evaluated.pass, readiness,
+      results.push({ kind, provider, model, ...(probe.purpose ? { purpose: probe.purpose } : {}), pass: evaluated.pass, readiness,
         ...(!outcome.ok && readiness ? {
           ...(Number.isInteger(outcome.status) && Number(outcome.status) >= 100 && Number(outcome.status) <= 599 ? { httpStatus: outcome.status } : {}),
           reason: failureReason(readiness, outcome.status, outcome.error || ''),
@@ -192,10 +206,14 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
         ...(outcome.retryAt ? { retryAt: outcome.retryAt } : {}),
         detail: outcome.ok ? evaluated.detail : String(readiness) })
       if (!outcome.ok) break
-      if (outcome.ok) {
+      if (outcome.ok && (!probe.purpose || kind !== 'json' || evaluated.pass)) {
+        // A task's wrong numeric value is not proof that JSON extraction
+        // is impossible; only generic JSON failures demote that flag.
         capabilityUpdates[model] = { ...(capabilityUpdates[model] || {}), ...probeCapabilityUpdate(kind, evaluated.pass) }
       }
     }
   }
-  return { results, capabilityUpdates, probedModels, skipped }
+  const attempted = new Set(results.map(result => result.model))
+  return { results, capabilityUpdates, probedModels: probedModels.filter(model => attempted.has(model)), skipped,
+    lastConsidered: probedModels.at(-1) }
 }

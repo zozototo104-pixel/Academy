@@ -3,8 +3,8 @@ import { autoBatches, autoCostTier, type AutoCandidate, type AutoPaidMode } from
 import { readinessKeyScope, readVerdict, verdict } from '../../src/lib/ai-auto-readiness'
 
 test('regular campus CHAT inherits platform eligibility, cost classification and paid fallback', () => {
-  const free: AutoCandidate = {provider:'A',model:'basic',costTier:'free'}
-  const premium: AutoCandidate = {provider:'B',model:'premium',availability:'worked'}
+  const free: AutoCandidate = {provider:'A',model:'basic',costTier:'free',readiness:verdict('READY','probe')}
+  const premium: AutoCandidate = {provider:'B',model:'premium',availability:'worked',readiness:verdict('READY','task')}
   premium.costTier = autoCostTier(premium,undefined,new Set(['premium']))
   expect(premium.costTier).toBe('paid')
   const route = (mode:AutoPaidMode, pool:AutoCandidate[]) =>

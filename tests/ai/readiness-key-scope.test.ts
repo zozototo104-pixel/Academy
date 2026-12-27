@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { failureReason, failureState, loadVerdicts, readinessKey, readinessKeyScope, readVerdict, saveVerdict, verdict } from '../../src/lib/ai-auto-readiness'
+import { failureReason, failureState, loadVerdicts, readinessKey, readinessKeyScope, readinessForTask, readVerdict, saveVerdict, verdict } from '../../src/lib/ai-auto-readiness'
 
 function createMemoryStore() {
   const map = new Map<string, string>()
@@ -15,6 +15,11 @@ function createMemoryStore() {
     },
     async write(key: string, value: string) {
       map.set(key, value)
+    },
+    async compareAndSet(key: string, expected: string, value: string) {
+      if ((map.get(key) || '') !== expected) return false
+      map.set(key, value)
+      return true
     },
   }
 }
@@ -68,6 +73,76 @@ describe('AI auto-readiness key-set scoping', () => {
     expect(parsed?.httpStatus).toBeUndefined()
     expect(parsed?.reason).toBeUndefined()
     expect(verdict('READY', 'task', now, undefined, undefined, { status: 403, detail: 'permission' }).reason).toBeUndefined()
+  })
+
+  test('evidence is exact-purpose, scoped and independently expires; a health ping never extends it', async () => {
+    const store = createMemoryStore()
+    const keyScope = readinessKeyScope(['synthetic-current'])!
+    const id = { provider: 'GROQ', model: 'm', keyScope }
+    const now = Date.now()
+    const at = now - 86_399_000
+    await saveVerdict(store, id, { ...verdict('READY', 'probe', at), checks: { CHAT: at } })
+    await saveVerdict(store, id, verdict('READY', 'health', now - 10))
+    const record = readVerdict(store.map.get(readinessKey(id)), now, keyScope)
+    expect(readinessForTask(record, 'CHAT', now)?.until).toBe(at + 86_400_000)
+    expect(readinessForTask(record, 'ANALYSIS', now)).toBeUndefined()
+    expect(readinessForTask(record, 'CHAT', now + 1001)).toBeUndefined()
+    const rotated = { ...id, keyScope: readinessKeyScope(['synthetic-new']) }
+    await saveVerdict(store, rotated, verdict('READY', 'health', now))
+    expect(readinessForTask(readVerdict(store.map.get(readinessKey(rotated)), now, rotated.keyScope), 'CHAT', now)).toBeUndefined()
+    expect(readVerdict(store.map.get(readinessKey(id)), now, keyScope)).toBeUndefined()
+  })
+
+  for (const block of ['PAYMENT_REQUIRED', 'QUOTA'] as const) test('active ' + block + ' cannot be overwritten by delayed task, health, or mismatched proof', async () => {
+    const store = createMemoryStore()
+    const keyScope = readinessKeyScope(['synthetic-current'])!
+    const id = { provider: 'GROQ', model: 'm', keyScope }
+    const now = Date.now()
+    const started = now - 2000
+    await saveVerdict(store, id, { ...verdict('READY', 'probe', started), checks: { CHAT: started } })
+    await saveVerdict(store, id, verdict(block, 'task', now - 1000))
+    await saveVerdict(store, id, { ...verdict('READY', 'task', started), checks: { CHAT: started } })
+    await saveVerdict(store, id, verdict('READY', 'health', now))
+    const record = readVerdict(store.map.get(readinessKey(id)), now, keyScope)!
+    expect(record.state).toBe(block)
+    expect(record.checks).toBeUndefined()
+    expect(readinessForTask(record, 'CHAT', now)?.state).toBe(block)
+    // After expiry, a genuine scoped recheck proves only its own task.
+    const later = record.until + 1
+    await saveVerdict(store, id, { ...verdict('READY', 'probe', later), checks: { REVIEW: later } })
+    const fresh = readVerdict(store.map.get(readinessKey(id)), later, keyScope)
+    expect(readinessForTask(fresh, 'CHAT', later)).toBeUndefined()
+    expect(readinessForTask(fresh, 'REVIEW', later)?.state).toBe('READY')
+  })
+
+  test('CAS contention never replaces a newly persisted 429 with stale positive', async () => {
+    const store = createMemoryStore()
+    const keyScope = readinessKeyScope(['synthetic-current'])!
+    const id = { provider: 'GROQ', model: 'm', keyScope }
+    const now = Date.now()
+    const key = readinessKey(id)
+    const original = store.compareAndSet
+    let races = 0
+    const blocking = JSON.stringify(verdict('QUOTA', 'task', now - 100, undefined, keyScope))
+    store.compareAndSet = async (name, expected, value) => {
+      if (races++ === 0) store.map.set(key, blocking)
+      return original(name, expected, value)
+    }
+    await saveVerdict(store, id, { ...verdict('READY', 'probe', now - 1000), checks: { CHAT: now - 1000 } })
+    expect(store.map.get(key)).toBe(blocking)
+    expect(races).toBe(1)
+  })
+
+  test('CAS retries merge concurrent independent checks without extending original timestamps', async () => {
+    const store = createMemoryStore()
+    const keyScope = readinessKeyScope(['synthetic-current'])!
+    const id = { provider: 'GROQ', model: 'm', keyScope }
+    const at = Date.now() - 100
+    await Promise.all([
+      saveVerdict(store, id, { ...verdict('READY', 'probe', at), checks: { CHAT: at } }),
+      saveVerdict(store, id, { ...verdict('READY', 'probe', at), checks: { VISION: at } }),
+    ])
+    expect(readVerdict(store.map.get(readinessKey(id)), Date.now(), keyScope)?.checks).toEqual({ CHAT: at, VISION: at })
   })
 
   test('readinessKeyScope is order-insensitive and ignores blank entries', () => {

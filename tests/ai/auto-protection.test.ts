@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { NextRequest } from 'next/server'
@@ -68,7 +69,11 @@ function jsonResponse(body: unknown, status = 200) {
 }
 
 function setRanking(purpose: string, candidates: Array<{ provider: string; model: string }>) {
-  values.set(`AI_AUTO_RANKING:${purpose}`, JSON.stringify({ candidates }))
+  const keys: Record<string, string> = { GROQ: 'gsk-test-key', ALBORIHI: 'alborihi-test-key', OPENAI: 'sk-test-key' }
+  for (const { provider, model } of candidates) {
+    values.set('AI_AUTO_READINESS:' + provider + ':' + model, readyFixture(keys[provider]))
+  }
+  values.set(`AI_AUTO_RANKING:${purpose}`, JSON.stringify({ candidates: candidates.map(c => ({ ...c, costTier: 'free', costEvidence: 'zero_price' })) }))
 }
 
 beforeEach(() => {
@@ -159,7 +164,7 @@ describe('auditor independence — ranking choke point', () => {
     { provider: 'ALBORIHI', model: 'claude-sonnet-5' },
     { provider: 'ALBORIHI', model: 'gpt-5.6-luna' },
     { provider: 'GROQ', model: 'llama-3.3-70b-versatile' },
-  ]
+  ].map(c => ({ ...c, costTier: 'free' as const }))
 
   test('generator provider + family excluded from the REVIEW ranking', () => {
     const resolved = autoMode.resolveAutoCandidates({
@@ -258,7 +263,7 @@ describe('paid models are never ranked when paid is off', () => {
 
   test('choke point: paid model dropped from EVERY purpose ranking', () => {
     const paid = { provider: 'OPENAI', model: 'some-paid-model' }
-    const free = { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }
+    const free = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', costTier: 'free' as const }
     for (const purpose of autoMode.AUTO_PURPOSES) {
       const resolved = autoMode.resolveAutoCandidates({
         autoMode: true, ranking: [paid, free], purpose,

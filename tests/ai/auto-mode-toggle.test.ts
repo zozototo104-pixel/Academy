@@ -1,5 +1,8 @@
 /// <reference types="bun-types" />
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { readyFixture } from './auto-ready-fixture'
+import { createHash } from 'node:crypto'
+import { readinessKeyScope, verdict } from '../../src/lib/ai-auto-readiness'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test'
 
 // Step 1 — Part 1 toggle + override contract. The router is driven for
 // real with stubbed HTTP (same pattern as tests/ai/ai-apinex-provider.test.ts
@@ -83,6 +86,13 @@ function configureTwoProviders() {
   values.set('GEMINI_TEXT_MODEL', 'gemini-3.5-flash-lite')
   values.set('GROQ_TEXT_MODEL', 'llama-3.3-70b-versatile')
   process.env.GROQ_API_KEY = 'gsk-test-key'
+}
+
+function configureReadyProviders() {
+  configureTwoProviders()
+  values.set('AI_PROVIDER_TIERS', 'GROQ:FREE,GEMINI:FREE')
+  values.set('AI_AUTO_READINESS:GROQ:llama-3.3-70b-versatile', readyFixture('gsk-test-key'))
+  values.set('AI_AUTO_READINESS:GEMINI:gemini-3.5-flash-lite', readyFixture('test-gemini-key'))
 }
 
 const MANUAL_KEYS = [
@@ -177,8 +187,8 @@ describe('auto-mode toggle (pure helpers)', () => {
 
 describe('resolveAutoCandidates (pure choke point)', () => {
   const ranking = [
-    { provider: 'GROQ', model: 'llama-3.3-70b-versatile' },
-    { provider: 'GEMINI', model: 'gemini-3.5-flash-lite' },
+    { provider: 'GROQ', model: 'llama-3.3-70b-versatile', costTier: 'free' as const },
+    { provider: 'GEMINI', model: 'gemini-3.5-flash-lite', costTier: 'free' as const },
   ]
   test('OFF is a no-op passthrough', () => {
     const out = autoMode.resolveAutoCandidates({
@@ -234,10 +244,10 @@ describe('resolveAutoCandidates (pure choke point)', () => {
   test('paid-blocked models are dropped from the ranking', () => {
     const out = autoMode.resolveAutoCandidates({
       autoMode: true,
-      ranking: [{ provider: 'OPENAI_COMPAT', model: 'gpt-5-pro' }, { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }],
+      ranking: [{ provider: 'OPENAI_COMPAT', model: 'gpt-5-pro' }, { provider: 'GROQ', model: 'llama-3.3-70b-versatile', costTier: 'free' as const }],
       paidBlockedModels: ['gpt-5-pro'],
     })
-    expect(out.autoCandidates).toEqual([{ provider: 'GROQ', model: 'llama-3.3-70b-versatile' }])
+    expect(out.autoCandidates).toEqual([{ provider: 'GROQ', model: 'llama-3.3-70b-versatile', costTier: 'free' as const }])
     expect(out.excludedReasons).toContain('OPENAI_COMPAT:gpt-5-pro PAID_BLOCKED')
   })
 })
@@ -268,7 +278,7 @@ describe('toggle OFF parity at the router', () => {
 
 describe('toggle ON override at the router', () => {
   test('ON: the auto ranking beats the manual order (Groq first)', async () => {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ candidates: [
       { provider: 'GROQ', model: 'llama-3.3-70b-versatile' },
@@ -283,7 +293,7 @@ describe('toggle ON override at the router', () => {
   })
 
   test('ON: restrictToModels is ignored for ranking (Groq attempted, not Gemini)', async () => {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ candidates: [
       { provider: 'GROQ', model: 'llama-3.3-70b-versatile' },
@@ -371,7 +381,7 @@ describe('toggle ON override at the router', () => {
   })
 
   test('ON: a paid-listed model is never attempted while paid usage is off', async () => {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_PAID_USAGE_MODE', 'off')
     values.set('AI_PAID_MODELS', 'gpt-5-pro')
@@ -389,6 +399,7 @@ describe('toggle ON override at the router', () => {
   })
 
   test('a background probe targets a provider missing from the manual order and never skews live stats', async () => {
+    values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
     configureTwoProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_PROVIDER_FALLBACK_ORDER', 'GEMINI')
@@ -489,7 +500,7 @@ describe('decision 3 — no qualified model is a choice, not a silent failure', 
 
 describe('toggle round-trip preserves manual keys', () => {
   test('ON then OFF writes nothing to manual keys', async () => {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_ROUTER_POLICY', 'primary_first')
     const before = new Map(values)
     // The admin save writes exactly one key: the toggle itself.
@@ -557,7 +568,7 @@ describe('automatic routing cost policy at the real call loop', () => {
   const free = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: 0.6, costTier: 'free' }
 
   function setup(mode: string) {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_PAID_USAGE_MODE', mode)
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid, free]))
@@ -576,6 +587,7 @@ describe('automatic routing cost policy at the real call loop', () => {
   test('last resort respects a mixed catalog, validation failure and the daily cap', async () => {
     const calls = setup('last_resort')
     const second = { ...paid, model: 'gemini-3.8-flash', costTier: 'free' }
+    values.set('AI_AUTO_READINESS:GEMINI:' + second.model, readyFixture('test-gemini-key'))
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid, second]))
     await textAi.textAiCompleteJson({ ...request, validate: (_text, meta) => {
       if (meta?.model === second.model) throw Object.assign(new Error('bad output'), { code: 'VALIDATION_REJECTED' })
@@ -598,30 +610,31 @@ describe('automatic routing cost policy at the real call loop', () => {
   })
 })
 
-describe('availability ahead of a free label across providers', () => {
+describe('live cost eligibility takes precedence over historical availability', () => {
   const groq = { provider: 'GROQ', model: 'llama-3.3-70b-versatile' }
   const gemini = { provider: 'GEMINI', model: 'gemini-3.5-flash-lite' }
   const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
 
   for (const [working, other] of [[groq, gemini], [gemini, groq]]) {
-    test(working.provider + ' retains priority without a free label, including across fresh task scopes', async () => {
-      configureTwoProviders()
+    test(working.provider + ' loses priority when cost becomes unknown across task scopes', async () => {
+      configureReadyProviders()
       values.set('AI_AUTO_MODE_ENABLED', '1')
       values.set('AI_PAID_USAGE_MODE', 'last_resort')
       values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([working]))
       const calls = installFetch()
       await textAi.textAiCompleteJson(request)
+      values.set('AI_PROVIDER_TIERS', other.provider + ':FREE')
       values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, costTier: 'free', score: 1 }, { ...working, score: 0.7 }]))
       await textAi.textAiCompleteJson(request)
       await textAi.textAiCompleteJson({ ...request, stickyScope: 'fresh-task' })
-      expect(calls.map(c => c.model)).toEqual([working.model, working.model, working.model])
-      expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}').tier).toBe('unknown')
+      expect(calls.map(c => c.model)).toEqual([working.model, other.model, other.model])
+      expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}').tier).toBe('free')
       expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:DAY:'))).toBe(false)
     })
   }
 
-  test('a live paid classification overrides yesterday’s unpriced success and sticky pin', async () => {
-    configureTwoProviders()
+  test('a live paid classification overrides yesterday’s free success and sticky pin', async () => {
+    configureReadyProviders()
     const calls = installFetch()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_PAID_USAGE_MODE', 'last_resort')
@@ -639,19 +652,22 @@ describe('automatic readiness is enforced before calling a provider', () => {
   const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
   const stateKey = (model: string) => 'AI_AUTO_READINESS:GROQ:' + model
   function setup() {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set(stateKey(backup.model), readyFixture('gsk-test-key'))
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([first, backup]))
   }
   function save(model: string, state: string, until: number) {
-    values.set(stateKey(model), JSON.stringify({ state, at: Date.now() - 10000, until, source: 'probe' }))
+    values.set(stateKey(model), JSON.stringify({ state, at: Date.now() - 10000, until, source: 'probe', checks: { CHAT: Date.now() - 10001 }, keyScope: readinessKeyScope(['gsk-test-key']) }))
   }
 
   test('a proven route outranks untested candidates and a fresh block beats a working pin', async () => {
     setup()
     const calls = installFetch()
+    values.delete(stateKey(first.model))
     save(backup.model, 'READY', Date.now() + 60000)
     await textAi.textAiCompleteJson(request)
+    save(first.model, 'READY', Date.now() + 60000)
     save(backup.model, 'PAYMENT_REQUIRED', Date.now() + 60000)
     await textAi.textAiCompleteJson(request)
     expect(calls.map(c => c.model)).toEqual([backup.model, first.model])
@@ -675,8 +691,9 @@ describe('automatic readiness is enforced before calling a provider', () => {
       const error = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
       expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', reasons: ['QUOTA'], retryAt: new Date(reset).toISOString() })
       expect(calls).toHaveLength(0)
-      expect(values.has(stateKey(first.model))).toBe(false)
+      expect(JSON.parse(values.get(stateKey(first.model))!).state).toBe('READY')
       process.env.GROQ_API_KEY = 'gsk-test-key,gsk-test-backup'
+      values.set(stateKey(first.model), readyFixture('gsk-test-key', 'gsk-test-backup'))
       textAi.__resetTextAiStateForTests()
       textAi.__setTextAiSettingStoreForTests(store)
       await textAi.textAiCompleteJson(request)
@@ -689,7 +706,7 @@ describe('automatic readiness is enforced before calling a provider', () => {
     }
   })
 
-  test('all blocked makes zero requests, returns earliest retry and recovers after expiry', async () => {
+  test('all blocked makes zero requests, returns earliest retry and recovers after expiry and a successful check', async () => {
     setup()
     const calls = installFetch()
     const retry = Date.now() + 60000
@@ -700,6 +717,9 @@ describe('automatic readiness is enforced before calling a provider', () => {
     expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt: new Date(retry).toISOString() })
     expect(calls).toHaveLength(0)
     save(first.model, 'UNAVAILABLE', Date.now() - 100)
+    await expect(textAi.textAiCompleteJson(request)).rejects.toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN' })
+    expect(calls).toHaveLength(0)
+    save(first.model, 'READY', Date.now() + 60000)
     await textAi.textAiCompleteJson(request)
     expect(calls.map(c => c.model)).toEqual([first.model])
   })
@@ -736,7 +756,7 @@ describe('automatic multi-key and paid admission', () => {
   const model = 'llama-3.3-70b-versatile'
   const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const, maxOutputTokens: 100 }
   function setup() {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_PAID_USAGE_MODE', 'last_resort')
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model, costTier: 'paid', score: 1 }]))
@@ -746,6 +766,7 @@ describe('automatic multi-key and paid admission', () => {
   for (const status of [402, 403]) test('subscription refusal tries another key on the same model ' + status, async () => {
     setup()
     process.env.GROQ_API_KEY = 'gsk-test-one,gsk-test-two'
+    values.set('AI_AUTO_READINESS:GROQ:' + model, readyFixture('gsk-test-one', 'gsk-test-two'))
     const calls: string[] = []
     globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
       const key = new Headers(init?.headers).get('authorization') || ''
@@ -763,6 +784,7 @@ describe('automatic multi-key and paid admission', () => {
     setup()
     values.set('AI_PAID_DAILY_LIMIT_USD', '1')
     process.env.GROQ_API_KEY = 'gsk-test-one,gsk-test-two'
+    values.set('AI_AUTO_READINESS:GROQ:' + model, readyFixture('gsk-test-one', 'gsk-test-two'))
     const calls: string[] = []
     globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
       const key = new Headers(init?.headers).get('authorization') || ''
@@ -806,11 +828,12 @@ describe('automatic multi-key and paid admission', () => {
 })
 
 for (const status of [402, 403]) test('mixed catalog keeps free sibling on the same key after a paid refusal ' + status, async () => {
-  configureTwoProviders()
+  configureReadyProviders()
   values.set('AI_AUTO_MODE_ENABLED', '1')
   values.set('AI_PAID_USAGE_MODE', 'critical_first')
   const paid = { provider: 'GROQ', model: 'llama-3.3-70b-versatile', score: 1, costTier: 'paid' }
   const free = { provider: 'GROQ', model: 'openai/gpt-oss-120b', score: 0.6, costTier: 'free' }
+  values.set('AI_AUTO_READINESS:GROQ:' + free.model, readyFixture('gsk-test-key'))
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([paid, free]))
   const calls: string[] = []
   globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
@@ -828,10 +851,11 @@ for (const status of [402, 403]) test('mixed catalog keeps free sibling on the s
 })
 
 for (const sequence of [[429, 402], [402, 429]]) test('key order does not extend the next retry ' + sequence.join('/'), async () => {
-  configureTwoProviders()
+  configureReadyProviders()
   process.env.GROQ_API_KEY = 'gsk-test-one,gsk-test-two'
   const model = 'llama-3.3-70b-versatile'
   values.set('AI_AUTO_MODE_ENABLED', '1')
+  values.set('AI_AUTO_READINESS:GROQ:' + model, readyFixture('gsk-test-one', 'gsk-test-two'))
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model, score: 1 }]))
   let calls = 0
   globalThis.fetch = mock(async () => {
@@ -857,7 +881,7 @@ describe('automatic book waits with mixed provider availability', () => {
     purpose: 'ANALYSIS' as const, taskType: 'BOOK_ANALYSIS', taskLevel: 'ACADEMIC_DRAFT' as const }
   const key = 'AI_AUTO_READINESS:GROQ:' + free.model
   function arrange(backup: string) {
-    configureTwoProviders()
+    configureReadyProviders()
     values.set('AI_AUTO_MODE_ENABLED', '1')
     values.set('AI_PAID_USAGE_MODE', 'last_resort')
     values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
@@ -876,14 +900,14 @@ describe('automatic book waits with mixed provider availability', () => {
     const error = await textAi.textAiCompleteJson(request).catch((e: unknown) => e)
     expect(error).toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN', retryAt })
     expect(calls).toHaveLength(0)
-    values.delete(key)
+    values.set(key, readyFixture('gsk-test-key'))
     await textAi.textAiCompleteJson(request)
     expect(calls.map(c => c.model)).toEqual([free.model])
   })
 
   test('a new 429 still pauses when the paid reserve cannot be used', async () => {
     arrange('cap')
-    values.delete(key)
+    values.set(key, readyFixture('gsk-test-key'))
     let calls = 0
     globalThis.fetch = mock(async () => {
       calls++
@@ -907,7 +931,7 @@ describe('automatic book waits with mixed provider availability', () => {
 
   test('when both limits are full, the daily boundary wins without a second increment', async () => {
     arrange('cap')
-    values.delete(key)
+    values.set(key, readyFixture('gsk-test-key'))
     const calls = installFetch()
     const previous = process.env.DATABASE_URL
     const { upsert, findUnique } = db.keyRateWindow
@@ -931,5 +955,185 @@ describe('automatic book waits with mixed provider availability', () => {
       if (previous == null) delete process.env.DATABASE_URL
       else process.env.DATABASE_URL = previous
     }
+  })
+})
+
+describe('AUTO execution eligibility', () => {
+  const request = {
+    system: 'fixture', purpose: 'CHAT' as const, taskLevel: 'GENERAL' as const,
+    history: [{ role: 'user' as const, text: 'synthetic' }], maxOutputTokens: 100,
+  }
+  const model = 'llama-3.3-70b-versatile'
+  const provider = 'GROQ'
+  const readyKey = 'AI_AUTO_READINESS:GROQ:' + model
+  const identity = { provider, model }
+  function setup(costTier?: string) {
+    configureTwoProviders()
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...identity, costTier, costEvidence: costTier === 'free' ? 'zero_price' : undefined }]))
+    return installFetch()
+  }
+  const call = () => textAi.textAiCompleteJson({ ...request, deadlineMs: Date.now() + 10_000 })
+  function ready() {
+    const at = Date.now() - 1000
+    values.set(readyKey, JSON.stringify({ ...verdict('READY', 'probe', at, undefined, readinessKeyScope(['gsk-test-key'])), checks: { CHAT: at } }))
+  }
+
+  for (const mode of ['off', 'last_resort', 'critical_first']) test('unknown cost stays out despite success, pin and readiness in ' + mode, async () => {
+    const calls = setup('unknown')
+    ready()
+    const last = JSON.stringify({ ...identity, at: new Date().toISOString(), tier: 'free' })
+    values.set('AI_AUTO_LAST_SUCCESS:CHAT', last)
+    values.set('AI_AUTO_STICKY:' + createHash('sha256').update('CHAT:gen').digest('hex').slice(0, 24), JSON.stringify({ ...identity, at: Date.now() }))
+    values.set('AI_PAID_USAGE_MODE', mode)
+    values.set('AI_PAID_DAILY_LIMIT_USD', '5')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '10')
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    expect(values.get('AI_AUTO_LAST_SUCCESS:CHAT')).toBe(last)
+    expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  test('name, incomplete prices and invalid zeroes do not prove free eligibility', () => {
+    const tier = (row: object) => textAi.__testCapabilityFromModelRowForTests({ id: 'mock:free', ...row }).costTier
+    for (const row of [{}, { pricing: { input: 0 } }, { pricing: { input: '', output: '$' } },
+      { free: true, pricing: { input: 0, output: null } }]) expect(tier(row)).toBe('unknown')
+    expect(tier({ is_free: true })).toBe('free')
+    expect(tier({ pricing: { prompt: '0.0', completion: 0 } })).toBe('free')
+    expect(tier({ free: true, pricing: { prompt: '0', completion: 1 } })).toBe('paid')
+  })
+
+  test('an old suffix-only price cannot qualify a stored model', async () => {
+    const calls = setup()
+    const old = model + ':free'
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model: old, costTier: 'free' }]))
+    values.set(readyKey + ':free', readyFixture('gsk-test-key'))
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+  })
+
+  for (const state of ['absent', 'expired', 'wrong-keys', 'unscoped', 'failed-probe']) test('free needs current confirmation: ' + state, async () => {
+    const calls = setup('free')
+    const at = Date.now() - (state === 'expired' ? 86_401_000 : 5000)
+    const scope = state === 'unscoped' ? undefined : readinessKeyScope([state === 'wrong-keys' ? 'retired' : 'gsk-test-key'])
+    if (state !== 'absent') values.set(readyKey, JSON.stringify({ ...verdict('READY', 'probe', at, undefined, scope), checks: { CHAT: at } }))
+    values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...identity, at: new Date(at).toISOString() }))
+    if (state === 'failed-probe') values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
+      at: at + 100, kind: 'json', verdicts: [{ ...identity, pass: false, available: false, latencyMs: 5 }],
+    }))
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    ready()
+    await call()
+    expect(calls.map(c => c.model)).toEqual([model])
+  })
+
+  test('a cold CHAT ranking never sends the question as a probe or falls through to manual', async () => {
+    const calls = setup()
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify(Array.from({ length: 112 }, (_, n) => ({
+      provider, model: 'discovered-' + n, costTier: n < 8 ? 'free' : 'unknown', costEvidence: n < 8 ? 'zero_price' : undefined,
+    }))))
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
+  for (const state of ['UNAVAILABLE', 'PAYMENT_REQUIRED', 'QUOTA'] as const) test('current ' + state + ' blocks until requalified', async () => {
+    const calls = setup('free')
+    const scope = readinessKeyScope(['gsk-test-key'])
+    values.set(readyKey, JSON.stringify(verdict(state, 'probe', Date.now(), undefined, scope)))
+    await expect(call()).rejects.toMatchObject({ code: 'AI_AUTO_MODELS_COOLING_DOWN' })
+    expect(calls).toHaveLength(0)
+    values.set(readyKey, JSON.stringify(verdict(state, 'probe', Date.now() - 86_401_000, undefined, scope)))
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    ready()
+    await call()
+    expect(calls.map(c => c.model)).toEqual([model])
+  })
+
+  test('a paid model needs confirmation, explicit permission and budget before dispatch', async () => {
+    const calls = setup('paid')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    await expect(call()).rejects.toThrow()
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    await expect(call()).rejects.toThrow()
+    ready()
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '0.00001')
+    await expect(call()).rejects.toThrow()
+    expect(calls).toHaveLength(0)
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    await call()
+    expect(calls.map(c => c.model)).toEqual([model])
+    expect([...values.keys()].filter(k => k.startsWith('AI_PAID_SPEND:'))).toHaveLength(2)
+  })
+
+  test('a reserve that expires during earlier attempts is skipped at dispatch', async () => {
+    const start = Date.now()
+    const models = ['gemini-one', 'gemini-two', 'gemini-three', 'gemini-expiring', 'gemini-healthy']
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PROVIDER_TIERS', 'GEMINI:FREE')
+    values.set('GEMINI_API_KEY', 'fixture-rotation')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify(models.map(model => ({ provider: 'GEMINI', model }))))
+    const requests: string[] = []
+    for (const id of models) {
+      const at = id === 'gemini-expiring' ? start - 86_399_000 : start
+      values.set('AI_AUTO_READINESS:GEMINI:' + id,
+        JSON.stringify({ ...verdict('READY', 'probe', at, undefined, readinessKeyScope(['fixture-rotation'])), checks: { CHAT: at } }))
+    }
+    globalThis.fetch = mock(async (url: string) => {
+      const id = String(url).split('/models/')[1]?.split(':')[0]
+      requests.push(id)
+      setSystemTime(new Date(start + 2000))
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: requests.length > 3 ? '{"ok":true}' : '' }] } }] })
+    }) as any
+    try {
+      await textAi.textAiCompleteJson({ ...request, skipModelOnEmptyOrOversized: true, deadlineMs: start + 10_000 })
+      expect(requests).toEqual(['gemini-one', 'gemini-two', 'gemini-three', 'gemini-healthy'])
+    } finally { setSystemTime() }
+  })
+
+  test('a different task success cannot override a failed task preflight', async () => {
+    const calls = setup('free')
+    const at = Date.now() - 10_000
+    values.set('AI_AUTO_TASK_PREFLIGHT:CHAT', JSON.stringify({
+      at, kind: 'json', verdicts: [{ ...identity, pass: false, available: true, latencyMs: 3 }],
+    }))
+    values.set(readyKey, JSON.stringify({ ...verdict('READY', 'task', at + 1000, undefined, readinessKeyScope(['gsk-test-key'])), checks: { REVIEW: at + 1000 } }))
+    values.set('AI_AUTO_LAST_SUCCESS:REVIEW', JSON.stringify({ ...identity, at: new Date(at + 1000).toISOString() }))
+    await expect(call()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+    expect(calls).toHaveLength(0)
+    ready()
+    await call()
+    await call()
+    expect(calls.map(c => c.model)).toEqual([model, model])
+  })
+
+  for (const purpose of autoMode.AUTO_PURPOSES) test(purpose + ' primary and reserve share cost, readiness and purpose exclusions', async () => {
+    // Four confirmed models on one provider exercise both passes of autoBatches.
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('GEMINI_API_KEY', 'fake-primary')
+    const rows = ['one', 'two', 'three', 'unknown', 'blocked', 'new', 'wrong-task', 'paid', 'reserve'].map(name => ({
+      provider: 'GEMINI', model: 'gemini-' + name,
+      ...(name === 'unknown' ? {} : name === 'paid' ? { costTier: 'paid' } : { costTier: 'free', costEvidence: 'zero_price' }),
+      ...(name === 'wrong-task' ? { excludedReason: 'CAPABILITY_MISSING' } : {}),
+    }))
+    values.set('AI_AUTO_RANKING:' + purpose, JSON.stringify(rows))
+    for (const row of rows) {
+      if (row.model === 'gemini-new') continue
+      const state = row.model === 'gemini-blocked' ? 'PAYMENT_REQUIRED' : 'READY'
+      values.set('AI_AUTO_READINESS:GEMINI:' + row.model, state === 'READY' ? readyFixture('fake-primary') : JSON.stringify(verdict(state, 'probe', Date.now(), undefined, readinessKeyScope(['fake-primary']))))
+    }
+    const requests: string[] = []
+    globalThis.fetch = mock(async (url: string) => {
+      const name = String(url).split('/models/')[1]?.split(':')[0]
+      requests.push(name)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: name === 'gemini-reserve' ? '{"ok":true}' : '' }] } }] })
+    }) as any
+    await textAi.textAiCompleteJson({ ...request, purpose, skipModelOnEmptyOrOversized: true,
+      taskLevel: purpose === 'CHAT' ? 'GENERAL' : 'ACADEMIC_CRITICAL',
+      deadlineMs: Date.now() + 10_000 })
+    expect(requests).toEqual(['gemini-one', 'gemini-two', 'gemini-three', 'gemini-reserve'])
   })
 })

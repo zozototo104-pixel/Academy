@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 
 // Step 3 — discovery + refresh + retirement detection. The router is
@@ -242,6 +243,7 @@ describe('round-robin background refresh (one provider per run)', () => {
   })
 
   test('persists per-purpose rankings, rotates probes and preserves other providers', async () => {
+    values.set('GEMINI_API_KEY', 'synthetic-gemini-key')
     const backing = new Map<string, string>()
     const memStore = {
       async read(keys: string[]) { return Object.fromEntries(keys.map((key) => [key, backing.get(key) || ''])) },
@@ -264,7 +266,7 @@ describe('round-robin background refresh (one provider per run)', () => {
       probeProviders: ['GEMINI'],
       probeKinds: ['json' as const, 'ocr' as const],
       probeModelsPerRun: 1,
-      capabilitiesForProvider: async () => Object.fromEntries(models.map((model) => [model, { vision: true, costTier: 'free' as const }])),
+      capabilitiesForProvider: async () => Object.fromEntries(models.map((model) => [model, { vision: true, costTier: 'free' as const, costEvidence: 'zero_price' as const }])),
       rankAfterRefresh: true,
     }
     const first = await autoRefresh.runAutoRefresh({ ...common, nowMs: 1000 })
@@ -295,7 +297,7 @@ describe('round-robin background refresh (one provider per run)', () => {
       store: memStore,
       providers: ['GEMINI'],
       discover: async () => ({ provider: 'GEMINI', models: [...catalog], discoveryOk: true }),
-      capabilitiesForProvider: async () => Object.fromEntries(catalog.map((model) => [model, { text: true, vision: true, costTier: 'free' as const }])),
+      capabilitiesForProvider: async () => Object.fromEntries(catalog.map((model) => [model, { text: true, vision: true, costTier: 'free' as const, costEvidence: 'zero_price' as const }])),
       rankAfterRefresh: true,
     }
     await autoRefresh.runAutoRefresh({ ...input, nowMs: 1000 })
@@ -371,7 +373,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
         discoveries++
         return { provider, models: [`${provider.toLowerCase()}-model`], discoveryOk: true }
       },
-      capabilitiesForProvider: async () => ({ 'gemini-model': { vision: true, costTier: 'free' as const }, 'groq-model': { vision: false, costTier: 'free' as const } }),
+      capabilitiesForProvider: async () => ({ 'gemini-model': { vision: true, costTier: 'free' as const, costEvidence: 'zero_price' as const }, 'groq-model': { vision: false, costTier: 'free' as const, costEvidence: 'zero_price' as const } }),
     }
     const first = await autoRefresh.bootstrapAutoRankingsForTask(common)
     expect(first.claimed).toBe(true)
@@ -415,7 +417,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
       providers: ['GEMINI'],
       claim: async () => true,
       discover: async (provider: string) => ({ provider, models: ['gemini-model'], discoveryOk: true }),
-      capabilitiesForProvider: async () => ({ 'gemini-model': { vision: true, costTier: 'free' as const } }),
+      capabilitiesForProvider: async () => ({ 'gemini-model': { vision: true, costTier: 'free' as const, costEvidence: 'zero_price' as const } }),
     })
     expect(result.ranked).toEqual(['GEMINI'])
     expect(autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:CHAT')).some((item) => !item.excludedReason)).toBe(true)
@@ -436,7 +438,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
       claim: async () => true,
       discover: async (provider: string) => ({ provider, models: ['gemini-model'], discoveryOk: true }),
       // Vision requires vision OR ocr: both explicitly false excludes it.
-      capabilitiesForProvider: async () => ({ 'gemini-model': { vision: false, ocr: false, costTier: 'free' as const } }),
+      capabilitiesForProvider: async () => ({ 'gemini-model': { vision: false, ocr: false, costTier: 'free' as const, costEvidence: 'zero_price' as const } }),
     })
     expect(result.ranked).toEqual(['GEMINI'])
     expect(autoMode.parseAutoRanking(backing.get('AI_AUTO_RANKING:VISION')).some((item) => !item.excludedReason)).toBe(false)
@@ -484,7 +486,7 @@ describe('first-task auto bootstrap (no synthetic model spend)', () => {
 })
 
 describe('quota-bounded real preflight on the first task', () => {
-  const candidate = (provider: string, model: string) => ({ provider, model, score: 0.9 })
+  const candidate = (provider: string, model: string) => ({ provider, model, score: 0.9, costTier: 'free' as const })
 
   test('probes at most two different providers, ranks a proven success first, and reuses it on later tasks', async () => {
     const backing = new Map<string, string>()
@@ -600,7 +602,7 @@ test('background rotation excludes priced models and retains the catalog beyond 
   const result = await autoRefresh.runAutoRefresh({
     store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
     discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
-    capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const }, first: { costTier: 'free' as const } }),
+    capabilitiesForProvider: async () => ({ paid: { costTier: 'paid' as const }, first: { costTier: 'free' as const, costEvidence: 'zero_price' as const } }),
     callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
     probeKinds: ['json'], rankAfterRefresh: true,
   })
@@ -627,7 +629,10 @@ test('automatic discovery can use unmarked text models on a configured free acco
   expect(result.autoCapabilities?.['plain-model']?.contextLength).toBe(131072)
   expect((await textAi.refreshDiscoveryForProvider('ZAI')).models).toEqual(['regular'])
   values.set('AI_PROVIDER_TIERS', '')
-  expect((await textAi.refreshDiscoveryForProvider('ZAI', true)).models).toEqual(['regular'])
+  const inventory = await textAi.refreshDiscoveryForProvider('ZAI', true)
+  expect(inventory.models).toEqual(['regular', 'plain-model'])
+  expect(inventory.autoCapabilities?.['plain-model']?.costTier).toBe('unknown')
+  expect((await textAi.refreshDiscoveryForProvider('ZAI')).models).toEqual(['regular'])
 })
 
 test('automatic APINEX discovery accepts zero pricing without a free prefix and retains subscription exclusions', async () => {
@@ -638,7 +643,9 @@ test('automatic APINEX discovery accepts zero pricing without a free prefix and 
     { id: 'unknown' }, { id: 'priced', pricing: { prompt: 1, completion: 1 } },
   ] })) as any
   const result = await textAi.refreshDiscoveryForProvider('APINEX', true)
-  expect(result.models).toEqual(['plain-text-model'])
+  expect(result.models).toEqual(['plain-text-model', 'unknown'])
+  expect(result.autoCapabilities?.unknown?.costTier).toBe('unknown')
+  expect(result.models).not.toContain('free/claude-sonnet-4.6')
   expect((await textAi.refreshDiscoveryForProvider('APINEX')).models).toEqual([])
 })
 
@@ -649,7 +656,7 @@ test('readiness rotates across free models, respects TTL and skips paid or unpri
   const input = {
     store: makeStore(backing), providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 3,
     discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
-    capabilitiesForProvider: async () => Object.fromEntries(models.slice(0, 5).map(id => [id, { costTier: id === 'paid' ? 'paid' as const : 'free' as const }])),
+    capabilitiesForProvider: async () => Object.fromEntries(models.slice(0, 5).map(id => [id, { costTier: id === 'paid' ? 'paid' as const : 'free' as const, costEvidence: id === 'paid' ? undefined : 'zero_price' as const }])),
     callModel: async ({ model, kind, planted }: { model: string; kind: string; planted?: string }) => {
       calls.push(model)
       if (model === 'working') return { ok: true, text: kind === 'json' ? '{"probe":true,"value":42}' : String(planted) }
@@ -666,7 +673,7 @@ test('readiness rotates across free models, respects TTL and skips paid or unpri
   expect(calls.slice(3)).toEqual(['working', 'working'])
   expect(state('working')).toBe('READY')
   await autoRefresh.runAutoRefresh({ ...input, nowMs: nowMs + 6 * 60_000 })
-  expect(calls.slice(5)).toEqual(['down'])
+  expect(calls.slice(5)).toEqual(['down', 'working'])
   expect(state('unknown')).toBeUndefined()
   expect(state('paid')).toBeUndefined()
 })
@@ -696,8 +703,411 @@ test('a real pinned background 402 keeps the model out of the following task, th
   expect(calls).toEqual([models[0], models[1], models[1]])
   recovered = true
   await autoRefresh.runAutoRefresh({ ...input, nowMs: now + 6 * 60 * 60_000 + 1 })
-  expect(calls).toEqual([models[0], models[1], models[1], models[0]])
+  expect(calls).toEqual([models[0], models[1], models[1], models[0], models[1]])
   expect(JSON.parse(values.get(key) || '{}').state).toBe('READY')
+})
+
+test('scheduled qualification rotates, rechecks quota and feeds per-purpose routing without user probes', async () => {
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const [model, reserve] = ['glm-4.5', 'glm-4.6']
+  const models = [model, reserve, 'glm-unpriced:free', 'glm-paid']
+  const probes: string[] = []
+  const catalog = {
+    [model]: { ...textAi.__testCapabilityFromModelRowForTests({ pricing: { input: 0, output: 0 } }), audit: false, contextLength: 8000 },
+    [reserve]: { ...textAi.__testCapabilityFromModelRowForTests({ is_free: true }), audit: true, contextLength: 128000 },
+    [models[2]]: textAi.__testCapabilityFromModelRowForTests({ id: models[2] }),
+    [models[3]]: textAi.__testCapabilityFromModelRowForTests({ pricing: { input: 1, output: 1 } }),
+  }
+  // Conflicting histories must be interpreted within the correct purpose.
+  for (const purpose of ['GENERATION', 'ANALYSIS']) {
+    for (const id of [model, reserve]) {
+      const good = (id === model) === (purpose === 'ANALYSIS')
+      values.set('AI_MODEL_STATS:' + purpose + ':ZAI:' + id,
+        JSON.stringify(good ? { success: 25 } : { success: 0, fail: { schemaFail: 25 } }))
+    }
+  }
+  const refresh = (nowMs: number) => autoRefresh.runAutoRefresh({
+    nowMs, store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1, rankAfterRefresh: true,
+    discover: async () => ({ provider: 'ZAI', models, discoveryOk: true }),
+    capabilitiesForProvider: async () => catalog,
+    callModel: async ({ model: id, kind, planted }) => {
+      probes.push(id + ':' + kind)
+      if (probes.length === 1) return { ok: false, status: 429, text: '' }
+      return { ok: true, text: kind === 'ocr' ? String(planted) : kind === 'long-context' ? 'ACCEPTED' : '{"probe":true,"value":42}' }
+    },
+  })
+  const start = Date.now() - 20 * 60_000
+  const ready = () => JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + model) || '{}')
+  const calls: string[] = []
+  globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+    calls.push(JSON.parse(String(init?.body)).model)
+    return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+  }) as any
+  const run = (purpose: 'GENERATION' | 'ANALYSIS' | 'REVIEW') => textAi.textAiCompleteJson({
+    purpose, system: 'fixture', history: [{ role: 'user', text: 'sample' }], deadlineMs: Date.now() + 10_000,
+  })
+  expect((await refresh(start)).probedModels).toEqual([model])
+  expect(ready().state).toBe('QUOTA')
+  await expect(run('ANALYSIS')).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+  expect(calls).toHaveLength(0)
+  expect((await refresh(start + 1000)).probedModels).toEqual([reserve])
+  // The second visit to the backup qualifies ANALYSIS, instead of
+  // repeatedly testing CHAT or attempting ANALYSIS without evidence.
+  expect((await refresh(start + 2000)).probedModels).toEqual([reserve])
+  await run('ANALYSIS')
+  expect(calls).toEqual([reserve])
+  expect((await refresh(Date.now() - 1000)).probedModels).toEqual([model])
+  expect(ready()).toMatchObject({ state: 'READY', source: 'probe' })
+  // Advance the bounded cron rotation until the reserve has independent
+  // GENERATION and REVIEW evidence. No user-triggered provider probes.
+  for (let i = 0; i < 10; i++) {
+    const before = probes.length
+    await refresh(Date.now())
+    expect(probes.length - before).toBeLessThanOrEqual(2)
+  }
+  const reserveReady = JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + reserve) || '{}')
+  expect(reserveReady.checks).toHaveProperty('GENERATION')
+  expect(reserveReady.checks).toHaveProperty('REVIEW')
+  expect(reserveReady.checks).toHaveProperty('GRADING')
+  expect(reserveReady.checks).toHaveProperty('LONG_CONTEXT')
+  expect(reserveReady.checks).toHaveProperty('VISION')
+  expect(ready().checks).toHaveProperty('ANALYSIS')
+  expect(probes.some(row => /glm-unpriced|glm-paid/.test(row))).toBe(false)
+  const ranking = (purpose: string) => autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:' + purpose))
+  expect(ranking('REVIEW').find(c => c.model === model)?.excludedReason).toBe('CAPABILITY_MISSING:audit')
+  expect(ranking('LONG_CONTEXT').find(c => c.model === model)?.excludedReason).toBe('CONTEXT_TOO_SMALL')
+  expect(ranking('ANALYSIS')[0].model).toBe(model)
+  expect(ranking('GENERATION')[0].model).toBe(reserve)
+  await run('REVIEW')
+  await run('GENERATION')
+  // A confirmed success stays pinned. Simulate the backup going offline.
+  values.set('AI_AUTO_READINESS:ZAI:' + reserve, JSON.stringify({
+    state: 'UNAVAILABLE', at: Date.now(), until: Date.now() + 60000, source: 'task',
+  }))
+  await run('ANALYSIS')
+  expect(calls).toEqual([reserve, reserve, reserve, model])
+})
+
+test('task preflight cannot probe unknown, paid or excluded routes even in a mixed pool', async () => {
+  const calls: string[] = []
+  await autoRefresh.preflightAutoCandidatesForTask({
+    store, purpose: 'CHAT', claim: async () => true,
+    candidates: [
+      { provider: 'ZAI', model: 'unknown' },
+      { provider: 'GROQ', model: 'paid', costTier: 'paid' },
+      { provider: 'GEMINI', model: 'blocked', costTier: 'free', excludedReason: 'HEALTH_SKIP' },
+      { provider: 'ZAI', model: 'confirmed', costTier: 'free' },
+    ],
+    callModel: async ({ model }) => { calls.push(model); return { ok: true, text: '{"probe":true,"value":42}' } },
+  })
+  expect(calls).toEqual(['confirmed'])
+})
+
+test('dispatch policy refusal writes neither readiness nor a failed task snapshot', async () => {
+  const backing = new Map<string, string>()
+  const scope = await textAi.textAiProviderKeyScope('ZAI')
+  const candidate = { provider: 'ZAI', model: 'free-then-unpriced', costTier: 'free' as const }
+  const result = await autoRefresh.preflightAutoCandidatesForTask({
+    store: makeStore(backing), purpose: 'CHAT', candidates: [candidate],
+    claim: async () => true, keyScopeForProvider: () => scope,
+    callModel: async () => ({ ok: false, text: '', policyBlocked: true }),
+  })
+  expect(result).toEqual([candidate])
+  expect(backing.has('AI_AUTO_READINESS:ZAI:free-then-unpriced')).toBe(false)
+  expect(backing.has('AI_AUTO_TASK_PREFLIGHT:CHAT')).toBe(false)
+})
+
+test('periodic probes apply the same effective provider tier as dispatch', async () => {
+  const calls: string[] = []
+  for (const setting of ['ZAI:FREE,ZAI:PAID', 'ZAI:FREE:invalid']) {
+    values.clear()
+    values.set('AI_PROVIDER_TIERS', setting)
+    const result = await autoRefresh.runAutoRefresh({
+      store, providers: ['ZAI'], probeProviders: ['ZAI'], probeModelsPerRun: 1,
+      discover: async () => ({ provider: 'ZAI', models: ['glm-4.5'], discoveryOk: true }),
+      callModel: async ({ model }) => { calls.push(model); return { ok: true, text: '' } },
+    })
+    expect(result.probedModels).toEqual([])
+  }
+  expect(calls).toEqual([])
+})
+
+test('partial or contradictory charges cannot establish paid or free eligibility', () => {
+  for (const fields of [
+    { pricing: { input: 0.0001 } }, { pricing: { input: 'invalid', output: 1 } },
+    { pricing: { unit: 1000 } }, { free: false }, { pricing: { input: 0, output: 0, image: 'unknown' } },
+  ]) {
+    const item = { provider: 'ZAI', model: 'unconfirmed:free', ...textAi.__testCapabilityFromModelRowForTests(fields) }
+    expect(autoMode.autoCostTier(item, undefined, new Set())).toBe('unknown')
+    expect(autoMode.autoCostTier(item, 'FREE', new Set())).toBe('unknown')
+  }
+})
+
+test('nonzero per-request charges override zero token prices and free flags', () => {
+  const row = { id: 'mock:free', free: true, pricing: { input: 0, output: 0, request: '0.001' } }
+  expect(textAi.__testCapabilityFromModelRowForTests(row).costTier).toBe('paid')
+})
+
+describe('AUTO inventory and health are independent from pricing', () => {
+  const provider = 'ZAI'
+  const model = 'glm-4.5'
+  const identity = { provider, model }
+  const state = () => JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + model) || '{}')
+  const rank = () => autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:CHAT')).find(c => c.model === model)
+  const request = () => textAi.textAiCompleteJson({
+    purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }], deadlineMs: Date.now() + 10000,
+  })
+  function configure() {
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PAID_USAGE_MODE', 'off')
+    zaiRows = [{ id: model }]
+  }
+  function responses() {
+    const calls: string[] = []
+    globalThis.fetch = mock(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return jsonResponse({ data: zaiRows })
+      const body = JSON.parse(String(init?.body))
+      calls.push(JSON.stringify(body).includes('only the student task') ? 'student' : 'health')
+      return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+    }) as any
+    return calls
+  }
+  const cycle = (nowMs = Date.now()) => autoRefresh.runAutoRefresh({
+    nowMs, store, providers: [provider], probeProviders: [provider], probeModelsPerRun: 1,
+    probeKinds: ['json'], callModel: autoRefresh.callPinnedAutoProbeModel, rankAfterRefresh: true,
+    capabilitiesForProvider: textAi.textAiAutoCapabilitiesForProvider,
+  })
+
+  test('purpose contract: OCR-only A cannot qualify deadline-bound CHAT or its fallback', async () => {
+    configure()
+    values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+    const b = 'glm-4.6'
+    const probes: string[] = []
+    await autoRefresh.runAutoRefresh({
+      store, providers: [provider], probeProviders: [provider], probeModelsPerRun: 1, probeKinds: ['ocr'],
+      discover: async () => ({ provider, models: [model], discoveryOk: true }), rankAfterRefresh: true,
+      callModel: async ({ planted, kind }) => {
+        probes.push(kind)
+        return { ok: true, text: String(planted) }
+      },
+    })
+    expect(probes).toEqual(['ocr'])
+    expect(state().state).toBe('READY')
+    expect(rank()).toMatchObject(identity)
+    const calls: string[] = []
+    let failB = false
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const id = JSON.parse(String(init?.body)).model
+      calls.push(id)
+      if (id === b && failB) return jsonResponse({ error: { message: 'quota exhausted' } }, 429)
+      return jsonResponse({ choices: [{ message: { content: '{"probe":true,"value":42}' } }] })
+    }) as any
+    values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...identity, at: new Date().toISOString() }))
+    await expect(request()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+    expect(calls).toHaveLength(0)
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([identity, { provider, model: b }]))
+    const keyScope = await textAi.textAiProviderKeyScope(provider)
+    await autoRefresh.preflightAutoCandidatesForTask({
+      store, purpose: 'CHAT', candidates: [{ provider, model: b, costTier: 'free' }],
+      claim: async () => true, keyScopeForProvider: () => keyScope,
+      callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+    })
+    await request()
+    failB = true
+    await expect(request()).rejects.toThrow()
+    expect(calls).toEqual([b, b])
+    expect(state().checks.VISION).toBeGreaterThan(0)
+    expect(state().checks.CHAT).toBeUndefined()
+  })
+
+  test('purpose contract: ANALYSIS preflight and valid task never authorize deadline CHAT', async () => {
+    configure()
+    values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+    for (const purpose of ['ANALYSIS', 'CHAT']) values.set('AI_AUTO_RANKING:' + purpose, JSON.stringify([identity]))
+    const keyScope = await textAi.textAiProviderKeyScope(provider)
+    await autoRefresh.preflightAutoCandidatesForTask({
+      store, purpose: 'ANALYSIS', candidates: [{ ...identity, costTier: 'free' }],
+      claim: async () => true, keyScopeForProvider: () => keyScope,
+      callModel: async () => ({ ok: true, text: '{"probe":true,"value":42}' }),
+    })
+    const calls = responses()
+    await textAi.textAiCompleteJson({ purpose: 'ANALYSIS', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }],
+      deadlineMs: Date.now() + 5000 })
+    await expect(request()).rejects.toMatchObject({ code: 'AI_AUTO_READINESS_REQUIRED' })
+    expect(calls).toEqual(['student'])
+  })
+
+  test('pinned probe rechecks the cost at dispatch; a paid cap is not a price', async () => {
+    configure()
+    values.set('AI_PAID_USAGE_MODE', 'critical_first')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([identity]))
+    const calls = responses()
+    await expect(textAi.textAiCompleteJson({
+      skipAutoSelection: true, restrictToModels: [{ provider: 'ZAI', model }],
+      purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'synthetic probe' }],
+      deadlineMs: Date.now() + 1000,
+    })).rejects.toMatchObject({ code: 'AI_PROBE_NOT_FREE' })
+    expect(calls).toEqual([])
+    expect(state().state).toBeUndefined()
+    expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  test('a rejected valid JSON output cannot refresh purpose evidence; an accepted validator can', async () => {
+    configure()
+    values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([identity]))
+    const proofAt = Date.now() - 10000
+    const scope = await textAi.textAiProviderKeyScope(provider)
+    values.set('AI_AUTO_READINESS:ZAI:' + model, JSON.stringify({
+      state: 'READY', source: 'probe', at: proofAt, until: proofAt + 86400000, keyScope: scope, checks: { CHAT: proofAt },
+    }))
+    const calls = responses()
+    const requestWith = (validate: () => void) => textAi.textAiCompleteJson({
+      purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }],
+      deadlineMs: Date.now() + 5000, validate,
+    })
+    await expect(requestWith(() => {
+      throw Object.assign(new Error('invalid domain record'), { code: 'VALIDATION_REJECTED' })
+    })).rejects.toThrow()
+    expect(state().checks.CHAT).toBe(proofAt)
+    await requestWith(() => {})
+    expect(state().checks.CHAT).toBeGreaterThan(proofAt)
+    expect(state().checks.REVIEW).toBeUndefined()
+    expect(calls).toEqual(['student', 'student'])
+  })
+
+  test('inventory survives missing prices without new unbudgeted calls and is reclassified later', async () => {
+    configure()
+    const calls = responses()
+    const result = await cycle()
+    expect(result.models).toContain(model)
+    expect(rank()).toMatchObject(identity)
+    expect(state().state).toBeUndefined()
+    await expect(request()).rejects.toThrow()
+    expect(calls).toEqual([])
+    zaiRows = [{ id: model, pricing: { input: '0', output: '0' } }]
+    await cycle()
+    expect(rank()?.costTier).toBe('free')
+    expect(state().state).toBe('READY')
+    await request()
+    expect(calls).toEqual(['health', 'student'])
+  })
+
+  for (const mode of ['last_resort', 'critical_first']) test('existing paid allowance never authorizes an unpriced classification probe in ' + mode, async () => {
+    configure()
+    const calls = responses()
+    values.set('AI_PAID_USAGE_MODE', mode)
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    values.set('AI_PAID_MONTHLY_LIMIT_USD', '1')
+    const refresh = await cycle()
+    expect(refresh.models).toContain(model)
+    expect(refresh.probedModels).toEqual([])
+    expect(state().state).toBeUndefined()
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('unknown')
+    await expect(request()).rejects.toThrow()
+    expect(calls).toEqual([])
+    expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
+    values.set('AI_PAID_USAGE_MODE', 'off')
+    zaiRows = [{ id: model, pricing: { input: 0, output: 0 } }]
+    await cycle()
+    await request()
+    expect(calls).toEqual(['health', 'student'])
+    expect([...values.keys()].some(key => key.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  test('stale nonempty CHAT reuses discovery lease and renews missing free task evidence once', async () => {
+    configure()
+    const old = db.$queryRawUnsafe
+    const claims: string[] = []
+    db.$queryRawUnsafe = async (sql: string) => {
+      claims.push(sql.includes('AI_AUTO_TASK_BOOTSTRAP_LAST_RUN') ? 'catalog' : 'preflight')
+      return [{ key: 'fixture' }]
+    }
+    try {
+      const computedAt = new Date(Date.now() - 61 * 60_000).toISOString()
+      values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ computedAt, candidates: [identity] }))
+      zaiRows = [freeRow(model), { id: 'glm-extra:free' }]
+      const calls = responses()
+      const run = () => textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'fixture', history: [{ role: 'user', text: 'only the student task' }] })
+      await run()
+      await run()
+      expect(claims).toEqual(['catalog', 'preflight'])
+      expect(calls).toEqual(['health', 'student', 'student'])
+      expect(autoMode.isAutoRankingStale(values.get('AI_AUTO_RANKING:CHAT'), 60)).toBe(false)
+      expect(state().checks.CHAT).toBeGreaterThan(0)
+    } finally { db.$queryRawUnsafe = old }
+  })
+
+  test('published positive prices after classification require funded paid admission', async () => {
+    configure()
+    const calls = responses()
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    zaiRows = [freeRow(model)]
+    await cycle()
+    expect(calls).toEqual(['health'])
+    const priced = textAi.__testCapabilityFromModelRowForTests({ pricing: { input: 0.01, output: 0.02 } })
+    await autoRefresh.runAutoRefresh({
+      store, providers: [provider], rankAfterRefresh: true,
+      discover: async () => ({ provider, models: [model], discoveryOk: true, autoCapabilities: { [model]: priced } }),
+    })
+    expect(rank()?.costTier).toBe('paid')
+    values.set('AI_PAID_USAGE_MODE', 'off')
+    await expect(request()).rejects.toThrow()
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
+    await expect(request()).rejects.toThrow()
+    expect(calls).toEqual(['health'])
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    await request()
+    expect(calls).toEqual(['health', 'student'])
+    expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT')!).tier).toBe('paid')
+  })
+
+  test('an unfunded classification never fakes a provider failure', async () => {
+    configure()
+    const calls = responses()
+    values.set('AI_PAID_USAGE_MODE', 'critical_first')
+    expect((await cycle()).probedModels).toEqual([])
+    values.set('AI_PAID_DAILY_LIMIT_USD', '0.00001')
+    const blocked = await cycle()
+    expect(blocked.probedModels).toEqual([])
+    expect(blocked.skippedProbeModels).toContain(model)
+    expect(rank()).toMatchObject(identity)
+    expect(calls).toEqual([])
+    expect(state().state).toBeUndefined()
+    expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:'))).toBe(false)
+  })
+
+  test('a check-in refusal is scoped to the tested route and can recover without relabeling the account', async () => {
+    configure()
+    const other = 'glm-4.6'
+    const start = Date.now() - 7 * 60 * 60_000
+    values.set('AI_PAID_USAGE_MODE', 'last_resort')
+    values.set('AI_PAID_DAILY_LIMIT_USD', '1')
+    const probes: string[] = []
+    const check = (nowMs: number) => autoRefresh.runAutoRefresh({
+      store, providers: [provider], probeProviders: [provider], probeModelsPerRun: 2, probeKinds: ['json'],
+      rankAfterRefresh: true, nowMs, discover: async () => ({ provider, models: [model, other], discoveryOk: true, autoCapabilities: Object.fromEntries([model, other].map(id => [id, { costTier: 'free', costEvidence: 'zero_price' }])) }),
+      callModel: async ({ model: id }) => {
+        probes.push(id)
+        return id === model && nowMs === start ? { ok: false, status: 402, error: 'daily check-in required', text: '' }
+          : { ok: true, text: '{"probe":true,"value":42}' }
+      },
+    })
+    await check(start)
+    expect(state()).toMatchObject({ state: 'PAYMENT_REQUIRED', httpStatus: 402 })
+    expect(JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + other)!).state).toBe('READY')
+    await check(start + 60_000)
+    expect(probes).toEqual([model, other, other])
+    await check(Date.now())
+    expect(probes).toEqual([model, other, other, model, other])
+    expect(state().state).toBe('READY')
+    expect(autoMode.autoCostTier(rank()!, undefined, new Set())).toBe('free')
+    expect(values.has('AI_PROVIDER_TIERS')).toBe(false)
+    expect(values.has('AI_PAID_MODELS')).toBe(false)
+  })
 })
 
 describe('checkpointed database interruptions (PR 246 gaps)', () => {
@@ -723,6 +1133,7 @@ describe('checkpointed database interruptions (PR 246 gaps)', () => {
       values.set('AI_AUTO_MODE_ENABLED', '1')
       values.set('AI_PAID_USAGE_MODE', 'last_resort')
       values.set('GEMINI_API_KEY', 'fixture-paid-key-not-a-real-credential')
+      values.set('AI_AUTO_READINESS:GEMINI:gemini-2.5-flash', readyFixture('fixture-paid-key-not-a-real-credential'))
       values.set('AI_AUTO_RANKING:ANALYSIS', JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]))
       let completions = 0
       globalThis.fetch = mock(async (url: string | URL | Request) => {

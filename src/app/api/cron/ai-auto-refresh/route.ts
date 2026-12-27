@@ -45,6 +45,15 @@ export async function GET(request: NextRequest) {
     async write(key: string, value: string) {
       await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
     },
+    async compareAndSet(key: string, expected: string, value: string) {
+      if (expected) return (await db.setting.updateMany({ where: { key, value: expected }, data: { value } })).count === 1
+      return (await db.$executeRaw`
+        INSERT INTO "Setting" ("key", "value", "updatedAt")
+        VALUES (${key}, ${value}, NOW())
+        ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = NOW()
+        WHERE "Setting"."value" = ${expected}
+      `) === 1
+    },
     async delete(key: string) {
       await db.setting.delete({ where: { key } }).catch(() => {})
     },

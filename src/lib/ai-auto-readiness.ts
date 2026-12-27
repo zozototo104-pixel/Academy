@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { AUTO_PURPOSES } from './ai-auto-mode'
 
 // Automatic routing only. Store a bounded verdict per provider/model (scoped by
 // active key-set inside the JSON payload), never a prompt, response, API key,
@@ -17,11 +18,15 @@ export type ReadinessState = keyof typeof ttl
 // unspecified) stays FORBIDDEN so the two are never confused.
 export const READINESS_REASONS = ['PERMISSION_DENIED', 'FORBIDDEN', 'AUTH_REJECTED', 'PAYMENT_REQUIRED', 'QUOTA', 'NOT_FOUND', 'TIMEOUT', 'PROVIDER_ERROR', 'UNAVAILABLE'] as const
 export type ReadinessReason = typeof READINESS_REASONS[number]
-export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task'; keyScope?: string; httpStatus?: number; reason?: ReadinessReason }
+// A health response proves reachability. Keep independent timestamps for
+// the tasks actually checked. Text proof requires the task's JSON contract.
+type Evidence = Partial<Record<typeof AUTO_PURPOSES[number], number>>
+export type Readiness = { state: ReadinessState; at: number; until: number; source: 'probe' | 'task' | 'health'; checks?: Evidence; keyScope?: string; httpStatus?: number; reason?: ReadinessReason }
 type Identity = { provider: string; model: string; keyScope?: string }
 type Store = {
   read(keys: string[]): Promise<Record<string, string>>
   write(key: string, value: string): Promise<void>
+  compareAndSet?(key: string, expected: string, value: string): Promise<boolean>
 }
 
 export function readinessKeyScope(keys: string[]): string | undefined {
@@ -63,14 +68,28 @@ export function readVerdict(raw?: string, now = Date.now(), expectedKeyScope?: s
   try {
     const row = JSON.parse(raw || 'null')
     if (!row || typeof row.state !== 'string' || !Object.prototype.hasOwnProperty.call(ttl, row.state) ||
-        !['task', 'probe'].includes(row.source) || !Number.isFinite(row.at) || row.at <= 0 ||
+        !['task', 'probe', 'health'].includes(row.source) || !Number.isFinite(row.at) || row.at <= 0 ||
         row.at > now || !Number.isFinite(row.until) || row.until <= now || row.until - row.at > 86_400_000) return
     const rowScope = typeof row.keyScope === 'string' && row.keyScope.trim() ? row.keyScope.trim() : undefined
-    if (rowScope && expectedKeyScope && rowScope !== expectedKeyScope) return
+    if (expectedKeyScope && rowScope !== expectedKeyScope && (rowScope || row.state === 'READY')) return
     const httpStatus = Number.isInteger(row.httpStatus) && row.httpStatus >= 100 && row.httpStatus <= 599 ? row.httpStatus : undefined
     const reason = (READINESS_REASONS as readonly string[]).includes(row.reason) ? row.reason as ReadinessReason : undefined
-    return { state: row.state, source: row.source, at: row.at, until: row.until, ...(rowScope ? { keyScope: rowScope } : {}), ...(httpStatus ? { httpStatus } : {}), ...(reason ? { reason } : {}) }
+    const checks: Evidence = {}
+    for (const name of AUTO_PURPOSES) {
+      const at = row.checks?.[name]
+      if (row.state === 'READY' && Number.isFinite(at) && at > 0 && at <= row.at && now - at < ttl.READY) checks[name] = at
+    }
+    return { state: row.state, source: row.source, ...(Object.keys(checks).length ? { checks } : {}), at: row.at, until: row.until, ...(rowScope ? { keyScope: rowScope } : {}), ...(httpStatus ? { httpStatus } : {}), ...(reason ? { reason } : {}) }
   } catch { return }
+}
+
+// Never promote an old untyped success, a plain "ok", OCR alone, or
+// another purpose's dedicated preflight into proof of this task.
+export function readinessForTask(record: Readiness | undefined, purpose: typeof AUTO_PURPOSES[number], now = Date.now()) {
+  if (!record || record.state !== 'READY') return record
+  const at = record.checks?.[purpose]
+  if (!record.keyScope || !at || at > now || now >= Math.min(record.until, at + ttl.READY)) return
+  return { ...record, until: Math.min(record.until, at + ttl.READY) }
 }
 
 export function failureState(status?: number, detail = ''): Exclude<ReadinessState, 'READY'> | undefined {
@@ -84,12 +103,40 @@ export async function saveVerdict(store: Store, item: Identity, record: Readines
   try {
     const key = readinessKey(item)
     const scopedRecord: Readiness = item.keyScope && !record.keyScope ? { ...record, keyScope: item.keyScope } : record
-    // A delayed background result must not replace newer live evidence for the same key-set.
-    if (scopedRecord.source === 'probe') {
-      const current = readVerdict((await store.read([key]))[key], Date.now(), scopedRecord.keyScope)
-      if (current && current.at > scopedRecord.at) return
+    // Scope-less successes cannot qualify a task or replace an operational
+    // negative. Compare timestamps even across rotated key sets.
+    if (scopedRecord.state === 'READY' && !scopedRecord.keyScope) return
+    // Production stores implement CAS, so a simultaneous probe/task cannot
+    // overwrite a newer verdict between the read and write. No new provider
+    // calls occur on retries. Test/diagnostic stores can remain sequential.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const raw = (await store.read([key]))[key] || ''
+      const now = Date.now()
+      const latest = readVerdict(raw, now)
+      if (latest && latest.at > scopedRecord.at) return
+      const current = readVerdict(raw, now, scopedRecord.keyScope)
+      // 402/429 are active operational blocks, never erased by a delayed
+      // response or generic health ping. Requalification starts after expiry.
+      if (scopedRecord.state === 'READY' && current && current.state !== 'READY' && scopedRecord.at < current.until) return
+      const next = { ...scopedRecord }
+      if (next.state === 'READY' && current?.state === 'READY' && current.keyScope === next.keyScope) {
+        next.checks = { ...current.checks, ...next.checks }
+      }
+      // Evidence that arrived before the expiry of a prior block cannot
+      // revive it even if writing happened only after the block expired.
+      if (!latest && next.state === 'READY') {
+        try {
+          const old = JSON.parse(raw)
+          if (old?.state && old.state !== 'READY' && Number.isFinite(old.until) &&
+              (!old.keyScope || old.keyScope === next.keyScope) && next.at < old.until) return
+        } catch { /* no persisted valid block */ }
+      }
+      const value = JSON.stringify(next)
+      if (!store.compareAndSet) { await store.write(key, value); return }
+      if (await store.compareAndSet(key, raw, value)) return
     }
-    await store.write(key, JSON.stringify(scopedRecord))
+    // Prefer losing a new positive to reviving stale evidence on contention.
+    // A failed write cannot trigger another completion.
   } catch { /* A monitoring failure cannot turn a successful task into a retry. */ }
 }
 

@@ -92,7 +92,7 @@ interface TextAiModelHealth {
   available: string[]
   excluded: Array<{ key: string; kind: string; reason: string; status?: number | null; until: string }>
   top: Array<{ provider: string; model: string; score: number; success: number; failCount: number; avgMs: number }>
-  health?: Array<{ provider: string; model: string; status: string; purposeScores?: Record<string, number>; health?: { ok: boolean; latencyMs?: number; checkedAt?: string; status?: number; error?: string } | null }>
+  health?: Array<{ provider: string; model: string; status: string; purposeScores?: Record<string, number>; health?: { ok: boolean; latencyMs?: number; checkedAt?: string; status?: number; error?: string; chatChallengePassed?: boolean } | null }>
 }
 
 interface TextAiRouterStateItem {
@@ -410,7 +410,7 @@ export function AdminSystemTab() {
   }
   const [textModelCatalog, setTextModelCatalog] = useState<Record<string, { models: string[]; message: string; discoveredCount: number; staticCount: number }>>({})
   const [textModelHealth, setTextModelHealth] = useState<TextAiModelHealth | null>(null)
-  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }
+  type HealthCheckResultRow = { provider: string; model: string; ok: boolean; latencyMs?: number; error?: string; skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE'; chatChallengePassed?: boolean }
   const [lastHealthCheck, setLastHealthCheck] = useState<{ label: string; at: string; results: HealthCheckResultRow[] } | null>(null)
   const [healthSelectedModel, setHealthSelectedModel] = useState('')
   const [textModelHealthLoading, setTextModelHealthLoading] = useState(false)
@@ -552,7 +552,7 @@ export function AdminSystemTab() {
       })
       const checked = result.results?.[0]
       if (!checked) throw new Error('لم يُنفّذ الفحص؛ تأكد من وجود مفتاح صالح للمزود المختار')
-      toast({ title: checked?.ok ? 'النموذج يعمل' : 'فشل فحص النموذج', description: `${catalogProviderForModels}/${model}${checked?.error ? ` — ${checked.error}` : ''}`, variant: checked?.ok ? 'default' : 'destructive' })
+      toast({ title: checked.skipped ? 'لم يُنفّذ الفحص' : checked.chatChallengePassed === true ? 'استجاب واجتاز تحدي CHAT' : checked.chatChallengePassed === false ? 'استجاب ولم يجتز تحدي CHAT' : checked.ok ? 'استجاب مفتاح النموذج' : 'فشل فحص النموذج', description: `${catalogProviderForModels}/${model}${checked?.error ? ` — ${checked.error}` : ''}`, variant: checked.skipped || checked.ok ? 'default' : 'destructive' })
       setLastHealthCheck({ label: `فحص النموذج المحدد — ${catalogProviderForModels}/${model}`, at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -568,7 +568,7 @@ export function AdminSystemTab() {
         method: 'POST',
         body: JSON.stringify({ action: 'text-ai-check-provider', provider: catalogProviderForModels }),
       })
-      toast({ title: result.complete ? 'اكتمل فحص نماذج المزود' : 'فحص جزئي — انتهت المهلة', description: `فُحص ${result.checked} من ${result.total} نموذج لدى ${catalogProviderForModels}.` })
+      toast({ title: result.complete ? 'اكتمل فحص نماذج المزود' : result.results.some(row => row.skipped) ? 'تُخطيت نماذج غير مؤهلة للفحص' : 'فحص جزئي — انتهت المهلة', description: `فُحص ${result.checked} من ${result.total} نموذج لدى ${catalogProviderForModels}.` })
       setLastHealthCheck({ label: `فحص كل نماذج المزود — ${catalogProviderForModels}`, at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -581,7 +581,7 @@ export function AdminSystemTab() {
     setTextModelHealthLoading(true)
     try {
       const result = await api<{ ok: boolean; checked: number; results: Array<HealthCheckResultRow> }>('/api/admin/system', { method: 'POST', body: JSON.stringify({ action: 'text-ai-check-all' }) })
-      toast({ title: 'تم فحص صحة المزودين', description: `تم فحص ${result.checked || 0} نموذج.` })
+      toast({ title: 'انتهى فحص صحة المزودين', description: `فُحص ${result.checked || 0} نموذج؛ النماذج بلا دليل مجانية لم تُستدعَ.` })
       setLastHealthCheck({ label: 'فحص الكل', at: new Date().toISOString(), results: result.results || [] })
       loadTextModelHealth()
     } catch (e: any) {
@@ -1720,7 +1720,7 @@ export function AdminSystemTab() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-black text-indigo-900">صحة نماذج النصوص — {catalogProviderForModels}</p>
-                  <p className="text-[10px] text-slate-500">يعرض النماذج المكتشفة، المستبعدة مؤقتاً، وأفضل النماذج حسب سجل النجاح.</p>
+                  <p className="text-[10px] text-slate-500">هذا جرد وفحص استجابة لمفتاح واحد، وليس تأهيلًا لكل مهمة. يُتخطى الفحص التوليدي إذا لم يثبت كتالوج المزود مجانية النموذج لهذا المفتاح.</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <Button type="button" size="sm" variant="outline" disabled={textModelHealthLoading} onClick={refreshTextModelHealthNow} className="border-indigo-200 text-[10px] font-black text-indigo-700">
@@ -1741,7 +1741,7 @@ export function AdminSystemTab() {
               {lastHealthCheck && (
                 <div className="mt-3 rounded-lg border border-emerald-100 bg-emerald-50 p-2 text-emerald-800">
                   <p className="mb-1 font-black">نتائج آخر فحص — {lastHealthCheck.label}</p>
-                  <p className="mb-1 text-[10px]">{new Date(lastHealthCheck.at).toLocaleString('ar')} — {lastHealthCheck.results.filter((r) => r.ok).length} ناجح من {lastHealthCheck.results.length}</p>
+                  <p className="mb-1 text-[10px]">{new Date(lastHealthCheck.at).toLocaleString('ar')} — {lastHealthCheck.results.filter((r) => r.ok).length} استجابة من {lastHealthCheck.results.filter(r => !r.skipped).length} فحص · {lastHealthCheck.results.filter(r => r.skipped).length} دون فحص</p>
                   {!lastHealthCheck.results.length && (
                     <p className="text-[10px]">لم يُفحص أي نموذج في هذه المحاولة.</p>
                   )}
@@ -1749,7 +1749,7 @@ export function AdminSystemTab() {
                     const isDead = textModelHealth?.health?.some((h) => h.provider === item.provider && h.model === item.model && h.status === 'ميت')
                     return (
                       <div key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-col gap-2 border-b border-emerald-200/70 py-2 text-[10px] last:border-b-0 sm:flex-row sm:items-start sm:justify-between">
-                        <span dir="ltr" className="block min-w-0 w-full whitespace-normal break-all leading-relaxed sm:flex-1">{item.provider}/{item.model} — {item.ok ? 'يعمل' : 'فشل'} — {item.latencyMs != null ? `${Math.round(item.latencyMs)}ms` : 'no-check'}{item.ok ? '' : ` — ${String(item.error || '').slice(0, 120)}`}</span>
+                        <span dir="ltr" className="block min-w-0 w-full whitespace-normal break-all leading-relaxed sm:flex-1">{item.provider}/{item.model} — {item.skipped ? 'لم يُفحص' : item.ok ? 'استجاب المفتاح' : 'فشل'} — {item.latencyMs != null ? `${Math.round(item.latencyMs)}ms` : 'no-check'}{item.chatChallengePassed === true ? ' — اجتاز تحدي CHAT' : item.chatChallengePassed === false ? ' — لم يجتز تحدي CHAT' : ''}{item.ok ? '' : ` — ${String(item.error || '').slice(0, 120)}`}</span>
                         <div className="flex min-w-0 flex-wrap gap-1 sm:shrink-0">
                           <Button type="button" size="sm" variant="outline" disabled={textModelHealthLoading} onClick={() => toggleAiModel(item.provider, item.model)} className="h-6 px-2 text-[10px]">{isDead ? 'تفعيل' : 'تعطيل'}</Button>
                         </div>
@@ -1763,7 +1763,7 @@ export function AdminSystemTab() {
               )}
               {textModelHealth ? (
                 <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3 [&>div]:min-w-0">
-                  <div className="rounded-lg bg-indigo-50 p-2 text-indigo-800">المتاح الآن: {textModelHealth.available?.length || 0}</div>
+                  <div className="rounded-lg bg-indigo-50 p-2 text-indigo-800">في الجرد: {textModelHealth.available?.length || 0}</div>
                   <div className="rounded-lg bg-amber-50 p-2 text-amber-700">المستبعد: {textModelHealth.excluded?.length || 0}</div>
                   <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700">أفضل النماذج: {textModelHealth.top?.length || 0}</div>
                   {!!textModelHealth.excluded?.length && (
@@ -1787,7 +1787,7 @@ export function AdminSystemTab() {
                       <p className="mb-1 font-black">فحوص الصحة والغرض</p>
                       {textModelHealth.health.slice(0, 40).map((item) => (
                         <div key={`${item.provider}:${item.model}`} className="flex min-w-0 flex-col gap-2 border-b border-slate-200/70 py-2 text-[10px] last:border-b-0 sm:flex-row sm:items-start sm:justify-between">
-                          <span dir="ltr" className="block min-w-0 w-full whitespace-normal break-all leading-relaxed sm:flex-1">{item.provider}/{item.model} — {item.status} — {item.health?.latencyMs ? `${Math.round(item.health.latencyMs)}ms` : 'no-check'} — {Object.entries(item.purposeScores || {}).map(([p, s]) => `${p}:${Number(s).toFixed(2)}`).join(' ')}{item.health && item.health.ok === false ? ` — ${item.health.status || 'ERR'} ${String(item.health.error || '').slice(0, 120)}` : ''}</span>
+                          <span dir="ltr" className="block min-w-0 w-full whitespace-normal break-all leading-relaxed sm:flex-1">{item.provider}/{item.model} — {item.status} — {item.health?.latencyMs ? `${Math.round(item.health.latencyMs)}ms` : 'no-check'}{item.health?.chatChallengePassed === true ? ' — اجتاز تحدي CHAT وقت الفحص' : item.health?.chatChallengePassed === false ? ' — لم يجتز تحدي CHAT' : ''} — {Object.entries(item.purposeScores || {}).map(([p, s]) => `${p}:${Number(s).toFixed(2)}`).join(' ')}{item.health && item.health.ok === false ? ` — ${item.health.status || 'ERR'} ${String(item.health.error || '').slice(0, 120)}` : ''}</span>
                           <div className="flex min-w-0 flex-wrap gap-1 sm:shrink-0">
                             <Button type="button" size="sm" variant="outline" disabled={textModelHealthLoading} onClick={() => addAcademicAllowlistModel(item.provider, item.model)} className="h-6 px-2 text-[10px]">أضف للمهام الحساسة</Button>
                             <Button type="button" size="sm" variant="outline" disabled={textModelHealthLoading} onClick={() => toggleAiModel(item.provider, item.model)} className="h-6 px-2 text-[10px]">{item.status === 'ميت' ? 'تفعيل' : 'تعطيل'}</Button>

@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 
 // Step 5 — smart failover: distinct failure buckets (quota vs dead-key
@@ -319,6 +320,10 @@ describe('router level — quota, provider-down, quality, timeout', () => {
     // Call 2 (auto ON): B scores higher, but A has proven reliable and
     // remains qualified, so the stable pin stays ahead of B.
     values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+    for (const model of ['groq-model-a', 'groq-model-b']) {
+      values.set('AI_AUTO_READINESS:GROQ:' + model, readyFixture('test-groq-key'))
+    }
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ candidates: [
       { provider: 'GROQ', model: 'groq-model-b' },
       { provider: 'GROQ', model: 'groq-model-a' },

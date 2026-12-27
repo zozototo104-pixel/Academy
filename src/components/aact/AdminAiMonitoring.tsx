@@ -25,9 +25,10 @@ type ScoreComponents = {
   quota: number
   cost: number
 }
-type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task'; httpStatus?: number; reason?: string }
+type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task' | 'health'; httpStatus?: number; reason?: string }
 type MonitoringCandidate = {
   readiness?: Readiness
+  qualified: boolean
   provider: string
   model: string
   score: number | null
@@ -126,11 +127,25 @@ function fmtDate(value: string | number | null | undefined): string {
 }
 
 const readinessLabels = {
-  READY: ['متاح ومجرّب', 'bg-emerald-100 text-emerald-800'],
+  READY: ['دليل حديث للمهمة', 'bg-emerald-100 text-emerald-800'],
   PAYMENT_REQUIRED: ['يتطلب دفعًا', 'bg-rose-100 text-rose-800'],
   QUOTA: ['بلغ حدّ الاستخدام', 'bg-orange-100 text-orange-800'],
   UNAVAILABLE: ['غير متاح مؤقتًا', 'bg-slate-200 text-slate-800'],
-  UNTESTED: ['غير مختبر حاليًا', 'bg-amber-100 text-amber-800'],
+  UNTESTED: ['لا دليل حديث لهذه المهمة', 'bg-amber-100 text-amber-800'],
+}
+
+const exclusionLabels: Record<string, string> = {
+  COST_UNKNOWN: 'التكلفة غير مؤكدة',
+  PAID_BLOCKED: 'الاستخدام المدفوع غير مفعّل',
+  PAID_BUDGET_EXHAUSTED: 'الميزانية لا تكفي للحد الأدنى التقديري',
+  READINESS_REQUIRED: 'لا يوجد دليل حديث لهذه المهمة',
+  PREFLIGHT_FAILED: 'لم يجتز فحص المهمة الأحدث',
+  NO_KEY: 'لا يوجد مفتاح مفعّل',
+  GATEWAY_BLOCKED: 'البوابة غير مسموحة للطلبات العادية',
+  QUOTA_COOLDOWN: 'الخيارات الحالية متوقفة مؤقتًا',
+  HEALTH_SKIP: 'فشل فحص الصحة الأخير',
+  MODEL_DEAD: 'النموذج غير متاح عند المزود',
+  UNSUPPORTED_TEXT_MODEL: 'ليس نموذج نصوص',
 }
 
 const readinessReasonLabels: Record<string, string> = {
@@ -154,7 +169,7 @@ function costBadge(candidate: MonitoringCandidate) {
   // UNKNOWN honesty: an undocumented provider is NEVER labelled free.
   // Unknown-cost models get a distinct amber badge; FREE is green and
   // PAID is rose, so the three can never be confused at a glance.
-  if (candidate.costTier === 'free') return <Badge className="bg-emerald-100 text-emerald-700">مجاني</Badge>
+  if (candidate.costTier === 'free') return <Badge className="bg-emerald-100 text-emerald-700">مصنف مجانيًا</Badge>
   if (candidate.costTier === 'paid') return <Badge className="bg-rose-100 text-rose-700">مدفوع</Badge>
   return <Badge className="bg-amber-100 text-amber-800">التكلفة غير معروفة</Badge>
 }
@@ -360,33 +375,39 @@ export function AdminAiMonitoring() {
                   ? `آخر فحص للمهمة: ${fmtDate(ranking.taskPreflightAt)} — تُراعى نتيجة الفحص مع آخر نجاح فعلي للمهمة.`
                   : ranking.taskPreflightAt
                     ? `آخر فحص مهمة سابق: ${fmtDate(ranking.taskPreflightAt)} — انتهت صلاحيته، ويُجدَّد عندما تستدعي المهمة ذلك.`
-                    : 'لا يوجد فحص حقيقي محفوظ لهذه المهمة بعد؛ الترتيب مبني على الاكتشاف والصحة المسجلة.'}
+                    : 'يظهر دليل كل نموذج لهذه المهمة عند توفره؛ الفحص العام ليس إثباتًا لقدرة المهمة.'}
               </p>
               {ranking.top ? (
                 <p className="text-xs font-bold text-emerald-700">
-                  المرشح للطلب العادي: {ranking.top.provider}:{ranking.top.model}
+                  أول نموذج مؤهل للطلب العادي وفق الدليل الحالي: {ranking.top.provider}:{ranking.top.model}
                   {typeof ranking.top.score === 'number' ? ` — النتيجة ${ranking.top.score}` : ''}
                 </p>
               ) : (
                 <p className="text-xs font-bold text-slate-500">
-                  {ranking.retryAt ? `الخيارات المتاحة متوقفة مؤقتًا. أقرب فرصة للمحاولة ${fmtDate(ranking.retryAt)}` : 'لا يوجد نموذج مؤهل لهذه المهمة حاليًا.'}
+                  {!data?.mode.auto ? 'الوضع اليدوي مفعّل، لا يتم الاختيار من الترتيب التلقائي.' : ranking.retryAt ? `الخيارات متوقفة مؤقتًا. أقرب فرصة لإعادة التأهيل ${fmtDate(ranking.retryAt)}` : 'لا يوجد نموذج مؤهل لهذه المهمة حاليًا.'}
                 </p>
               )}
               {ranking.lastSuccess && (
                 <div className="rounded-lg bg-slate-50 p-2 text-xs leading-relaxed text-slate-700">
                   <strong>آخر نجاح تلقائي </strong>
                   <bdi dir="ltr">{ranking.lastSuccess.provider}:{ranking.lastSuccess.model}</bdi>
-                  <span> · {fmtDate(ranking.lastSuccess.at)} · {ranking.lastSuccess.tier === 'free' ? 'مجاني' : ranking.lastSuccess.tier === 'paid' ? 'مدفوع' : 'تكلفة غير معروفة'}</span>
+                  <span> · {fmtDate(ranking.lastSuccess.at)} · {ranking.lastSuccess.tier === 'free' ? 'مصنف مجانيًا وقت التنفيذ' : ranking.lastSuccess.tier === 'paid' ? 'مدفوع' : 'تكلفة غير معروفة'}</span>
                   <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'نجح من المحاولة الأولى'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
                 </div>
               )}
-              <p className="text-[11px] text-slate-500">الأولوية للنموذج الذي نجح مؤخرًا في المهمة، حتى لو كانت تكلفته غير معروفة. تبقى سياسة المدفوع سارية. المؤهلون حسب الترتيب المحفوظ {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}. قد يتغير الاختيار حسب التوفر والميزانية وسياسة المهام الحرجة.</p>
+              <p className="text-[11px] text-slate-500">المؤهلون بدليل حديث لهذه المهمة: {ranking.candidates.filter(c => c.qualified).length} من {ranking.candidates.length} نموذجًا في الجرد. القائمة تشمل غير المؤهلين مع أسباب الاستبعاد. الاختيار الفعلي يخضع أيضًا لميزانية الطلب وسياقه وسياسة المهام الحرجة.</p>
               {ranking.candidates.length === 0 ? (
                 <p className="text-[11px] text-slate-400">لا توجد قائمة ترتيب محفوظة لهذه المهمة بعد.</p>
               ) : (
                 <>
-                  <ul className="max-h-96 space-y-1.5 overflow-y-auto">
-                    {ranking.candidates.slice(0, expanded[ranking.purpose] ? undefined : 6).map((candidate) => (
+                  {[
+                    { label: data?.mode.auto ? 'نماذج مؤهلة الآن' : 'نماذج مؤهلة إذا شُغّل التلقائي', candidates: ranking.candidates.filter(c => c.qualified) },
+                    { label: 'نماذج في الجرد غير مؤهلة حاليًا', candidates: ranking.candidates.filter(c => !c.qualified) },
+                  ].filter(group => group.candidates.length).map(group => (
+                    <section key={group.label} className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-slate-700">{group.label} ({group.candidates.length})</p>
+                      <ul className="max-h-96 space-y-1.5 overflow-y-auto">
+                    {group.candidates.slice(0, expanded[ranking.purpose] ? undefined : 6).map((candidate) => (
                       <li key={`${candidate.provider}:${candidate.model}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
                         <span className="text-[11px] font-bold text-slate-800" dir="ltr">{candidate.provider}:{candidate.model}</span>
                         <span className="flex flex-wrap items-center gap-1.5">
@@ -394,15 +415,15 @@ export function AdminAiMonitoring() {
                           {costBadge(candidate)}
                           {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
                           {candidate.excludedReason
-                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
-                            : <Badge className="bg-emerald-50 text-emerald-700">مؤهل</Badge>}
+                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {exclusionLabels[candidate.excludedReason] || candidate.excludedReason}</Badge>
+                            : <Badge className={candidate.qualified ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}>{candidate.qualified ? 'مؤهل لهذه المهمة' : 'مرشح في الجرد'}</Badge>}
                           {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
-                            {candidate.probe.pass ? `نجح فحص المهمة · ${candidate.probe.latencyMs}ms` : 'لم ينجح فحص المهمة'}
+                            {candidate.probe.pass ? `فحص سابق ناجح · ${candidate.probe.latencyMs}ms` : 'فحص سابق غير ناجح'}
                           </Badge>}
                         </span>
                         {candidate.readiness && (
                           <span className="w-full text-[11px] text-slate-600">
-                            {candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
+                            {candidate.readiness.state === 'READY' ? 'توقيت دليل المهمة' : candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
                             {candidate.readiness.reason ? ` · ${readinessReasonLabels[candidate.readiness.reason] || candidate.readiness.reason}` : ''}
                             {candidate.readiness.httpStatus ? ` · HTTP ${candidate.readiness.httpStatus}` : ''}
                             {candidate.readiness.state !== 'READY' && ` · إعادة المحاولة ممكنة بعد ${fmtDate(candidate.readiness.until)}`}
@@ -415,15 +436,17 @@ export function AdminAiMonitoring() {
                         )}
                       </li>
                     ))}
-                  </ul>
-                  {ranking.candidates.length > 6 && (
+                      </ul>
+                    </section>
+                  ))}
+                  {(ranking.candidates.filter(c => c.qualified).length > 6 || ranking.candidates.filter(c => !c.qualified).length > 6) && (
                     <Button type="button" variant="outline" size="sm" onClick={() => setExpanded(prev => ({ ...prev, [ranking.purpose]: !prev[ranking.purpose] }))}>
                       {expanded[ranking.purpose] ? 'عرض أقل' : 'عرض جميع النماذج'}
                     </Button>
                   )}
                 </>
               )}
-              <p className="text-[10px] leading-relaxed text-slate-400">الجاهزية حسب آخر نتيجة. الفحوص الدورية للمجاني المؤهل فقط. تُحدّث الطلبات الفعلية حالة بقية النماذج، ونجاح الطلب لا يثبت مجانيته. النماذج مجهولة التكلفة قد تترتب عليها رسوم لا يشملها سقف الإنفاق التقديري. تصنيف المزوّد كمدفوع يطبّق سياسة المدفوع على جميع نماذجه.</p>
+              <p className="text-[10px] leading-relaxed text-slate-400">فحص الصحة العام لا يثبت صلاحية كل المهام. الأهلية تخص المهمة ومجموعة المفاتيح الحالية، لا كل مفتاح منفردًا. تبقى النماذج مجهولة التكلفة في الجرد دون أن تتأهل للاتصال التلقائي. التحقق من المدفوع هنا لا يحجز رصيدًا؛ الطلب الفعلي يتحقق من تكلفته وحدوده عند التنفيذ.</p>
             </CardContent>
           </Card>
         ))}

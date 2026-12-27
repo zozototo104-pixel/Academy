@@ -42,6 +42,7 @@ test('manual panel settings start at the chosen provider and follow his order; a
   const result = Bun.spawnSync([process.execPath, '-e', `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
+    import { readyFixture } from './tests/ai/auto-ready-fixture'
     const db = {
       aiUsageLog: { create: async () => ({}) },
       user: { findUnique: async () => null },
@@ -132,7 +133,8 @@ test('manual panel settings start at the chosen provider and follow his order; a
       AI_AUTO_MODE_ENABLED: '1',
       AI_TEXT_PROVIDER: 'GEMINI',
       AI_PROVIDER_FALLBACK_ORDER: 'GEMINI,APINEX',
-      'AI_AUTO_RANKING:CHAT': JSON.stringify([{ provider: 'APINEX', model: 'panel/auto-model', costTier: 'free' }]),
+      'AI_AUTO_READINESS:APINEX:panel/auto-model': readyFixture('qa-apinex-key'),
+      'AI_AUTO_RANKING:CHAT': JSON.stringify([{ provider: 'APINEX', model: 'panel/auto-model', costTier: 'free', costEvidence: 'zero_price' }]),
     })
     assert.equal(await textAiComplete(opts), 'صياغة ذكاء')
     assert.ok(calls[0].host.includes('apinex'))

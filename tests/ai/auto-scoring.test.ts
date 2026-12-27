@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { verdict } from '../../src/lib/ai-auto-readiness'
 import { describe, expect, test } from 'bun:test'
 
 // Step 5 — self-scoring engine (pure): scoreModelForTask /
@@ -230,7 +231,7 @@ describe('automatic reliability and reserve policy', () => {
   test('all eligible reserves survive parsing and come before paid, across providers and sticky pins', () => {
     const free = Array.from({ length: 80 }, (_, i) => ({ provider: 'ZAI', model: 'free-' + i, costTier: 'free' }))
     const pin = { provider: 'ZAI', model: 'paid', costTier: 'paid' }
-    const pool = autoMode.parseAutoRanking([pin, ...free, { provider: 'GROQ', model: 'backup', costTier: 'free' }])
+    const pool = autoMode.parseAutoRanking([pin, ...free, { provider: 'GROQ', model: 'backup', costTier: 'free' }]).map(c => ({ ...c, readiness: verdict('READY', 'probe') }))
     const plan = autoMode.autoBatches(['ZAI', 'GROQ'], pool, 'last_resort', false, pin)
     expect(plan.map(b => b.models.length)).toEqual([3, 1, 77, 1])
     expect(plan[3].models).toEqual(['paid'])
@@ -244,10 +245,10 @@ test('mixed-provider batches keep true tier metadata and paid priority rules', (
     { provider: 'CUSTOM_TEST', model: 'fast' },
     { provider: 'CUSTOM_TEST', model: 'other', costTier: 'free' },
     { provider: 'CUSTOM_TEST', model: 'reserve' },
-  ])
+  ]).map(c => ({ ...c, readiness: verdict('READY', 'probe') }))
   const plan = autoMode.autoBatches(['CUSTOM_TEST'], pool, 'last_resort', false)
   expect(plan.map(b => [b.tier, ...b.models])).toEqual([
-    ['unknown', 'fast'], ['free', 'other'], ['unknown', 'reserve'], ['paid', 'premium'],
+    ['free', 'other'], ['paid', 'premium'],
   ])
   expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'critical_first', true)[0].tier).toBe('paid')
   expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'off', false).flatMap(b => b.models)).not.toContain('premium')
