@@ -253,3 +253,38 @@ test('mixed-provider batches keep true tier metadata and paid priority rules', (
   expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'critical_first', true)[0].tier).toBe('paid')
   expect(autoMode.autoBatches(['CUSTOM_TEST'], pool, 'off', false).flatMap(b => b.models)).not.toContain('premium')
 })
+
+test('fresh task evidence beats catalog labels; expired and failed proof never gains priority', () => {
+  const now = Date.now()
+  const expired = { ...verdict('READY', 'probe', now - 86_400_001), until: now - 1 }
+  const rows = autoMode.parseAutoRanking([
+    { provider: 'GROQ', model: 'untested-free', costTier: 'free' },
+    { provider: 'GROQ', model: 'expired-free', costTier: 'free' },
+    { provider: 'GROQ', model: 'failed-free', costTier: 'free' },
+    { provider: 'ZAI', model: 'working-unknown' },
+  ]).map(c => c.model === 'working-unknown' ? { ...c, readiness: verdict('READY', 'probe', now) }
+    : c.model === 'expired-free' ? { ...c, readiness: expired, availability: 'worked' as const }
+    : c.model === 'failed-free' ? { ...c, readiness: verdict('READY', 'probe', now), availability: 'failed' as const } : c)
+  const plan = autoMode.autoBatches(['GROQ', 'ZAI'], rows, 'off', false, {provider:'GROQ',model:'expired-free',at:now})
+  expect(plan[0].models).toEqual(['working-unknown'])
+  expect(plan[plan.length - 1].models).toEqual(['failed-free'])
+})
+
+test('bounded CHAT first pass sends one model per similarly proven provider before reserves', () => {
+  const pool = autoMode.parseAutoRanking([
+    { provider: 'GROQ', model: 'a' }, { provider: 'GROQ', model: 'b' },
+    { provider: 'ZAI', model: 'c' }, { provider: 'ZAI', model: 'd' },
+  ]).map(c => ({ ...c, readiness: verdict('READY', 'probe') }))
+  expect(autoMode.autoBatches(['GROQ','ZAI'], pool, 'off', false, null, 1).flatMap(b => b.models)).toEqual(['a','c','b','d'])
+  expect(autoMode.autoBatches(['GROQ','ZAI'], pool, 'off', false).flatMap(b => b.models)).toEqual(['a','b','c','d'])
+})
+
+test('bounded CHAT cannot exhaust one provider free reserves before an equally proven unknown provider', () => {
+  const pool = autoMode.parseAutoRanking([
+    { provider:'ZAI',model:'different',costTier:'unknown' },
+    ...['a','b','c','d'].map(model=>({provider:'GROQ',model,costTier:'free'})),
+  ]).map(c=>({...c,readiness:verdict('READY','probe')}))
+  const plan = autoMode.autoBatches(['GROQ','ZAI'],pool,'off',false,null,1)
+  expect(plan.flatMap(b=>b.models)).toEqual(['a','different','b','c','d'])
+  expect(plan.map(b=>b.tier)).toEqual(['free','unknown','free'])
+})

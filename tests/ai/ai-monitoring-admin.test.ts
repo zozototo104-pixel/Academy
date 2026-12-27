@@ -457,7 +457,7 @@ test('last automatic success is separate from the candidate and contains no raw 
   expect(fetchCalls).toBe(0)
 })
 
-test('dashboard shows successful unknown routes without relabeling them and prefers declared free routes', async () => {
+test('dashboard prioritizes proven current-task success without relabeling the unknown route', async () => {
   seedDashboard()
   const now = Date.now()
   const working = { provider: 'ZAI', model: 'glm-4.5' }
@@ -471,7 +471,7 @@ test('dashboard shows successful unknown routes without relabeling them and pref
   values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 90_000_000).toISOString() }))
   expect((await getChat()).top.model).toBe(other.model)
   values.set('AI_AUTO_LAST_SUCCESS:CHAT', JSON.stringify({ ...working, at: new Date(now - 1000).toISOString() }))
-  expect((await getChat()).top.model).toBe(other.model)
+  expect((await getChat()).top.model).toBe(working.model)
   expect((await getChat()).candidates.find((c: any) => c.model === working.model)).toMatchObject({ qualified: true, eligible: true, excludedReason: null, costTier: 'unknown' })
   values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, score: 1 }, { ...working, score: 0.6, costTier: 'free', costEvidence: 'zero_price' }]))
   expect((await getChat()).top).toMatchObject({ ...working, costTier: 'free', qualified: true })
@@ -509,7 +509,8 @@ test('dashboard separates inventory from fresh scoped purpose eligibility, witho
   const before = [...values.entries()]
   const body = await (await GET()).json()
   const chat = body.rankings.find((r: any) => r.purpose === 'CHAT')
-  expect(chat.top).toMatchObject({ model: 'chat-ready', qualified: true, readiness: { state: 'READY', at: now } })
+  expect(chat.top).toMatchObject({ model: 'unknown', qualified: true, costTier: 'unknown', readiness: { state: 'READY', at: now } })
+  expect(chat.candidates.find((c: any) => c.model === 'chat-ready')).toMatchObject({ qualified: true, costTier: 'free' })
   expect(chat.candidates).toHaveLength(6)
   for (const model of ['gemini-ocr-only', 'expired', 'wrong-scope']) expect(chat.candidates.find((c: any) => c.model === model)).toMatchObject({ qualified: false, eligible: true, excludedReason: null })
   expect(chat.candidates.find((c: any) => c.model === 'unknown')).toMatchObject({ qualified: true, eligible: true, excludedReason: null, costTier: 'unknown' })

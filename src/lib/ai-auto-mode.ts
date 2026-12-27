@@ -117,13 +117,20 @@ export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned
   // Actual availability never authorizes a paid call or changes a cost label.
   if (candidate.costTier === 'paid' && order[0] === 'paid') return -1
   const tier = candidate.costTier || 'unknown'
-  const costOrder = Math.max(0, order.indexOf(tier)) * 10
-  if (candidate.availability === 'failed') return costOrder + 5
-  if (pinned) return costOrder
-  if (candidate.availability === 'worked') return costOrder + 1
-  if (candidate.availability === 'passed') return costOrder + 2
-  if (candidate.readiness?.state === 'READY') return costOrder + 3
-  return costOrder + 4
+  const now = Date.now()
+  // The router and monitoring both supply purpose/key-scoped readiness.
+  // A catalog label alone must not starve a route that actually replied.
+  const ready = candidate.readiness?.state === 'READY' &&
+    candidate.readiness.at <= now && candidate.readiness.until > now
+  const evidenceRank = candidate.availability === 'failed' ? 5
+    : ready && pinned ? 0
+    : ready && candidate.availability === 'worked' ? 1
+    : ready && candidate.availability === 'passed' ? 2
+    : ready ? 3 : 4
+  // Keep normal known-paid last and critical-first unchanged. Within
+  // trial-eligible routes use evidence first, price only to break ties.
+  if (tier === 'paid') return 60 + evidenceRank
+  return evidenceRank * 10 + Math.max(0, order.indexOf(tier))
 }
 
 // Across all providers, compare working routes before catalog labels.
@@ -131,6 +138,7 @@ export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned
 export function autoBatches<P extends string>(
   providers: P[], candidates: AutoCandidate[], mode: AutoPaidMode, critical: boolean,
   sticky?: { provider: string; model: string; at?: number } | null,
+  firstPassModels = 3,
 ) {
   const batches: { provider: P; tier: AutoTier; models: string[] }[] = []
   const order = autoTierOrder(mode, critical)
@@ -146,10 +154,14 @@ export function autoBatches<P extends string>(
         !(c.readiness.at <= now && c.readiness.until > now))) continue
     if (!allowed.has(c.provider) || c.excludedReason || !order.includes(tier)) continue
     const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
-      (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))
+      !!sticky.at && sticky.at <= now && now - sticky.at < 86_400_000
     const rank = autoPriority(c, order, pinned)
-    if (!groups.has(rank)) groups.set(rank, new Map())
-    const group = groups.get(rank)!
+    // A bounded CHAT first pass rotates providers within the same evidence
+    // class, including known-free and unknown-cost trials. Otherwise a
+    // single provider's free reserves can still starve another proven route.
+    const groupRank = firstPassModels === 1 && tier !== 'paid' ? Math.floor(rank / 10) * 10 : rank
+    if (!groups.has(groupRank)) groups.set(groupRank, new Map())
+    const group = groups.get(groupRank)!
     const provider = c.provider as P
     if (!group.has(provider)) group.set(provider, [])
     const models = group.get(provider)!
@@ -157,10 +169,16 @@ export function autoBatches<P extends string>(
     else models.push(c)
   }
   for (const [, group] of [...groups].sort(([a], [b]) => a - b)) {
-    // Up to three models per provider before trying the next provider.
+    // Deadline-bound CHAT can give distinct providers the first pass.
+    // Other callers retain their existing three-model first pass.
+    const rankWithinClass = (c: AutoCandidate) => autoPriority(c, order)
+    const providerRows = [...group].map(([provider, models]) => [provider,
+      firstPassModels === 1 ? [...models].sort((a, b) => rankWithinClass(a) - rankWithinClass(b)) : models] as const)
+    if (firstPassModels === 1) providerRows.sort((a, b) => rankWithinClass(a[1][0]) - rankWithinClass(b[1][0]))
     for (const reserve of [false, true]) {
-      for (const [provider, models] of group) {
-        const pass = reserve ? models.slice(3) : models.slice(0, 3)
+      for (const [provider, models] of providerRows) {
+        const count = models[0]?.costTier === 'paid' ? 3 : firstPassModels
+        const pass = reserve ? models.slice(count) : models.slice(0, count)
         let batch: (typeof batches)[number] | undefined
         for (const candidate of pass) {
           const tier = candidate.costTier || 'unknown'

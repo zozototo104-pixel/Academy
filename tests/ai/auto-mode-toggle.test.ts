@@ -616,7 +616,7 @@ describe('live cost eligibility takes precedence over historical availability', 
   const request = { system: 'test', history: [{ role: 'user' as const, text: 'hi' }], purpose: 'CHAT' as const }
 
   for (const [working, other] of [[groq, gemini], [gemini, groq]]) {
-    test(working.provider + ' loses priority when cost becomes unknown across task scopes', async () => {
+    test(working.provider + ' keeps proven priority when cost becomes unknown across task scopes', async () => {
       configureReadyProviders()
       values.set('AI_AUTO_MODE_ENABLED', '1')
       values.set('AI_PAID_USAGE_MODE', 'last_resort')
@@ -627,8 +627,8 @@ describe('live cost eligibility takes precedence over historical availability', 
       values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ ...other, costTier: 'free', score: 1 }, { ...working, score: 0.7 }]))
       await textAi.textAiCompleteJson(request)
       await textAi.textAiCompleteJson({ ...request, stickyScope: 'fresh-task' })
-      expect(calls.map(c => c.model)).toEqual([working.model, other.model, other.model])
-      expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}').tier).toBe('free')
+      expect(calls.map(c => c.model)).toEqual([working.model, working.model, working.model])
+      expect(JSON.parse(values.get('AI_AUTO_LAST_SUCCESS:CHAT') || '{}').tier).toBe('unknown')
       expect([...values.keys()].some(k => k.startsWith('AI_PAID_SPEND:DAY:'))).toBe(false)
     })
   }
@@ -1238,6 +1238,8 @@ describe('AUTO task dispatch acceptance', () => {
     const other = JSON.parse(values.get(key(b))!)
     delete other.checks.CHAT
     values.set(key(b), JSON.stringify(other))
+    // Without current task-scope evidence, trial reserves remain eligible.
+    values.set(key('unknown:free'), readyFixture('retired'))
     await run()
     expect(calls).toEqual([a, b])
   })
@@ -1421,3 +1423,141 @@ describe('deadline boundary review', () => {
     }
   })
 })
+
+// Reproduces the hosted CHAT regression: recently proven routes must beat
+// merely price-labelled reserves after the first proven free route fails.
+test('AUTO CHAT uses a proven unknown-cost alternate before an untested free reserve', async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const first = 'llama-3.3-70b-versatile'
+  const reserve = 'openai/gpt-oss-120b'
+  const alternate = 'gemini-3.5-flash-lite'
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([
+    { provider: 'GROQ', model: first, costTier: 'free', costEvidence: 'zero_price' },
+    { provider: 'GROQ', model: reserve, costTier: 'free', costEvidence: 'zero_price' },
+    { provider: 'GEMINI', model: alternate },
+  ]))
+  values.set(`AI_AUTO_READINESS:GROQ:${first}`, readyFixture('gsk-test-key'))
+  values.set(`AI_AUTO_READINESS:GEMINI:${alternate}`, readyFixture('test-gemini-key'))
+  const sent: string[] = []
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      sent.push(alternate)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"answer":"alternate"}' }] } }] })
+    }
+    const model = JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if (model === first) return jsonResponse({ choices: [{ message: { content: '' } }] })
+    return jsonResponse({ choices: [{ message: { content: '{"answer":"untested"}' } }] })
+  }) as any
+  const result = await textAi.textAiCompleteJson({ system: 'fixture', history: [{ role: 'user', text: 'synthetic question' }], purpose: 'CHAT', deadlineMs: Date.now() + 32000, skipModelOnEmptyOrOversized: true })
+  expect(JSON.parse(result)).toEqual({ answer: 'alternate' })
+  expect(sent).toEqual([first, alternate])
+})
+
+test('bounded AUTO CHAT gives a slow primary only its route slice and reaches another provider without global cooldown', async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const first = 'llama-3.3-70b-versatile', alternate = 'gemini-3.5-flash-lite'
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: first, costTier: 'free', costEvidence: 'zero_price' }, { provider: 'GEMINI', model: alternate }]))
+  const key = `AI_AUTO_READINESS:GROQ:${first}`
+  values.set(key, readyFixture('gsk-test-key'))
+  values.set(`AI_AUTO_READINESS:GEMINI:${alternate}`, readyFixture('test-gemini-key'))
+  const before = values.get(key), sent: string[] = []
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      sent.push(alternate)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] })
+    }
+    sent.push(JSON.parse(String(init?.body)).model)
+    return new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('route slice expired', 'AbortError')), { once: true })
+    })
+  }) as any
+  const result = await textAi.textAiCompleteJson({ system: 'fixture', history: [{ role: 'user', text: 'synthetic question' }], purpose: 'CHAT', deadlineMs: Date.now() + 1800 })
+  expect(JSON.parse(result)).toEqual({ ok: true })
+  expect(sent).toEqual([first, alternate])
+  expect(values.get(key)).toBe(before)
+  expect([...values.keys()].some(k => k.startsWith('AI_COOLDOWN:GROQ:'))).toBe(false)
+}, 5000)
+
+test('AUTO CHAT JSON repair stays inside its local route slice rather than stealing the next provider time', async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const first = 'llama-3.3-70b-versatile', alternate = 'gemini-3.5-flash-lite'
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: first, costTier: 'free', costEvidence: 'zero_price' }, { provider: 'GEMINI', model: alternate }]))
+  values.set(`AI_AUTO_READINESS:GROQ:${first}`, readyFixture('gsk-test-key'))
+  values.set(`AI_AUTO_READINESS:GEMINI:${alternate}`, readyFixture('test-gemini-key'))
+  const sent: string[] = [], start = Date.now()
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      sent.push(alternate)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] })
+    }
+    sent.push(JSON.parse(String(init?.body)).model)
+    setSystemTime(new Date(start + 12000))
+    return jsonResponse({ choices: [{ message: { content: '{"broken":' } }] })
+  }) as any
+  try {
+    const result = await textAi.textAiCompleteJson({ system: 'fixture', history: [{ role: 'user', text: 'synthetic question' }], purpose: 'CHAT', deadlineMs: start + 32000 })
+    expect(JSON.parse(result)).toEqual({ ok: true })
+    expect(sent).toEqual([first, alternate])
+  } finally { setSystemTime() }
+})
+
+test('bounded CHAT still envelopes JSON repair when the configured attempt cap is shorter than 10 seconds', async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const first = 'llama-3.3-70b-versatile', alternate = 'gemini-3.5-flash-lite'
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: first, costTier: 'free', costEvidence: 'zero_price' }, { provider: 'GEMINI', model: alternate }]))
+  values.set(`AI_AUTO_READINESS:GROQ:${first}`, readyFixture('gsk-test-key'))
+  values.set(`AI_AUTO_READINESS:GEMINI:${alternate}`, readyFixture('test-gemini-key'))
+  const previous = process.env.AI_PROVIDER_TIMEOUT_MS, start = Date.now(), sent: string[] = []
+  process.env.AI_PROVIDER_TIMEOUT_MS = '3000'
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      sent.push(alternate)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] })
+    }
+    sent.push(JSON.parse(String(init?.body)).model)
+    setSystemTime(new Date(start + 3500))
+    return jsonResponse({ choices: [{ message: { content: '{"broken":' } }] })
+  }) as any
+  try {
+    const result = await textAi.textAiCompleteJson({ system: 'fixture', history: [{role:'user',text:'synthetic'}], purpose: 'CHAT', deadlineMs:start+32000 })
+    expect(JSON.parse(result)).toEqual({ok:true})
+    expect(sent).toEqual([first, alternate])
+  } finally {
+    setSystemTime()
+    if (previous === undefined) delete process.env.AI_PROVIDER_TIMEOUT_MS
+    else process.env.AI_PROVIDER_TIMEOUT_MS = previous
+  }
+})
+
+test('an AUTO CHAT body abort at the local slice boundary does not degrade model health', async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const first = 'llama-3.3-70b-versatile', alternate = 'gemini-3.5-flash-lite'
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider: 'GROQ', model: first, costTier: 'free', costEvidence: 'zero_price' }, { provider: 'GEMINI', model: alternate }]))
+  const key = `AI_AUTO_READINESS:GROQ:${first}`
+  values.set(key, readyFixture('gsk-test-key'))
+  values.set(`AI_AUTO_READINESS:GEMINI:${alternate}`, readyFixture('test-gemini-key'))
+  const before = values.get(key), sent: string[] = []
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      sent.push(alternate)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }] })
+    }
+    sent.push(JSON.parse(String(init?.body)).model)
+    const stream = new ReadableStream({ start(controller) {
+      init?.signal?.addEventListener('abort', () => controller.error(new DOMException('body aborted', 'AbortError')), {once:true})
+    } })
+    return new Response(stream, {status:200,headers:{'Content-Type':'application/json'}})
+  }) as any
+  const result = await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+1800})
+  expect(JSON.parse(result)).toEqual({ok:true})
+  expect(sent).toEqual([first,alternate])
+  expect(values.get(key)).toBe(before)
+  expect([...values.keys()].some(k => k.startsWith('AI_COOLDOWN:GROQ:'))).toBe(false)
+  expect((await textAi.textAiDiagnostics()).recentAttempts.some(a=>a.error==='CHAT_ROUTE_SLICE_EXHAUSTED')).toBe(true)
+},5000)

@@ -5577,10 +5577,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const saved = JSON.parse(raw || 'null') as { provider?: string; model?: string; at?: number } | null
       const model = autoResolution.autoCandidates.find((candidate) =>
         candidate.provider === saved?.provider && candidate.model === saved?.model)
-      if (model) {
+      const savedAt = saved?.at
+      if (model && typeof savedAt === 'number' && savedAt > 0 && savedAt <= Date.now() && Date.now() - savedAt < 86_400_000) {
         const candidateProvider = model.provider as ConcreteProvider
         const key = providerKeys(s, candidateProvider)[0]
-        if (key) stickyModels.set(stickyScope, { provider: candidateProvider, model: model.model, key, at: Number(saved?.at) || Date.now() })
+        if (key) stickyModels.set(stickyScope, { provider: candidateProvider, model: model.model, key, at: savedAt })
       }
     } catch { /* no durable pin yet */ }
   }
@@ -5603,8 +5604,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     estimatedPaidCost,
   })
   if (stickyScope && stickyResolution.deleteSticky) stickyModels.delete(stickyScope)
-  const usableSticky = autoResolution.autoOverride && stickyResolution.sticky
-    && !autoResolution.autoCandidates.some((candidate) => candidate.provider === stickyResolution.sticky?.provider && candidate.model === stickyResolution.sticky?.model)
+  const stickyAt = stickyResolution.sticky?.at
+  const usableSticky = autoResolution.autoOverride && stickyResolution.sticky && (
+    !stickyAt || stickyAt > Date.now() || Date.now() - stickyAt >= 86_400_000 ||
+    !autoResolution.autoCandidates.some((candidate) => candidate.provider === stickyResolution.sticky?.provider &&
+      candidate.model === stickyResolution.sticky?.model && candidate.availability !== 'failed' &&
+      candidate.readiness?.state === 'READY' && candidate.readiness.at <= Date.now() && candidate.readiness.until > Date.now()))
     ? null : stickyResolution.sticky
   // A working model stays pinned within its task scope while it remains
   // qualified; a failed/removed/cooldown model gives way to the ranking.
@@ -5649,14 +5654,19 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     }
   }
 
+  // A bounded, ordinary CHAT request must reach another provider before
+  // spending its whole deadline on one slow route. Do not change manual,
+  // academic, vision, health, or known paid request timing.
+  const boundedAutoChat = autoResolution.autoOverride && taskPurpose === 'CHAT' && taskLevel === 'GENERAL' &&
+    Number.isFinite(effectiveOpts.deadlineMs)
   const batches = autoResolution.autoOverride
-    ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky)
+    ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky, boundedAutoChat ? 1 : 3)
     : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
   const readyUntil = autoResolution.autoOverride
     ? new Map(autoResolution.autoCandidates.filter(c => c.costTier === 'paid').map(c => [readinessKey(c), c.readiness?.until]))
     : null
   const spentSlots = new Map<ConcreteProvider, number>()
-  for (const batch of batches) {
+  for (const [batchIndex, batch] of batches.entries()) {
     const { provider } = batch
     const autoPaid = batch.tier === 'paid'
     // Known-paid calls are budget-gated in manual mode too: the admin's
@@ -5811,8 +5821,17 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           countedSlot = true
         }
         const started = Date.now()
+        const remaining = Number(effectiveOpts.deadlineMs) - started
+        const otherProvider = boundedAutoChat && !paidForKey && batches.slice(batchIndex + 1).some(next => next.provider !== provider && next.tier !== 'paid')
+        // One route (including any JSON repair) gets at most 10s and half
+        // the remaining time while another nonpaid trial route exists.
+        // Keep the caller's overall deadline and full configured timeout
+        // if the application is already on its last provider.
+        const sliceMs = otherProvider && remaining > 200 ? Math.min(10_000, Math.floor(remaining / 2), providerAttemptTimeoutMs(effectiveOpts)) : 0
+        const sliceUntil = sliceMs > 0 && sliceMs < remaining ? started + sliceMs : undefined
+        const attemptOpts = sliceUntil ? { ...effectiveOpts, deadlineMs: sliceUntil } : effectiveOpts
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, paidForKey)
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, attemptOpts, paidForKey)
           if (!providerResult) {
             paidAvailable = false
             noteNoCandidate(provider, model, 'NO_BALANCE')
@@ -5862,6 +5881,24 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             noteNoCandidate(provider, model, 'PAID_BLOCKED')
             noteSkip(provider, model, 'PAID_BLOCKED')
             continue
+          }
+          if (sliceUntil && Date.now() < Number(effectiveOpts.deadlineMs) &&
+              (e instanceof UnsentDeadline || e?.code === 'AI_PROVIDER_TIMEOUT' ||
+                // Response-body aborts are normalized to empty responses by
+                // the adapters. Only treat one at the local slice boundary
+                // as a local budget failure, not an immediate empty reply.
+                (Date.now() >= sliceUntil - 5 && /_EMPTY_RESPONSE\b/.test(String(e?.message || ''))))) {
+            // This is our short local time allocation, not evidence that
+            // the provider or model is unavailable. Skip only this model
+            // in this request; leave its durable health/cooldown untouched.
+            const at = new Date().toISOString()
+            const attempt = { provider, model, keyIndex, ok: false, ms: Date.now() - started, error: 'CHAT_ROUTE_SLICE_EXHAUSTED', at }
+            attempts.push(attempt)
+            recordAttempt(attempt)
+            errors.push(`${provider}/${model}: CHAT_ROUTE_SLICE_EXHAUSTED`)
+            nonWaitFailure = true
+            skipModelsThisRequest.add(`${provider}:${model}`)
+            break
           }
           if (e instanceof UnsentDeadline) throw deadlineExceeded()
           if (e instanceof PaidReservationInterrupted) throw e.dbError
