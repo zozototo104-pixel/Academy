@@ -2165,9 +2165,27 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
     // catalog. Callers must keep the last good catalog (transient rule);
     // only `ok: true` may feed retirement detection.
     if (!response.ok) return { rows: [], sourceCount: 0, ok: false, status: response.status }
-    const data = await response.json().catch(() => ({}))
-    observeInventory?.(data)
+    const data = await response.json()
     const sourceRows = rowsFromModelPayload(data)
+    // A successful HTTP status is not proof of a valid catalog. Preserve the
+    // prior execution and retirement state on malformed/error responses.
+    // Explicit empty arrays are still valid observations.
+    const knownEnvelope = Array.isArray(data) || Array.isArray(data?.models) ||
+      Array.isArray(data?.data) || Array.isArray(data?.results)
+    const reportsError = Boolean(data?.error) || data?.success === false || data?.ok === false ||
+      (Array.isArray(data?.errors) ? data.errors.length > 0 : Boolean(data?.errors)) ||
+      /^(error|failed|failure)$/i.test(String(data?.status)) || Number(data?.status) >= 400
+    if (!knownEnvelope || reportsError || sourceRows.some(row => {
+      const id = row?.id || row?.model_name || row?.model || row?.name
+      return typeof id !== 'string' || !id.trim() || /[\x00-\x1f\x7f]/.test(id) || /\s/.test(id.trim())
+    })) return { rows: [], sourceCount: 0, ok: false }
+    // Vendor-specific IDs may be valid catalog rows yet unsupported by our
+    // existing executable-name filter. Do not hide supported siblings, but
+    // do not erase the last good pool if no nonempty row can be recognized.
+    if (sourceRows.length && !sourceRows.some(row => validModelName(normalizeFreeModelName(provider, modelId(row))))) {
+      return { rows: [], sourceCount: 0, ok: false }
+    }
+    observeInventory?.(data)
     return {
       sourceCount: sourceRows.length,
       ok: true,
