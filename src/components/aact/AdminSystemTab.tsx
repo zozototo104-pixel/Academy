@@ -86,7 +86,10 @@ interface BackupRunResult {
   checksum: { sha256: string; uncompressedSha256?: string; uncompressedBytes?: number; compressedBytes?: number; encryptedSha256?: string; encryptedBytes?: number }
 }
 
+type TextInventory = { observedAt: number; partial?: boolean; models: Array<{ model: string; price: "free" | "paid" | "unknown"; evidence: string; available: boolean | null }> }
+
 interface TextAiModelHealth {
+  inventory?: TextInventory | null
   ok: boolean
   provider: string
   available: string[]
@@ -478,7 +481,7 @@ export function AdminSystemTab() {
     })
       .then((r) => {
         setTextModelHealth(r)
-        if (opts?.notify) toast({ title: 'تم تحديث صحة النماذج', description: `${r.available?.length || 0} نموذج متاح لدى ${catalogProviderForModels}.` })
+        if (opts?.notify) toast({ title: 'تم تحديث صحة النماذج', description: `${r.available?.length || 0} نموذج في كتالوج التنفيذ لدى ${catalogProviderForModels}.` })
       })
       .catch(() => {
         setTextModelHealth(null)
@@ -1456,7 +1459,7 @@ export function AdminSystemTab() {
               ['core', 'Gemini الأساسي والصوت الحي', `${form.GEMINI_SUPERVISOR_LIVE_MODEL || 'Live المشرف'} · ${form.GEMINI_DISCUSSION_LIVE_MODEL || 'Live المناقشة'}`],
               ['routing', 'سياسات توجيه الذكاء', `${currentTextProvider} · ${form.AI_ROUTER_POLICY || 'balanced'}`],
               ['providers', 'مزوّدو النصوص والمفاتيح', 'حقول المزوّد المختار و AUTO'],
-              ['health', 'صحة النماذج وتشخيصها', textModelHealth ? `${textModelHealth.available?.length || 0} نموذج متاح في آخر فحص` : 'لم يتم تحميل فحص الصحة بعد'],
+              ['health', 'صحة النماذج وتشخيصها', textModelHealth ? `${textModelHealth.available?.length || 0} نموذج في كتالوج التنفيذ` : 'لم يتم تحميل فحص الصحة بعد'],
               ['cooldowns', 'حالات الراوتر والتبريد', routerStateLoading ? 'تحميل حالات الراوتر' : `${routerState.length} حالة محمّلة`],
               ['tests', 'اختبارات الاتصال', 'أزرار اختبار Text و Live فقط'],
             ] as const).map(([value, title, summary]) => {
@@ -1761,11 +1764,20 @@ export function AdminSystemTab() {
                   )}
                 </div>
               )}
+              {textModelHealth?.provider === catalogProviderForModels && (textModelHealth.inventory ? (
+                <details className="mt-3 rounded-lg border border-indigo-100 p-2">
+                  <summary className="cursor-pointer font-black">جرد مفتاح واحد: {textModelHealth.inventory.models.length} نموذج{ textModelHealth.inventory.partial ? " (جزئي)" : "" } · {new Date(textModelHealth.inventory.observedAt).toLocaleString('ar')}</summary>
+                  <p className="text-[10px] text-slate-500">هذه لقطة بيانات المزود، لا تثبت صحة النموذج أو أهلية المهمة.</p>
+                  <div className="max-h-80 overflow-y-auto">
+                    {textModelHealth.inventory.models.map(model => <div key={model.model} className="border-b py-1 break-words"><bdi dir="ltr">{model.model}</bdi> · {model.price === 'free' ? 'مجاني بحسب الكتالوج' : model.price === 'paid' ? 'مدفوع بحسب الكتالوج' : 'تكلفة مجهولة'} ({model.evidence === 'zero_price' ? 'سعر صفري' : model.evidence === 'free_flag' ? 'تصريح بالمجانية' : model.evidence === 'positive_price' ? 'سعر موجب' : model.evidence === 'not_free' ? 'لا يعلن المجانية' : model.evidence === 'conflict' ? 'بيانات متعارضة' : 'دون دليل سعر'}) · {model.available === false ? 'غير متاح بحسب الكتالوج' : 'الصحة تحتاج دليلًا مستقلًا'}</div>)}
+                  </div>
+                </details>
+              ) : <p className="mt-2 text-[10px]">لا توجد لقطة جرد موثقة للمفتاح الحالي حتى الآن.</p>)}
               {textModelHealth ? (
                 <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3 [&>div]:min-w-0">
-                  <div className="rounded-lg bg-indigo-50 p-2 text-indigo-800">في الجرد: {textModelHealth.available?.length || 0}</div>
+                  <div className="rounded-lg bg-indigo-50 p-2 text-indigo-800">كتالوج التنفيذ: {textModelHealth.available?.length || 0}</div>
                   <div className="rounded-lg bg-amber-50 p-2 text-amber-700">المستبعد: {textModelHealth.excluded?.length || 0}</div>
-                  <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700">أفضل النماذج: {textModelHealth.top?.length || 0}</div>
+                  <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700">ترتيب تاريخي: {textModelHealth.top?.length || 0}</div>
                   {!!textModelHealth.excluded?.length && (
                     <div className="rounded-lg border border-amber-100 bg-amber-50 p-2 text-amber-800 sm:col-span-3">
                       <p className="mb-1 font-black">المستبعد حالياً</p>

@@ -8,7 +8,7 @@ import { sendEmail, getSmtpConfig, emailTemplate } from '@/lib/mailer'
 import { ensureGeminiKey, hasGemini, invalidateGeminiKeyCache, normalizeGeminiModelName, geminiActiveLiveModel, isValidGeminiLiveModel, geminiApiKey, isQuotaError, isAuthError, isModelUnavailableError, isInvalidArgumentError, geminiKeyDiagnostics, geminiTestConnection } from '@/lib/gemini'
 import { localAgentDiagnostics, testLocalAgentConnection } from '@/lib/open-source-llm'
 import { getGatewayConfig, paymentDiagnostics } from '@/lib/payments'
-import { assertPublicCustomTextAiUrl, forgetCustomTextAiProviderRuntimeState, CUSTOM_AI_PROVIDERS_SETTING, CUSTOM_AI_PROVIDER_REFERENCE_KEYS, customTextAiKeySetting, isCustomTextAiProviderId, parseCustomTextAiProviders, settingsAfterCustomTextAiProviderDeletion, refreshCustomTextAiFreeModels, refreshDiscoveryForProvider, clearTextAiRouterState, textAiCheckAllModelHealth, textAiDiagnostics, textAiDiscoveredModelsForProvider, textAiFreeModelsForProvider, textAiModelHealthSnapshot, textAiRouterStateSnapshot, textAiTestConnection } from '@/lib/text-ai'
+import { textAiInventorySnapshot, assertPublicCustomTextAiUrl, forgetCustomTextAiProviderRuntimeState, CUSTOM_AI_PROVIDERS_SETTING, CUSTOM_AI_PROVIDER_REFERENCE_KEYS, customTextAiKeySetting, isCustomTextAiProviderId, parseCustomTextAiProviders, settingsAfterCustomTextAiProviderDeletion, refreshCustomTextAiFreeModels, refreshDiscoveryForProvider, clearTextAiRouterState, textAiCheckAllModelHealth, textAiDiagnostics, textAiDiscoveredModelsForProvider, textAiFreeModelsForProvider, textAiModelHealthSnapshot, textAiRouterStateSnapshot, textAiTestConnection } from '@/lib/text-ai'
 import { clearSecretCache, decryptSecret, encryptSecret, hasSecretEncryptionKey, isEncryptedSecret, isMaskedSecret, isSecretKeyName, redactDeep, redactSecrets, secretLast4 } from '@/lib/secret-crypto'
 import { AI_AUTO_MODE_TRANSITIONS_KEY, isAutoModeEnabled, parseAutoModeTransitions, recordAutoModeTransition } from '@/lib/ai-auto-mode'
 
@@ -553,6 +553,7 @@ export async function POST(req: NextRequest) {
           where: {
             OR: [
               { key: { startsWith: `AI_MODELS_AVAILABLE:${id}:` } },
+              { key: { startsWith: `AI_TEXT_INVENTORY:${id}:` } },
               { key: { startsWith: `AI_COOLDOWN:${id}:` } },
               { key: { startsWith: `AI_NO_BALANCE:${id}:` } },
               { key: { startsWith: `AI_MODEL_DEAD:${id}:` } },
@@ -603,7 +604,7 @@ export async function POST(req: NextRequest) {
       const id = String(body?.id || '')
       if (!isCustomTextAiProviderId(id)) return NextResponse.json({ error: 'المزوّد غير صالح' }, { status: 400 })
       try {
-        const catalog = await refreshCustomTextAiFreeModels(id)
+        const catalog = await refreshCustomTextAiFreeModels(id, false, true)
         return NextResponse.json({ ok: true, ...catalog })
       } catch {
         return NextResponse.json({ error: 'تعذر تحديث نماذج المزوّد. راجع الرابط والمفتاح وتفعيل المزوّد.' }, { status: 400 })
@@ -618,7 +619,7 @@ export async function POST(req: NextRequest) {
       const id = String(body?.id || '').trim().toUpperCase()
       if (!id || id === 'AUTO' || isCustomTextAiProviderId(id)) return NextResponse.json({ error: 'المزوّد غير صالح' }, { status: 400 })
       try {
-        const catalog = await refreshDiscoveryForProvider(id)
+        const catalog = await refreshDiscoveryForProvider(id, false, false, true)
         return NextResponse.json({ ok: true, ...catalog })
       } catch {
         return NextResponse.json({ error: 'تعذر تحديث نماذج المزوّد. راجع الرابط والمفتاح.' }, { status: 400 })
@@ -734,12 +735,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, title: 'فشل اختبار Gemini', message: String(test.error || 'تعذر الاتصال بـ Gemini').slice(0, 300), gemini: diag })
     }
     if (action === 'text-ai-models') {
-      const result = await textAiFreeModelsForProvider(modelProvider)
+      const result = await textAiFreeModelsForProvider(modelProvider, { awaitInventory: true })
       return NextResponse.json({ ok: true, ...result })
     }
     if (action === 'text-ai-model-health') {
       const provider = String(modelProvider || '').trim().toUpperCase()
-      const catalog = provider ? await textAiFreeModelsForProvider(provider) : { models: [], provider: '', message: '', discoveredCount: 0, staticCount: 0 }
+      const catalog = provider ? await textAiFreeModelsForProvider(provider, { awaitInventory: true }) : { models: [], provider: '', message: '', discoveredCount: 0, staticCount: 0 }
       const rows = await db.setting.findMany({
         where: {
           OR: [
@@ -795,7 +796,7 @@ export async function POST(req: NextRequest) {
         .sort((a, b) => b.score - a.score)
         .slice(0, 5)
       const health = await textAiModelHealthSnapshot()
-      return NextResponse.json({ ok: true, provider, available: catalog.models || [], excluded, top, health })
+      return NextResponse.json({ ok: true, provider, inventory: await textAiInventorySnapshot(provider), available: catalog.models || [], excluded, top, health })
     }
     if (action === 'text-ai-check-all') {
       return NextResponse.json({ ok: true, ...(await textAiCheckAllModelHealth({ maxMs: 40_000 })) })

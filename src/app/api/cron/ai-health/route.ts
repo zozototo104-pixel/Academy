@@ -11,6 +11,7 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 export async function GET(request: NextRequest) {
+  const inventoryDeadlineMs = Date.now() + 40_000
   const secret = process.env.CRON_SECRET
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json(redactDeep({ error: 'UNAUTHORIZED' }), { status: 401 })
@@ -46,6 +47,6 @@ export async function GET(request: NextRequest) {
   } catch (e) {
     console.error('scholarship organization sweep failed', e)
   }
-  const result = await textAiCheckAllModelHealth({ maxMs: 40_000 })
+  const result = await textAiCheckAllModelHealth({ maxMs: 40_000, scheduled: true, inventoryDeadlineMs })
   return NextResponse.json(redactDeep({ ok: true, expiredWaiverCodes: expired.count, ...result }))
 }

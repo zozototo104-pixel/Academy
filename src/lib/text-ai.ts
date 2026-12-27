@@ -1,6 +1,7 @@
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { evaluateProbeResponse } from './ai-capability-probes'
+import { inventorySettingKey, parseInventory, persistInventory, projectInventory, settleInventory, type InventorySnapshot, type InventorySave } from './ai-inventory'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
@@ -445,6 +446,7 @@ const freeModelsCache = new Map<string, FreeModelsCacheEntry>()
 // A per-call observation, not the shared or persistent discovery cache.
 // It is emitted only by a successful network fetch using the supplied key.
 type HealthCatalogCapture = (entry: FreeModelsCacheEntry) => void
+type InventoryObserver = (payload: unknown) => void
 
 type TextAiSettingStore = {
   read(keys: string[]): Promise<Record<string, string>>
@@ -2143,7 +2145,7 @@ export function __testGenericDiscoveryProvidersForTests(): string[] {
 // the provider health check (textAiDiscoveredModelsForProvider) both read
 // from here, so a provider whose models carry no free marking is still
 // discoverable for diagnostics — the free filter only ever narrows routing.
-async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUrl: string, key?: string, timeoutMs?: number): Promise<{ rows: Array<{ raw: any; id: string }>; sourceCount: number; ok: boolean; status?: number }> {
+async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUrl: string, key?: string, timeoutMs?: number, observeInventory?: InventoryObserver): Promise<{ rows: Array<{ raw: any; id: string }>; sourceCount: number; ok: boolean; status?: number }> {
   const normalizedBaseUrl = provider === 'OPENAI_COMPAT'
     ? normalizeOpenAiCompatibleBaseUrl(baseUrl)
     : (baseUrl || '').replace(/\/$/, '')
@@ -2160,6 +2162,7 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
     // only `ok: true` may feed retirement detection.
     if (!response.ok) return { rows: [], sourceCount: 0, ok: false, status: response.status }
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const sourceRows = rowsFromModelPayload(data)
     return {
       sourceCount: sourceRows.length,
@@ -2178,7 +2181,7 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
 
 type AutoCatalogObserver = (id: string, raw: Record<string, unknown>) => void
 
-async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
+async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
   const normalizedBaseUrl = provider === 'OPENAI_COMPAT'
     ? normalizeOpenAiCompatibleBaseUrl(baseUrl)
     : (baseUrl || '').replace(/\/$/, '')
@@ -2187,7 +2190,7 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
   const adapter = discoveryAdapterFor(provider)
   const timeoutMs = adapter?.timeoutMs
   try {
-    const { rows: sourceRows, sourceCount, ok, status } = await fetchOpenAiCompatibleModelRows(provider, baseUrl, key, timeoutMs)
+    const { rows: sourceRows, sourceCount, ok, status } = await fetchOpenAiCompatibleModelRows(provider, baseUrl, key, timeoutMs, observeInventory)
     // Transient failure: do NOT touch the cache — liveFreeModels keeps the
     // last good catalog and records discoveryOk:false + lastError.
     if (!ok) return { models: [], discoveryOk: false, sourceCount, lastError: `DISCOVERY_HTTP_${status || 'ERROR'}` }
@@ -2250,7 +2253,7 @@ function isGroqTextChatModel(row: any): boolean {
   return true
 }
 
-async function fetchGroqTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
+async function fetchGroqTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('GROQ', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2259,6 +2262,7 @@ async function fetchGroqTextModels(baseUrl: string, key?: string, capture?: Heal
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isGroqTextChatModel)
@@ -2292,7 +2296,7 @@ export async function __testGroqTextModelsWithFallbackForTests(baseUrl: string, 
 // credit-based rather than price-zero.
 const MISTRAL_CHAT_MODEL_PATTERN = /^(mistral-(large|medium|small)|codestral|ministral|open-mistral|open-mixtral)/
 
-async function fetchMistralTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
+async function fetchMistralTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('MISTRAL', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2301,6 +2305,7 @@ async function fetchMistralTextModels(baseUrl: string, key?: string, capture?: H
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isTextLikeModel)
@@ -2342,7 +2347,7 @@ const APINEX_SUBSCRIPTION_ONLY_MODELS = new Set([
   'free/kimi-k2.8',
 ])
 
-async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture): Promise<string[]> {
+async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('APINEX', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2351,6 +2356,7 @@ async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: Au
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isTextLikeModel)
@@ -2382,7 +2388,7 @@ export async function __testDiscoverApinexTextModelsForTests(baseUrl: string, ke
 // came only from the coded static lists. Each now reads its own live catalog
 // through the same cache as the gateways; the static list stays as the
 // fallback when discovery fails or returns nothing (modelFallbacks).
-async function fetchGeminiTextModels(key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
+async function fetchGeminiTextModels(key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!key) return []
   try {
     const response = await fetchWithTimeout('GEMINI', `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`, {
@@ -2390,6 +2396,7 @@ async function fetchGeminiTextModels(key?: string, capture?: HealthCatalogCaptur
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'))
       .map((m) => ({ raw: m, id: modelId(m).replace(/^models\//, '') }))
@@ -2410,7 +2417,7 @@ export async function __testDiscoverGeminiTextModelsForTests(key?: string): Prom
   return fetchGeminiTextModels(key)
 }
 
-async function fetchAnthropicTextModels(key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
+async function fetchAnthropicTextModels(key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!key) return []
   try {
     const response = await fetchWithTimeout('ANTHROPIC', 'https://api.anthropic.com/v1/models?limit=100', {
@@ -2419,6 +2426,7 @@ async function fetchAnthropicTextModels(key?: string, capture?: HealthCatalogCap
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
@@ -2442,7 +2450,7 @@ export async function __testDiscoverAnthropicTextModelsForTests(key?: string): P
 // realtime, search, legacy completions). Discovery keeps only first-party
 // chat families and drops fine-tunes and non-chat variants explicitly; the
 // shared text-like filter and the health ordering do the rest.
-async function fetchOpenAiTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture): Promise<string[]> {
+async function fetchOpenAiTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('OPENAI', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2451,6 +2459,7 @@ async function fetchOpenAiTextModels(baseUrl: string, key?: string, capture?: He
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
@@ -2508,7 +2517,7 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings, preserveDbE
   return keys[0]
 }
 
-async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean; healthDiscovery?: { key: string; capture: HealthCatalogCapture } }): Promise<string[]> {
+async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean; awaitInventory?: boolean; healthDiscovery?: { key: string; capture: HealthCatalogCapture; onInventorySave?: (pending: Promise<boolean>) => void } }): Promise<string[]> {
   const baseUrl = baseFor(s, provider)
   const key = opts?.healthDiscovery?.key ?? await discoveryKey(provider, s, opts?.preserveDbError)
   const capture = opts?.healthDiscovery?.capture
@@ -2549,6 +2558,10 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     // Otherwise the persistent model discovery cache is best-effort.
   }
 
+  const inventoryObservation: { snapshot?: InventorySnapshot | null } = {}
+  const observeInventory: InventoryObserver = payload => {
+    try { if (key) inventoryObservation.snapshot = projectInventory(payload, now, provider, providerKeys(s, provider), catalogCost) } catch { /* diagnostic only */ }
+  }
   let models: string[] = []
   // Did this refresh SUCCEED? Dedicated fetchers only write the in-memory
   // cache on HTTP success (they return [] without touching it on !ok /
@@ -2561,6 +2574,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     try {
       const response = await fetchWithTimeout(provider, `${root}/api/pricing/catalog`, { cache: 'no-store' }, aiDiscoveryTimeoutMs())
       const data: any = await response.json().catch(() => ({}))
+      if (response.ok) observeInventory(data)
       const rows = rowsFromModelPayload(data)
         .filter((m) => m?.online !== false)
         .filter(isTextLikeModel)
@@ -2576,17 +2590,17 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       models = []
     }
   } else if (provider === 'GEMINI') {
-    models = await fetchGeminiTextModels(key, capture)
+    models = await fetchGeminiTextModels(key, capture, observeInventory)
   } else if (provider === 'ANTHROPIC') {
-    models = await fetchAnthropicTextModels(key, capture)
+    models = await fetchAnthropicTextModels(key, capture, observeInventory)
   } else if (provider === 'OPENAI') {
-    models = await fetchOpenAiTextModels(baseUrl, key, capture)
+    models = await fetchOpenAiTextModels(baseUrl, key, capture, observeInventory)
   } else if (provider === 'GROQ') {
-    models = await fetchGroqTextModels(baseUrl, key, capture)
+    models = await fetchGroqTextModels(baseUrl, key, capture, observeInventory)
   } else if (provider === 'MISTRAL') {
-    models = await fetchMistralTextModels(baseUrl, key, capture)
+    models = await fetchMistralTextModels(baseUrl, key, capture, observeInventory)
   } else if (provider === 'APINEX') {
-    models = await fetchApinexTextModels(baseUrl, key, opts?.observe, capture)
+    models = await fetchApinexTextModels(baseUrl, key, opts?.observe, capture, observeInventory)
   } else if (isCustomTextAiProviderId(provider) || discoveryAdapterFor(provider)) {
     const adapter = discoveryAdapterFor(provider)
     if (adapter?.kind === 'static') {
@@ -2596,7 +2610,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: 0 })
     } else {
       const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
-      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe, capture)
+      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe, capture, observeInventory)
       genericResult = result
       models = result.models
     }
@@ -2609,6 +2623,11 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
   const fetchSucceeded = genericResult !== null
     ? genericResult.discoveryOk === true
     : (cachedWithCapabilities !== undefined && cachedWithCapabilities.at >= now)
+  if (inventoryObservation.snapshot && fetchSucceeded && key) {
+    const pending = persistInventory(settingStore(), inventorySettingKey(provider, baseUrl, key), inventoryObservation.snapshot)
+    if (opts?.healthDiscovery) opts.healthDiscovery.onInventorySave?.(pending)
+    else if (opts?.awaitInventory) await settleInventory([pending], Date.now() + 1000)
+  }
   const discoveredAt = previous?.discoveredAt ?? (models.length ? now : undefined)
   let discoveryOk: boolean | undefined
   let lastError: string | undefined
@@ -2664,12 +2683,12 @@ export interface DiscoveryRefreshResult {
   retired?: string[]
   renamed?: Record<string, string>
 }
-export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false): Promise<DiscoveryRefreshResult> {
+export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false, awaitInventory = false): Promise<DiscoveryRefreshResult> {
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') throw new Error('INVALID_DISCOVERY_PROVIDER')
   const concrete = provider as ConcreteProvider
   if (isCustomTextAiProviderId(concrete)) {
-    const catalog = await refreshCustomTextAiFreeModels(concrete, preserveDbError)
+    const catalog = await refreshCustomTextAiFreeModels(concrete, preserveDbError, awaitInventory)
     return { provider: concrete, models: catalog.models, discoveryOk: catalog.discoveredCount > 0, sourceCount: catalog.discoveredCount }
   }
   const s = await settings(preserveDbError)
@@ -2692,7 +2711,7 @@ export async function refreshDiscoveryForProvider(providerValue: unknown, forAut
     // are resolved independently downstream. Manual lists stay unchanged.
     extra.set(id, capability)
   } : undefined
-  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError })
+  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError, awaitInventory })
   const entry = freeModelsCache.get(cacheKey)
   for (const model of models) extra.delete(model)
   return {
@@ -3294,7 +3313,7 @@ export function forgetCustomTextAiProviderRuntimeState(providerId: string): void
   recentAttempts = recentAttempts.filter((entry) => entry.provider !== providerId)
 }
 
-export async function refreshCustomTextAiFreeModels(providerId: string, preserveDbError = false): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
+export async function refreshCustomTextAiFreeModels(providerId: string, preserveDbError = false, awaitInventory = false): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
   if (!isCustomTextAiProviderId(providerId)) throw new Error('INVALID_CUSTOM_PROVIDER_ID')
   const s = await settings(preserveDbError)
   const config = s.customProviders.find((entry) => entry.id === providerId)
@@ -3306,10 +3325,10 @@ export async function refreshCustomTextAiFreeModels(providerId: string, preserve
   // The persistent row stays: it is the reconciliation baseline. Only the
   // in-memory entry is evicted; the force flag below skips the fresh
   // persistent early return so the fetch below is a real refresh.
-  return textAiFreeModelsForProvider(providerId, { forceRefresh: true, preserveDbError })
+  return textAiFreeModelsForProvider(providerId, { forceRefresh: true, preserveDbError, awaitInventory })
 }
 
-export async function textAiFreeModelsForProvider(providerValue: unknown, opts?: { forceRefresh?: boolean; preserveDbError?: boolean }): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
+export async function textAiFreeModelsForProvider(providerValue: unknown, opts?: { forceRefresh?: boolean; preserveDbError?: boolean; awaitInventory?: boolean }): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
   const s = await settings(opts?.preserveDbError)
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') {
@@ -3330,7 +3349,7 @@ export async function textAiFreeModelsForProvider(providerValue: unknown, opts?:
     return { provider: concrete, models: [], discoveredCount: 0, staticCount: 0, message: 'المزوّد غير مفعل أو غير موجود.' }
   }
   const staticDefaults = staticTextModelsForProvider(concrete, s)
-  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, { ...(opts?.forceRefresh ? { forceRefresh: true } : {}), preserveDbError: opts?.preserveDbError })
+  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, { ...(opts?.forceRefresh ? { forceRefresh: true } : {}), preserveDbError: opts?.preserveDbError, awaitInventory: opts?.awaitInventory })
   const nvidiaCompat = concrete === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
   const nvidiaDiscovered = nvidiaCompat && nvidiaDiscoverySucceeded(s)
   const alborihiDiscovered = concrete === 'ALBORIHI' && freeModelDiscoveryEntry(concrete, s)?.discoveryOk === true && discoveredRaw.length > 0
@@ -3415,9 +3434,60 @@ type HealthCheckResult = { provider: string; model: string; ok: boolean; latency
   skipped?: 'COST_NOT_PROVEN' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE';
   freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
 
-export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[] } = {}): Promise<{ checked: number; results: HealthCheckResult[] }> {
+// The hourly cron callers share this durable bookmark. Manual health
+// checks deliberately never read or mutate it. Names, not catalog indexes,
+// keep the cycle stable when models/providers are added or retired.
+const AI_HEALTH_SWEEP_CURSOR = 'AI_HEALTH_SWEEP_CURSOR'
+type HealthSweepBookmark = { provider?: string; models: Record<string, string> }
+
+function afterHealthBookmark<T extends string>(names: readonly T[], last?: string): T[] {
+  const sorted = [...new Set(names)].sort()
+  const next = last ? sorted.findIndex(name => name > last) : 0
+  const start = next < 0 ? 0 : next
+  return [...sorted.slice(start), ...sorted.slice(0, start)]
+}
+
+function parseHealthSweepBookmark(raw: string, providers: readonly ConcreteProvider[]): HealthSweepBookmark {
+  try {
+    const row = JSON.parse(raw || '{}')
+    const provider = typeof row?.provider === 'string' && /^[A-Z0-9_]{1,40}$/.test(row.provider) ? row.provider : undefined
+    const models = Object.fromEntries(providers.flatMap(candidate => {
+      const model = row?.models?.[candidate]
+      // Configured/static names can include provider syntax such as @cf/.
+      // The bookmark is only an ordering anchor, never a model to execute.
+      return typeof model === 'string' && model.length > 0 && model.length <= 200 && !/[\r\n]/.test(model) ? [[candidate, model]] : []
+    }))
+    return { provider, models }
+  } catch { return { models: {} } }
+}
+
+async function claimHealthSweepBookmark(providers: readonly ConcreteProvider[]) {
+  const store = settingStore()
+  if (!store.compareAndSet) return null
+  let expected = (await store.read([AI_HEALTH_SWEEP_CURSOR]))[AI_HEALTH_SWEEP_CURSOR] || ''
+  const state = parseHealthSweepBookmark(expected, providers)
+  // Refresh the revision even if the names have not moved (single-provider
+  // pool, empty catalog, or wrap-around). The same serialized bookmark can
+  // never reappear and let a stale worker win CAS after a newer worker.
+  const advance = async (provider?: ConcreteProvider, model?: string) => {
+    const next: HealthSweepBookmark = {
+      provider: provider ?? state.provider,
+      models: model && provider ? { ...state.models, [provider]: model } : state.models,
+    }
+    const value = JSON.stringify({ ...next, revision: randomUUID() })
+    if (!await store.compareAndSet!(AI_HEALTH_SWEEP_CURSOR, expected, value)) return false
+    expected = value
+    Object.assign(state, next)
+    return true
+  }
+  const current = async () => (await store.read([AI_HEALTH_SWEEP_CURSOR]))[AI_HEALTH_SWEEP_CURSOR] === expected
+  return await advance() ? { state, advance, current } : null
+}
+
+export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[]; scheduled?: boolean; inventoryDeadlineMs?: number } = {}): Promise<{ checked: number; results: HealthCheckResult[]; inventorySave: InventorySave }> {
+  const pendingInventory: Promise<boolean>[] = []
   const s = await settings()
-  const deadlineMs = Date.now() + Math.max(5_000, Math.min(120_000, opts.maxMs || 120_000))
+  const startMs = Date.now()
   const results: HealthCheckResult[] = []
   const selectedProvider = opts.provider?.trim().toUpperCase()
   const selectedModel = opts.model?.trim()
@@ -3425,28 +3495,49 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
   if (selectedProvider && !selectedModel && !opts.models) throw new Error('النموذج مطلوب')
   if (selectedModel && (selectedModel.length > 200 || /[\r\n]/.test(selectedModel))) throw new Error('اسم النموذج غير صالح')
   if (opts.models && (!selectedProvider || opts.models.length > 1000 || opts.models.some((model) => !model || model.length > 200 || /[\r\n]/.test(model)))) throw new Error('قائمة النماذج غير صالحة')
-  const providers = providerOrder(s)
-  if (selectedProvider && !providers.includes(selectedProvider as ConcreteProvider)) throw new Error('المزود غير متاح')
+  const scheduled = opts.scheduled === true && !selectedProvider && !selectedModel && !opts.models
+  const maxMs = scheduled ? 40_000 : 120_000
+  const deadlineMs = startMs + Math.max(5_000, Math.min(maxMs, opts.maxMs || maxMs))
+  const finish = async () => ({checked: results.filter(row => !row.skipped).length, results, inventorySave: await settleInventory(pendingInventory, Math.min(deadlineMs, opts.inventoryDeadlineMs ?? deadlineMs))})
+  const allowedProviders = providerOrder(scheduled && s.policy === 'fallback_only' ? { ...s, policy: 'primary_first' } : s)
+  if (selectedProvider && !allowedProviders.includes(selectedProvider as ConcreteProvider)) throw new Error('المزود غير متاح')
+  // The same provider policy gates apply to scheduled inspection, except
+  // fallback_only keeps its one-provider budget while rotating the allowed
+  // configured providers instead of permanently testing the selected one.
+  const cursor = scheduled && allowedProviders.length ? await claimHealthSweepBookmark(allowedProviders) : null
+  if (scheduled && !cursor) return finish()
+  const providers = cursor
+    ? afterHealthBookmark(allowedProviders, cursor.state.provider).slice(0, s.policy === 'fallback_only' ? 1 : allowedProviders.length)
+    : allowedProviders
   for (const provider of providers) {
     if (selectedProvider && provider !== selectedProvider) continue
     if (Date.now() >= deadlineMs - 1000) break
+    // Advance before starting discovery. A slow/failed catalog must not
+    // pin the next sweep to the same provider and starve all its peers.
+    if (cursor && !await cursor.advance(provider)) break
     const key = await discoveryKey(provider, s)
+    if (cursor && (!await cursor.current() || Date.now() >= deadlineMs - 1000)) break
     // Pin the actual key for the fetch and the generation; the capture is
     // private to this invocation and never populated by a cached/fallback row.
     const discoveryStarted = Date.now()
     const observation: { catalog?: FreeModelsCacheEntry } = {}
     const inventory = key ? await liveFreeModels(provider, s, {
       forceRefresh: true,
-      healthDiscovery: { key, capture: entry => { observation.catalog = entry } },
+      healthDiscovery: { key, capture: entry => { observation.catalog = entry }, onInventorySave: promise => pendingInventory.push(promise) },
     }) : []
     const catalog = observation.catalog
     const selected = modelFor(s, provider)
     const candidates = [...new Set([...(selected && !/(^|\/|-)auto$/i.test(selected) ? [selected] : []),
       ...(inventory.length ? inventory : staticTextModelsForProvider(provider, s))])].filter(modelCapabilityAllowed)
     const models = opts.models ? [...new Set(opts.models)] : selectedModel ? [selectedModel] :
-      (await orderModelsByHealth(provider, sortModelsByFamily(s, provider, candidates, 'GENERAL'), 'GENERAL', false)).slice(0, 3)
+      cursor ? afterHealthBookmark(candidates, cursor.state.models[provider]).slice(0, 3) :
+        (await orderModelsByHealth(provider, sortModelsByFamily(s, provider, candidates, 'GENERAL'), 'GENERAL', false)).slice(0, 3)
     for (const model of models) {
       if (Date.now() >= deadlineMs - 1000) break
+      // Count inspected names (including unknown/blocked rows) toward
+      // the existing cap. No extra generative request is introduced.
+      if (cursor && !await cursor.advance(provider, model)) return finish()
+      if (cursor && Date.now() >= deadlineMs - 1000) break
       if (!key) { results.push({ provider, model, ok: false, skipped: 'NO_KEY', error: 'لا يوجد مفتاح لهذا المزود' }); continue }
       const freeEvidence = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs && catalog.models.includes(model)
         ? catalog.capabilities?.[model]?.healthFreeEvidence : undefined
@@ -3492,7 +3583,7 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
           autoCostTierAtDispatch(active, provider, model, currentPrice) !== 'free')) durableCostAllowsProbe = false
       }
       if (!durableCostAllowsProbe || !freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free') {
-        results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: 'تغير تصنيف كلفة النموذج أثناء الفحص' })
+        results.push({ provider, model, ok: false, skipped: 'COST_NOT_PROVEN', error: !freeEvidence ? 'لم يثبت الكتالوج مجانية النموذج لهذا المفتاح؛ لم يُجرَ فحص توليدي' : 'تغير تصنيف كلفة النموذج أثناء الفحص' })
         continue
       }
       if (active.autoMode) {
@@ -3508,6 +3599,9 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
         }
       }
       if (Date.now() >= deadlineMs - 1000) break
+      // A newer scheduled worker may have claimed the cursor during the
+      // existing DB/price checks. Do not begin another generation then.
+      if (cursor && (!await cursor.current() || Date.now() >= deadlineMs - 1000)) return finish()
       const started = Date.now()
       try {
         const healthTimeoutMs = (provider === 'GEMINI' && /(?:3\.8|pro)/i.test(model)) || (provider === 'CUSTOM_421999B38709' && healthCheckMaxOutputTokens(provider, model) === 1024) ? 30_000 : 15_000
@@ -3561,7 +3655,25 @@ export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider
       }
     }
   }
-  return { checked: results.filter(row => !row.skipped).length, results }
+  return finish()
+}
+
+export async function textAiInventorySnapshot(providerValue: string): Promise<InventorySnapshot | null> {
+  try {
+    const provider = normalizeProvider(providerValue)
+    if (provider === 'AUTO' || provider !== providerValue) return null
+    const s = await settings()
+    if (isCustomTextAiProviderId(provider) && !s.customProviders.some(entry => entry.id === provider && entry.enabled)) return null
+    const keys = providerKeys(s, provider)
+    if (!keys.length) return null
+    // Read only snapshots bound to currently configured keys, without invoking
+    // discovery or mutating cooldown state. Display the newest single-key observation.
+    const names = [...new Set(keys.map(key => inventorySettingKey(provider, baseFor(s, provider), key)))]
+    const saved = await settingStore().read(names)
+    return names.map(name => parseInventory(saved[name] || '', keys))
+      .filter((snapshot): snapshot is InventorySnapshot => snapshot !== null && snapshot.observedAt <= Date.now())
+      .sort((a,b) => b.observedAt - a.observedAt)[0] || null
+  } catch { return null }
 }
 
 export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: string; model: string; status: string; health?: PublicModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>> {

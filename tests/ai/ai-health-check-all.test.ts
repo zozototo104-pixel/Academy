@@ -134,6 +134,66 @@ describe('text-ai-check-all cost guard', () => {
     expect((await textAi.textAiFreeModelsForProvider('GROQ')).models).toContain(GROQ_MODELS[0])
   })
 
+  test('the same scheduled catalog fetch persists unpriced and unavailable inventory without generative calls', async () => {
+    process.env.GROQ_API_KEYS = 'inventory-test-key'
+    process.env.APINEX_API_KEYS = ''
+    process.env.MISTRAL_API_KEYS = ''
+    values.set('AI_TEXT_PROVIDER','GROQ')
+    values.set('AI_ROUTER_POLICY','fallback_only')
+    values.set('GROQ_TEXT_MODEL','llama-alpha-model')
+    let reads=0, generations=0, failed=false
+    globalThis.fetch=mock(async (url: string | URL | Request) => {
+      if(String(url).endsWith('/models')) {
+        reads++
+        return failed ? new Response('failed',{status:503}) : Response.json({data:[
+          {id:'llama-alpha-model'},{id:'llama-beta-model',pricing:{prompt:1,completion:2},online:false},
+          {id:'llama-gamma-model'}
+        ]})
+      }
+      generations++;throw Error('generative call forbidden')
+    }) as any
+    const first=await textAi.textAiCheckAllModelHealth({maxMs:40_000,scheduled:true})
+    expect(first.checked).toBe(0)
+    expect(first.inventorySave).toBe('saved')
+    const before=await textAi.textAiInventorySnapshot('GROQ')
+    expect(before?.models.map(x=>[x.model,x.price,x.available])).toEqual([['llama-alpha-model','unknown',null],['llama-beta-model','paid',false],['llama-gamma-model','unknown',null]])
+    failed=true
+    const second=await textAi.textAiCheckAllModelHealth({maxMs:40_000,scheduled:true})
+    expect(second.checked).toBe(0)
+    expect(await textAi.textAiInventorySnapshot('GROQ')).toEqual(before)
+    expect(reads).toBe(2)
+    expect(generations).toBe(0)
+  })
+
+  test('a routing discovery never waits for the passive inventory write', async () => {
+    process.env.GROQ_API_KEYS='synthetic-discovery-key'
+    values.set('AI_TEXT_PROVIDER','GROQ')
+    let release!: () => void
+    const gate=new Promise<void>(resolve=>{ release=resolve })
+    let writeStarted=false, fetched=0
+    textAi.__setTextAiSettingStoreForTests({...store,compareAndSet:async(key,expected,next)=>{
+      if(key.startsWith('AI_TEXT_INVENTORY:')) {writeStarted=true;await gate}
+      return store.compareAndSet(key,expected,next)
+    }})
+    globalThis.fetch=mock(async(url: string|URL|Request)=>{
+      expect(String(url)).toEndWith('/models')
+      fetched++
+      return Response.json({data:[{id:GROQ_MODELS[0],free:true}]})
+    }) as any
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const result=await Promise.race([
+        textAi.textAiFreeModelsForProvider('GROQ',{forceRefresh:true}),
+        new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),150)}),
+      ])
+      expect(result?.models).toContain(GROQ_MODELS[0])
+      expect(writeStarted).toBeTrue()
+      expect(fetched).toBe(1)
+    } finally {release();if(timer)clearTimeout(timer)}
+    await new Promise(resolve=>setTimeout(resolve,0))
+    expect((await textAi.textAiInventorySnapshot('GROQ'))?.models[0].model).toBe(GROQ_MODELS[0])
+  })
+
   test('explicit provider scope does not override missing cost evidence', async () => {
     configureThreeProviders()
     mockProviderFetch()
@@ -515,6 +575,190 @@ describe('text-ai-check-all cost guard', () => {
     await expect(textAi.textAiCompleteJson({ purpose: 'CHAT', system: 'test', history: [{ role: 'user', text: 'task' }], deadlineMs: Date.now() + 10000 })).rejects.toThrow('AI_AUTO_NO_QUALIFIED_MODEL_FOR_TASK')
     expect(catalogCalls).toBe(2)
     expect(generations).toBe(0)
+  })
+
+  test('scheduled health sweeps reach more than the fixed first three model names, with unchanged per-provider budget', async () => {
+    // All other providers stay unconfigured in this test's synthetic settings.
+    process.env.APINEX_API_KEYS = ''
+    process.env.MISTRAL_API_KEYS = ''
+    process.env.GROQ_API_KEYS = 'scheduled-key'
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    const models = ['llama-1-model', 'llama-2-model', 'llama-3-model', 'llama-4-model', 'llama-5-model']
+    values.set('GROQ_TEXT_MODEL', models[0])
+    const generated: string[] = []
+    let catalogs = 0
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) {
+        catalogs++
+        return Response.json({ data: models.map(id => ({ id, free: true })) })
+      }
+      if (String(url).endsWith('/chat/completions')) {
+        generated.push(JSON.parse(String(init?.body)).model)
+        return response('ok')
+      }
+      throw new Error('unexpected fetch')
+    }) as any
+    const first = await textAi.textAiCheckAllModelHealth({ maxMs: 40_000, scheduled: true })
+    expect(first.checked).toBe(3)
+    const second = await textAi.textAiCheckAllModelHealth({ maxMs: 40_000, scheduled: true })
+    expect(second.checked).toBe(3)
+    expect(catalogs).toBe(2)
+    expect(new Set(generated).size).toBe(5)
+  })
+
+  test('scheduled model bookmark follows the next name after a catalog retirement rather than a stale index', async () => {
+    process.env.APINEX_API_KEYS = ''
+    process.env.MISTRAL_API_KEYS = ''
+    process.env.GROQ_API_KEYS = 'scheduled-key'
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    values.set('GROQ_TEXT_MODEL', 'llama-1-model')
+    values.set('AI_HEALTH_SWEEP_CURSOR', JSON.stringify({ provider: 'GROQ', models: { GROQ: 'llama-3-model' }, revision: 'old' }))
+    const calls: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return Response.json({ data: [1, 2, 4, 5, 6].map(n => ({ id: 'llama-' + n + '-model', free: true })) })
+      if (String(url).endsWith('/chat/completions')) {
+        calls.push(JSON.parse(String(init?.body)).model)
+        return response('ok')
+      }
+      throw new Error('unexpected fetch')
+    }) as any
+    expect((await textAi.textAiCheckAllModelHealth({ scheduled: true, maxMs: 40_000 })).checked).toBe(3)
+    expect(calls).toEqual(['llama-4-model', 'llama-5-model', 'llama-6-model'])
+    expect(JSON.parse(values.get('AI_HEALTH_SWEEP_CURSOR') || '{}').models.GROQ).toBe('llama-6-model')
+  })
+
+  test('scheduled fallback-only rotates allowed configured providers while inspecting only one per sweep', async () => {
+    configureThreeProviders()
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    const catalogs: string[] = [], generations: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      const path = String(url)
+      const provider = path.includes('api.apinex') ? 'APINEX' : path.includes('api.groq') ? 'GROQ' : 'MISTRAL'
+      if (path.endsWith('/models')) {
+        catalogs.push(provider)
+        const id = { APINEX: 'free/deepseek-v4.1-flash', GROQ: GROQ_MODELS[0], MISTRAL: MISTRAL_MODELS[0] }[provider]
+        return Response.json({ data: [{ id, free: true }] })
+      }
+      if (path.endsWith('/chat/completions')) { generations.push(provider); return response('ok') }
+      throw new Error('unexpected fetch')
+    }) as any
+    for (const expected of ['APINEX', 'GROQ', 'MISTRAL', 'APINEX']) {
+      const result = await textAi.textAiCheckAllModelHealth({ maxMs: 40_000, scheduled: true })
+      expect(result.checked).toBe(1)
+      expect(result.results.map(row => row.provider)).toEqual([expected])
+    }
+    expect(catalogs).toEqual(['APINEX', 'GROQ', 'MISTRAL', 'APINEX'])
+    expect(generations).toEqual(catalogs)
+  })
+
+  test('a provider that consumes the whole deadline does not starve later providers', async () => {
+    configureThreeProviders()
+    values.set('AI_TEXT_PROVIDER', 'APINEX')
+    values.set('AI_ROUTER_POLICY', 'primary_first')
+    const originalNow = Date.now
+    let now = originalNow(), generations = 0
+    const catalogs: string[] = []
+    Date.now = () => now
+    try {
+      globalThis.fetch = mock(async (url: string | URL | Request) => {
+        const path = String(url)
+        const provider = path.includes('api.apinex') ? 'APINEX' : path.includes('api.groq') ? 'GROQ' : 'MISTRAL'
+        if (path.endsWith('/models')) {
+          catalogs.push(provider)
+          now += 39_500
+          const id = { APINEX: 'free/deepseek-v4.1-flash', GROQ: GROQ_MODELS[0], MISTRAL: MISTRAL_MODELS[0] }[provider]
+          return Response.json({ data: [{ id, free: true }] })
+        }
+        if (path.endsWith('/chat/completions')) { generations++; return response('ok') }
+        throw new Error('unexpected fetch')
+      }) as any
+      for (let i = 0; i < 3; i++) {
+        const result = await textAi.textAiCheckAllModelHealth({ maxMs: 40_000, scheduled: true })
+        expect(result.checked).toBe(0)
+      }
+      expect(catalogs).toEqual(['APINEX', 'GROQ', 'MISTRAL'])
+      expect(generations).toBe(0)
+    } finally { Date.now = originalNow }
+  })
+
+  test('identical single-provider/model bookmarks still invalidate a stale worker by CAS revision', async () => {
+    process.env.APINEX_API_KEYS = ''
+    process.env.MISTRAL_API_KEYS = ''
+    process.env.GROQ_API_KEYS = 'scheduled-key'
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    values.set('GROQ_TEXT_MODEL', healthModel)
+    const cursorKey = 'AI_HEALTH_SWEEP_CURSOR'
+    values.set(cursorKey, JSON.stringify({ provider: 'GROQ', models: { GROQ: healthModel }, revision: 'seed' }))
+    let release!: () => void, entered!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const start = new Promise<void>(resolve => { entered = resolve })
+    let catalogs = 0, generations = 0
+    globalThis.fetch = mock(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/models')) {
+        if (++catalogs === 1) { entered(); await wait }
+        return freeCatalog()
+      }
+      if (String(url).endsWith('/chat/completions')) { generations++; return response('ok') }
+      throw new Error('unexpected fetch')
+    }) as any
+    const older = textAi.textAiCheckAllModelHealth({ scheduled: true, maxMs: 40_000 })
+    await start
+    const oldClaim = JSON.parse(values.get(cursorKey) || '{}')
+    const newer = await textAi.textAiCheckAllModelHealth({ scheduled: true, maxMs: 40_000 })
+    expect(newer.checked).toBe(1)
+    const newRaw = values.get(cursorKey)!
+    const newClaim = JSON.parse(newRaw)
+    expect(newClaim.provider).toBe(oldClaim.provider)
+    expect(newClaim.models).toEqual(oldClaim.models)
+    expect(newClaim.revision).not.toBe(oldClaim.revision)
+    release()
+    expect((await older).checked).toBe(0)
+    expect(values.get(cursorKey)).toBe(newRaw)
+    expect(catalogs).toBe(2)
+    expect(generations).toBe(1)
+  })
+
+  test('unknown and paid scheduled names advance the cursor without generation, manual checks leave it unchanged', async () => {
+    process.env.APINEX_API_KEYS = ''
+    process.env.MISTRAL_API_KEYS = ''
+    process.env.GROQ_API_KEYS = 'scheduled-key'
+    values.set('AI_TEXT_PROVIDER', 'GROQ')
+    values.set('AI_ROUTER_POLICY', 'fallback_only')
+    values.set('GROQ_TEXT_MODEL', GROQ_MODELS[0])
+    const catalog = [
+      { id: GROQ_MODELS[0], free: true },
+      { id: GROQ_MODELS[1] },
+      { id: GROQ_MODELS[2], pricing: { prompt: 0.1, completion: 0.1 } },
+    ]
+    const calls: string[] = []
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/models')) return Response.json({ data: catalog })
+      if (String(url).endsWith('/chat/completions')) {
+        calls.push(JSON.parse(String(init?.body)).model)
+        return response('ok')
+      }
+      throw new Error('unexpected fetch')
+    }) as any
+    const scheduled = await textAi.textAiCheckAllModelHealth({ scheduled: true, maxMs: 40_000 })
+    expect(scheduled.checked).toBe(1)
+    expect(scheduled.results.filter(row => row.skipped === 'COST_NOT_PROVEN')).toHaveLength(2)
+    expect(calls).toEqual([GROQ_MODELS[0]])
+    const rawCursor = values.get('AI_HEALTH_SWEEP_CURSOR')!
+    expect(JSON.parse(rawCursor).models.GROQ).toBe([...GROQ_MODELS].sort().at(-1))
+    const manual = await textAi.textAiCheckAllModelHealth({ provider: 'GROQ', model: GROQ_MODELS[1] })
+    expect(manual.checked).toBe(0)
+    expect(manual.results[0].skipped).toBe('COST_NOT_PROVEN')
+    expect(values.get('AI_HEALTH_SWEEP_CURSOR')).toBe(rawCursor)
+    expect(calls).toEqual([GROQ_MODELS[0]])
+    // The unscoped admin button also retains its original manual mode.
+    const manualAll = await textAi.textAiCheckAllModelHealth({ maxMs: 40_000 })
+    expect(manualAll.checked).toBe(1)
+    expect(values.get('AI_HEALTH_SWEEP_CURSOR')).toBe(rawCursor)
+    expect(calls).toEqual([GROQ_MODELS[0], GROQ_MODELS[0]])
   })
 
   test('health list shows the first 40 rows across all providers, not just the current one', () => {
