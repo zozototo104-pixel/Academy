@@ -192,16 +192,64 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const [uploadPct, setUploadPct] = useState<number | null>(null)
   const processingRef = useRef(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  // هوية السجل المعروض (طلب الالتحاق + البرنامج) كما أثبتتها آخر قراءة
+  // رسمية ناجحة. تبديل الحساب في تبويب آخر أو تغيّر البرنامج يجب ألا
+  // يعرض سجلًا قديمًا ولا سجل الحساب الجديد داخل جلسة العرض القديمة.
+  const identityRef = useRef<{ admissionId: string; programId: string } | null>(null)
+  // سباق القراءات المتداخلة (استطلاع + إعادة محاولة): الأحدث وحده يطبَّق،
+  // وردّ قديم متأخر لا يستعيد سجلًا بعد فقد الصلاحية. وفقد الصلاحية أو
+  // تغيّر الهوية حالة revoke ثابتة في هذا المكوّن حتى remount/تحديث
+  // الصفحة: لا إعادة قراءة تُظهر الحساب الجديد أو القديم في جلسة العرض
+  // نفسها.
+  const generationRef = useRef(0)
+  const revokedRef = useRef(false)
+  const [revoked, setRevoked] = useState(false)
 
   const load = useCallback(() => {
+    if (revokedRef.current) return
+    const generation = ++generationRef.current
+    const isCurrent = () => generation === generationRef.current && !revokedRef.current
+    const revoke = (message: string) => {
+      revokedRef.current = true
+      setRevoked(true)
+      setData(null)
+      setRoomOpen(false)
+      setLoadError(message)
+    }
     api<ThesisPayload>('/api/thesis' + (admissionId ? '?admissionId=' + encodeURIComponent(admissionId) : ''))
       .then((d) => {
+        if (!isCurrent()) return
+        const next = d.admission ? { admissionId: d.admission.id, programId: d.admission.programId || '' } : null
+        const prev = identityRef.current
+        if (prev && (!next || next.admissionId !== prev.admissionId || next.programId !== prev.programId)) {
+          // فقد صلاحية أو تغيّر حساب/برنامج: يُمحى السجل المعروض كله
+          // ولا تُعرض بيانات الهوية الجديدة هنا؛ إعادة التحميل تفتحها
+          // بجلستها الحالية.
+          revoke('تغيّرت جلسة الحساب أو البرنامج؛ أعد تحميل الصفحة للمتابعة بالحساب الحالي.')
+          return
+        }
+        if (next) identityRef.current = next
         if (['CANCELLED','POSTPONED','COMPLETED'].includes(d.thesis?.defenseSessions?.[0]?.state || '') || (d.thesis?.defenseMode && d.thesis.defenseMode !== 'ACADEMY')) setRoomOpen(false)
         setData(d)
         setLoadError('')
       })
-      .catch((e: any) => setLoadError(e.message || 'تعذر تحميل بيانات البحث'))
-      .finally(() => setLoading(false))
+      .catch((e: any) => {
+        if (!isCurrent()) return
+        // 401/403 فقد صلاحية، و404 يعني أن طلب الالتحاق المطلوب لم يعد
+        // يخص هذا الحساب: لا يبقى أي سجل قديم أو زر إجراء منه. ما عداها
+        // (شبكة/5xx) فشل مؤقت: يبقى آخر سجل للقراءة فقط مع تعطيل إجراءاته.
+        if ([401, 403, 404].includes(Number(e?.status))) {
+          revoke((e.message || 'تعذر تحميل بيانات البحث') + '؛ أعد تحميل الصفحة للمتابعة بالحساب الحالي.')
+          return
+        }
+        // فشل مؤقت: أغلق القاعة فورًا. inert وحده لا يفصل أطفال
+        // portal المستقلين (قاعة المناقشة وZoom) عن اتصالاتهم، فلا
+        // يبقون مركّبين أثناء عرض آخر قراءة رسمية للاطلاع فقط، ولا
+        // تُعاد القاعة تلقائيًا عند نجاح إعادة القراءة.
+        setRoomOpen(false)
+        setLoadError(e.message || 'تعذر تحميل بيانات البحث')
+      })
+      .finally(() => { if (generation === generationRef.current) setLoading(false) })
   }, [admissionId])
   useEffect(load, [load])
 
@@ -280,15 +328,21 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
     )
   }
 
-  if (loadError) {
+  if (loadError && !data) {
     return (
       <Card className="border-red-200 bg-red-50">
         <CardContent className="flex flex-col items-center gap-3 p-6 text-center">
           <AlertTriangle className="h-7 w-7 text-red-500" />
           <p className="text-sm font-bold text-red-700">{loadError}</p>
-          <Button variant="outline" size="sm" onClick={load}>
-            <RefreshCw className="ml-1 h-4 w-4" /> إعادة المحاولة
-          </Button>
+          {revoked ? (
+            <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
+              <RefreshCw className="ml-1 h-4 w-4" /> إعادة تحميل الصفحة
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" onClick={load}>
+              <RefreshCw className="ml-1 h-4 w-4" /> إعادة المحاولة
+            </Button>
+          )}
         </CardContent>
       </Card>
     )
@@ -319,8 +373,29 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
   const journeyLabels: Record<JourneyState, string> = { DONE: 'مكتمل', CURRENT: 'متاح / قيد الإجراء', BLOCKED: 'مغلق', ATTENTION: 'يحتاج إجراء', HISTORICAL: 'سجل سابق' }
   const journeyColors: Record<JourneyState, string> = { DONE: 'text-emerald-700 bg-emerald-50', CURRENT: 'text-blue-800 bg-blue-50', BLOCKED: 'text-slate-600 bg-slate-100', ATTENTION: 'text-amber-800 bg-amber-50', HISTORICAL: 'text-slate-700 bg-slate-100' }
 
+  const stale = Boolean(loadError && data)
   return (
     <div className="space-y-4">
+      {stale && (
+        <Card className="border-amber-200 bg-amber-50">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <p className="text-sm font-bold text-amber-800">تعذر تحديث بيانات البحث؛ المعروض أدناه آخر قراءة رسمية للاطلاع فقط، وقد لا يعكس أحدث حالة أو موعد مناقشة، وإجراءاته معطلة حتى تنجح إعادة القراءة.</p>
+            <Button variant="outline" size="sm" onClick={load}>
+              <RefreshCw className="ml-1 h-4 w-4" /> إعادة المحاولة
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+      {/* عند تعذر التحديث يبقى السجل للقراءة فقط: fieldset يعطّل كل
+          أزرار/حقول الإجراءات، وحجب النقر يمنع روابط التحميل/الاجتماع
+          من قراءة قديمة، حتى تنجح إعادة قراءة رسمية. */}
+      <fieldset
+        disabled={stale}
+        inert={stale || undefined}
+        aria-disabled={stale || undefined}
+        onClickCapture={stale ? (e) => { e.preventDefault(); e.stopPropagation() } : undefined}
+        className={stale ? 'pointer-events-none space-y-4 opacity-70' : 'space-y-4'}
+      >
       {/* ترويسة المسار */}
       <Card className="border-[#0f2b46]/10 bg-white">
         <CardContent className="space-y-3 p-5">
@@ -610,7 +685,7 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
               {!inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && <Button onClick={() => setRoomOpen(true)} className="bg-[#c9a227] font-black text-black hover:bg-[#e0b83a]">
                 <Video className="ml-1 h-4 w-4" /> دخول قاعة المناقشة
               </Button>}
-              {!inactiveDefense && thesis.status === 'SCHEDULED' && thesis.defenseMode === 'ZOOM' && thesis.defenseSessions?.[0]?.id && <DefenseZoomJoin key={thesis.defenseSessions[0].id} sessionId={thesis.defenseSessions[0].id} title={thesis.title} />}
+              {!stale && !inactiveDefense && thesis.status === 'SCHEDULED' && thesis.defenseMode === 'ZOOM' && thesis.defenseSessions?.[0]?.id && <DefenseZoomJoin key={thesis.defenseSessions[0].id} sessionId={thesis.defenseSessions[0].id} title={thesis.title} />}
               {!inactiveDefense && thesis.defenseMeetingUrl && (thesis.defenseMode !== 'ZOOM' || !thesis.defenseSessions?.length) && (
                 <a
                   href={thesis.defenseMeetingUrl}
@@ -659,15 +734,19 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
       )}
 
       {/* نافذة قاعة المناقشة */}
-      <Dialog open={roomOpen && !inactiveDefense && (!thesis?.defenseMode || thesis.defenseMode === 'ACADEMY')} onOpenChange={setRoomOpen}>
-        <DialogContent className="max-h-[95vh] max-w-4xl overflow-y-auto" dir="rtl">
+      {/* عند الفشل المؤقت لا يُركَّب حوار القاعة أصلًا: portal الحوار يخرج
+          من DOM الـfieldset، فإبقاؤه مركّبًا مع inert يترك DefenseRoom
+          حيًا باتصالاته. فك التركيب يغلقه، وroomOpen أُغلق عند الفشل
+          فلا يعيد الفتح تلقائيًا بعد العودة. */}
+      {!stale && <Dialog open={roomOpen && !inactiveDefense && (!thesis?.defenseMode || thesis.defenseMode === 'ACADEMY')} onOpenChange={setRoomOpen}>
+        <DialogContent className="max-h-[95vh] max-w-4xl overflow-y-auto" dir="rtl" inert={stale || undefined}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 font-black text-[#0f2b46]">
               <Video className="h-5 w-5 text-[#a8841a]" /> قاعة مناقشة بحث التخرج
             </DialogTitle>
             <DialogDescription>{thesis?.title}</DialogDescription>
           </DialogHeader>
-          {thesis && roomOpen && !inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && (
+          {thesis && roomOpen && !stale && !inactiveDefense && (!thesis.defenseMode || thesis.defenseMode === 'ACADEMY') && (
             <DefenseRoom
               key={thesis.defenseSessions?.[0]?.id || thesis.id}
               expectedSessionId={thesis.defenseSessions?.[0]?.id}
@@ -689,7 +768,8 @@ function StudentThesisWorkspace({ admissionId, onSelectAdmission }: { admissionI
             />
           )}
         </DialogContent>
-      </Dialog>
+      </Dialog>}
+      </fieldset>
     </div>
   )
 }
