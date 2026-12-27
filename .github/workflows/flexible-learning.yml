@@ -134,6 +134,14 @@ jobs:
           count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-dialogue-pg.txt" | tail -1)
           test "${count:-0}" -ge 6
           if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-dialogue-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
+      - name: Prove campus defence-decision reading on disposable PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          AACT_CAMPUS_DIALOGUE_PG_PROOF=1 bun test --isolate tests/campus/thesis-defense-decision.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-defense-decision-pg.txt"
+          count=$(awk '$2 == "pass" {print $1}' "$RUNNER_TEMP/campus-defense-decision-pg.txt" | tail -1)
+          test "${count:-0}" -ge 5
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-defense-decision-pg.txt"; then echo "Unexpected skipped tests" >&2; exit 1; fi
       - name: Prove semester appeal notification rollback on disposable PostgreSQL
         env:
           AACT_SEMESTER_APPEAL_PG_PROOF: '1'
