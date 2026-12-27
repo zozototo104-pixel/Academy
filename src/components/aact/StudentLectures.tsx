@@ -411,6 +411,7 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
   const [zoomRetryBlocked, setZoomRetryBlocked] = useState(false)
   const [zoomClosing, setZoomClosing] = useState(false)
   const zoomClosingRef = useRef(false)
+  const joiningRef = useRef(false)
   const zoomRunnerRef = useRef<ReturnType<typeof createZoomEmbedRunner> | null>(null)
   const zoomCleanupRef = useRef<Promise<boolean>>(Promise.resolve(true))
   const zoomRootRef = useRef<HTMLDivElement>(null)
@@ -556,6 +557,7 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
 
   const join = useCallback(
     async (s: PublicSession) => {
+      if (joiningRef.current || embeddedZoom || zoomClosingRef.current) return
       const zoomInAcademy = isAcademyZoom(s)
       const externalZoom = s.provider === 'ZOOM_EXTERNAL'
       // Open during the click, before awaiting authorization, so mobile browsers
@@ -566,6 +568,7 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
         return
       }
       if (externalTab) externalTab.opener = null
+      joiningRef.current = true
       setJoiningId(s.id)
       try {
         const res = await api<{
@@ -608,10 +611,11 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
         externalTab?.close()
         toast({ title: 'تعذر الانضمام', description: e?.message || 'فشل الدخول لا يسجّل حضورًا رسميًا. حاول مجددًا بعد قليل.', variant: 'destructive' })
       } finally {
+        joiningRef.current = false
         setJoiningId(null)
       }
     },
-    [toast, refreshSilently],
+    [toast, refreshSilently, embeddedZoom],
   )
 
   const saveProgress = useCallback(async (videoId: string, positionSec: number, watchedPercent: number) => {
@@ -716,7 +720,7 @@ export function StudentLectures({ programId, campus }: { programId?: string; cam
       return <span className="text-xs text-slate-500">محاضرة مسجلة — تتوفر في التسجيلات</span>
     }
     const can = localCanJoin(s, now)
-    const disabled = !can || joiningId === s.id
+    const disabled = !can || Boolean(joiningId) || Boolean(embeddedZoom) || zoomClosing
     const size = big ? 'default' : 'sm'
     if (can && campus?.renderExternalMeeting && !isAcademyZoom(s)) {
       return campus.renderExternalMeeting(

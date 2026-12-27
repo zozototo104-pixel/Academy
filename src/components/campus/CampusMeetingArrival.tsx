@@ -91,7 +91,8 @@ export default function CampusMeetingArrival({ roomUrl, alreadySeated = false, i
     }
     let timeout = window.setTimeout(light, 24000)
     let ready = false, direct = initialSeat.current || matchMedia('(prefers-reduced-motion: reduce)').matches
-    skip.current = () => { direct = true; if (ready) stop() }
+    skip.current = () => { direct = true; if (!ready) return light(); stop() }
+    if (typeof window.WebGL2RenderingContext === 'undefined') { light(); return () => { disposed = true; release() } }
     element.addEventListener('webglcontextlost', light)
     void Promise.all([import('./campus-scene'), import('./campus-data')]).then(async ([scene, data]) => {
       if (disposed || done) return

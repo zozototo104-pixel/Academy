@@ -7,6 +7,7 @@ import type {Social,Contact} from "../../lib/campus-layout";
 import {Seats,useRoom} from "./CampusPresence";
 import type {Person} from "./campus-seats";
 import {Participation,Attendance,EmbeddedZoomScreen} from "./CampusJoin";
+import {LectureHallStatusPill,lectureOfficialStatus} from "./LectureHallStatus";
 type Sheet={text:string;ink:string[]};
 type Room={canShare?:boolean;contact?:Contact;title:string;attendance?:string;people:Person[];join:string|null;early:boolean;live:boolean;manager:boolean;raised:boolean;board:Sheet|null;hands:{slot:string;name:string;text:string}[]};
 const button="rounded-lg bg-teal-800 px-3 py-2 text-white disabled:opacity-50";
@@ -79,7 +80,10 @@ function Session({id,programId,leave}:{id:string;programId:string;leave:()=>void
     <p role="status">{error||msg||"تتحدّث السبورة كل خمس ثوانٍ. فتحها لا يسجّل الحضور الرسمي."}</p>
     {!room&&error&&<button className={button} onClick={()=>reload(n=>n+1)}>إعادة محاولة الاتصال بالقاعة</button>}
     {room&&<>
-      <h4 className="font-bold">{room.title}</h4>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="font-bold">{room.title}</h4>
+        <LectureHallStatusPill status={lectureOfficialStatus({ open: true, live: room.live, early: room.early })}/>
+      </div>
       {!room.manager&&<p className="text-sm">{room.attendance==="PRESENT"?"اعتمد المحاضر حضورك":room.attendance==="ABSENT"?"سُجّل غيابك، راجع المحاضر":room.attendance==="JOINED"?"سُجّلت محاولة الانضمام بانتظار تأكيد المحاضر":"المقعد لا يسجّل حضورًا رسميًا"}</p>}
       <p>{room.early?"بانتظار الموعد · يمكنك الاستعداد والانضمام المبكر":room.live?"اللقاء جارٍ":"ضمن الموعد المحدّد"}</p>
       <Seats position={position} people={social?room.people:room.people.map(({seat,mine,teacher,signal,zoom})=>({seat,mine,teacher,signal,zoom}))} choose={choose} manager={room.manager} pendingSeat={pendingSeat} seatNotice={seatNotice} notify={notify}
@@ -157,7 +161,10 @@ export function CampusBoard({programId="",initial="",selectedSession,onSessionCh
     {id?<Session key={id} id={id} programId={programId} leave={()=>{forgetLectureSeat();select("");list(undefined);}}/>:<>
       <button className={button} onClick={()=>refresh(n=>n+1)}>عرض اللقاءات الجارية</button> {status}
       {sessions?.map(s=><article key={s.id} className="rounded-xl bg-slate-900 p-3 text-white">
-        <strong>{s.title} · {s.program}</strong>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <strong>{s.title} · {s.program}</strong>
+          <LectureHallStatusPill status={lectureOfficialStatus(s)}/>
+        </div>
         <p>{s.lecturer} · {new Date(s.startsAt).toLocaleTimeString("ar",{timeZone:"Asia/Gaza",hour:"2-digit",minute:"2-digit"})} بتوقيت غزة</p>
         {s.open?<><p>{!s.live?"يبدأ قريبًا":"ضمن الموعد"} · {s.count} طالبًا في القاعة</p>
         <button className={button} onClick={()=>select(s.id)}>دخول القاعة · {s.title}</button></>:<p>لم يُفتح فصل هذه الوحدة بعد.</p>}

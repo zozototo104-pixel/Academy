@@ -25,6 +25,8 @@ export function lectureJoinMode(join:string):LectureJoinMode{
 
 export function zoomConnectionNotice(connected:boolean,state?:string){
   if(connected)return "أبلغ Zoom عن الاتصال. اعتماد الحضور بيد المحاضر.";
+  if(state==="waiting")return "أنت في غرفة انتظار Zoom بانتظار سماح المضيف. انتظار الدخول لا يسجّل حضورًا رسميًا.";
+  if(state==="left")return "أُغلقت شاشة Zoom وعُدت إلى مقعدك داخل القاعة. اعتماد الحضور بيد المحاضر.";
   if(state==="reconnecting")return "جارٍ إعادة الاتصال بـ Zoom. إعادة الاتصال لا تسجّل حضورًا؛ اعتماد الحضور بيد المحاضر.";
   if(state==="failed")return "تعذّر الاتصال بـ Zoom. فشل الدخول لا يسجّل حضورًا رسميًا.";
   return "انتهى اتصال Zoom. اعتماد الحضور بيد المحاضر.";
@@ -46,24 +48,32 @@ export function EmbeddedZoomScreen({
   const frame=useRef<HTMLIFrameElement>(null);
   const requested=useRef(startOnLoad);
   const onStatusRef=useRef(onStatus);
+  const [frameReady,setFrameReady]=useState(false);
   useEffect(()=>{onStatusRef.current=onStatus;},[onStatus]);
   useEffect(()=>{
     function receive(e:MessageEvent){
       if(!frame.current||e.origin!==location.origin||e.source!==frame.current.contentWindow||e.data?.id!==id)return;
       if(e.data.type==="campus-zoom"){
+        setFrameReady(true);
         const ok=e.data.connected===true;
         const state=typeof e.data.state==="string"?e.data.state:undefined;
         connected(ok);
         onStatusRef.current?.(zoomConnectionNotice(ok,state));
+        if(state==="left"){
+          window.dispatchEvent(new CustomEvent("campus-zoom-close",{detail:{id}}));
+        }
       }
     }
     window.addEventListener("message",receive);
     return ()=>{window.removeEventListener("message",receive);connected(false);};
   },[id,connected]);
-  return <iframe ref={frame} src={"/lecture-room/"+encodeURIComponent(id)} title="لقاء Zoom المباشر"
-    allow="camera 'self'; microphone 'self'; fullscreen 'self'; display-capture 'self'" allowFullScreen
-    onLoad={()=>{if(requested.current){requested.current=false;frame.current?.contentWindow?.postMessage({type:"campus-start",id},location.origin);}}}
-    className={className}/>;
+  return <div className="relative h-full w-full">
+    {!frameReady&&<div role="status" className="pointer-events-none absolute inset-x-0 top-0 z-10 bg-slate-900/90 px-3 py-1.5 text-center text-xs font-bold text-amber-100">جارٍ تحميل شاشة قاعة Zoom داخل المقر…</div>}
+    <iframe ref={frame} src={"/lecture-room/"+encodeURIComponent(id)} title="لقاء Zoom المباشر"
+      allow="camera 'self'; microphone 'self'; fullscreen 'self'; display-capture 'self'" allowFullScreen
+      onLoad={()=>{setFrameReady(true);if(requested.current){requested.current=false;frame.current?.contentWindow?.postMessage({type:"campus-start",id},location.origin);}}}
+      className={className}/>
+  </div>;
 }
 
 export function Participation({
@@ -88,9 +98,25 @@ export function Participation({
   const [msg,tell]=useState("");
   const mode=lectureJoinMode(join);
   const isOpen=controlledOpen??open;
+  const setOpenRef=useRef<(next:boolean)=>void>(()=>{});
   const setOpen=(next:boolean)=>{if(onOpenChange)onOpenChange(next);else display(next);};
+  useEffect(()=>{setOpenRef.current=(next:boolean)=>{if(onOpenChange)onOpenChange(next);else display(next);};},[onOpenChange]);
+  useEffect(()=>{
+    if(!isOpen)return;
+    const onClose=(e:Event)=>{
+      const detail=(e as CustomEvent<{id?:string}>).detail;
+      if(detail?.id===id){
+        connected(false);
+        setOpenRef.current(false);
+        tell(zoomConnectionNotice(false,"left"));
+      }
+    };
+    window.addEventListener("campus-zoom-close",onClose);
+    return ()=>window.removeEventListener("campus-zoom-close",onClose);
+  },[id,isOpen,connected]);
   async function participate(){
-    if(mode==="embedded"){setOpen(true);return;}
+    if(busy)return;
+    if(mode==="embedded"){if(!isOpen)setOpen(true);return;}
     const tab=window.open("about:blank","_blank");
     if(!tab){tell("اسمح بفتح تبويب اللقاء وأعد المحاولة.");return;}
     tab.opener=null;

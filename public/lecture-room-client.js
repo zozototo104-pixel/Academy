@@ -165,11 +165,20 @@
         const params = attempt.joinData
         attempt.joinData = null
         try {
-          sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => sdkVisible(attempt))
+          sdk.inMeetingServiceListener('onUserIsInWaitingRoom', () => { sdkVisible(attempt); campusStatus(false, 'waiting') })
           sdk.inMeetingServiceListener('onMeetingStatus', (event) => {
             if (current !== attempt || leaving) return
             if (event?.status === 2) { sdkVisible(attempt); campusStatus(true, 'connected') }
             if (event?.status === 3) campusStatus(false, 'disconnected')
+            if (event?.status === 3) {
+              current = null
+              clearTimeout(attempt.timer)
+              room.hidden = false
+              needsReload = true
+              join.disabled = true
+              reload.hidden = false
+              message('انتهى اتصال Zoom. يمكنك إعادة تحميل القاعة أو الرجوع إلى المحاضرات.')
+            }
             if (event?.status === 4) campusStatus(false, 'reconnecting')
           })
           sdk.join({
@@ -243,7 +252,6 @@
   function leaveRoom(event) {
     event.preventDefault()
     if (leaving) return
-    campusStatus(false)
     leaving = true
     const attempt = current
     current = null
@@ -255,8 +263,16 @@
     join.disabled = true
     reload.hidden = true
     message('جارٍ العودة إلى المحاضرات…')
-    if (!attempt?.joinInvoked) {
+    const doneLeave = () => {
+      if (campus) {
+        campusStatus(false, 'left')
+        return
+      }
+      campusStatus(false)
       window.location.replace(returnPath)
+    }
+    if (!attempt?.joinInvoked) {
+      doneLeave()
       return
     }
     let returned = false
@@ -264,7 +280,7 @@
       if (returned) return
       returned = true
       clearTimeout(leaveTimer)
-      window.location.replace(returnPath)
+      doneLeave()
     }
     const leaveTimer = setTimeout(finish, LEAVE_TIMEOUT_MS)
     closeMeeting(attempt.sdk, finish)
