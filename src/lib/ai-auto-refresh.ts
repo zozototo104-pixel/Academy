@@ -196,9 +196,12 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
       ? [{ mimeType: 'image/png', base64: (await (await import('sharp')).default(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="820" height="240"><rect width="100%" height="100%" fill="white"/><text x="40" y="140" font-family="sans-serif" font-size="37" fill="black">${input.planted.replace(/[^A-Za-z0-9-]/g, '')}</text></svg>`)).png().toBuffer()).toString('base64') }]
       : undefined
     const { textAiCompleteWithMetadata } = await import('./text-ai')
+    const purpose = input.kind === 'ocr' ? 'VISION' : input.kind === 'long-context' ? 'LONG_CONTEXT' : input.purpose || 'CHAT'
     const result = await textAiCompleteWithMetadata({
       history: [{ role: 'user', text: input.prompt }],
-      purpose: 'CHAT',
+      purpose,
+      // Count probe usage separately even when its response fails validation.
+      taskType: `AUTO_PROBE_${purpose}`,
       system: 'Answer the prompt exactly as instructed, with nothing else.',
       restrictToModels: [{ provider: input.provider as Exclude<TextAiProvider, 'AUTO'>, model: input.model }],
       skipAutoSelection: true,
@@ -220,10 +223,11 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
 export const callPinnedAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 5_000, 128)
 export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 2_000, 128)
 
-export function taskProbe(purpose: string, seed?: number): ProbeCallInput {
-  if (purpose === 'VISION') return buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase())
+export function taskProbe(purpose: TextAiPurpose, seed?: number): ProbeCallInput {
+  if (purpose === 'VISION') return { ...buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase()), purpose }
   // Short retrieval smoke test, not a full 64k-token stress test.
-  return purpose === 'LONG_CONTEXT' ? buildLongContextProbe(8_000, seed) : buildJsonProbe(purpose, seed)
+  const probe = purpose === 'LONG_CONTEXT' ? buildLongContextProbe(8_000, seed) : buildJsonProbe(purpose, seed)
+  return { ...probe, purpose }
 }
 
 export function parseTaskPreflight(raw: string): PreflightSnapshot | null {
@@ -341,7 +345,7 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
     if (chosen.length >= limit) break
     if (!chosen.includes(item)) chosen.push(item)
   }
-  const probe = taskProbe(input.purpose)
+  const probe = taskProbe(purpose)
   const timeoutMs = Math.max(1000, Math.min(8_000, input.timeoutMs ?? 6_500))
   const probeResults = await Promise.all(chosen.map(async ({ provider, model }): Promise<PreflightVerdict | null> => {
     const started = Date.now()
@@ -878,7 +882,7 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
       kinds: slots,
       probeFor: (model, slot) => {
         const purpose = plans.get(model)?.[slot]
-        return purpose ? { ...taskProbe(purpose), purpose } : null
+        return purpose ? taskProbe(purpose) : null
       },
       callModel: input.callModel,
       maxModelsPerRun: input.probeModelsPerRun ?? 2,

@@ -1773,3 +1773,82 @@ test('legacy CHAT evidence keeps its own expiry without acquiring any other purp
   expect(readinessForTask(record, 'CHAT', until)).toBeUndefined()
   expect(fetchCalls).toEqual([])
 })
+
+describe('pinned usage', () => {
+  const provider = 'ZAI'
+  const model = 'glm-4.5'
+  const candidate = { provider, model, costTier: 'free' as const, costEvidence: 'zero_price' as const }
+  const originalCreate = db.aiUsageLog.create
+  const usage: string[] = []
+  const sent: string[] = []
+  mock.module('@/lib/ai', () => ({
+    getZAI: async () => ({ chat: { completions: {
+      createVision: async (body: { model: string; messages: unknown[] }) => {
+        sent.push(body.model + (JSON.stringify(body.messages).includes('image/png') ? ':image' : ':text'))
+        return { choices: [{ message: { content: 'unreadable' } }] }
+      },
+    } } }),
+  }))
+  beforeEach(() => {
+    usage.length = sent.length = 0
+    values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PROVIDER_TIERS', 'ZAI:FREE')
+    db.aiUsageLog.create = async ({ data }: { data: { taskType: string } }) => { usage.push(data.taskType); return {} }
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      const vision = String(init?.body).includes('image/png')
+      sent.push(body.model + (vision ? ':image' : ':text'))
+      return jsonResponse({ choices: [{ message: { content: vision ? 'unreadable' : solveRequest(init) } }] })
+    }) as any
+  })
+  afterEach(() => { db.aiUsageLog.create = originalCreate })
+
+  for (const purpose of autoMode.AUTO_PURPOSES) test('fast probe is distinct from task success for ' + purpose, async () => {
+    const scope = await textAi.textAiProviderKeyScope(provider)
+    await autoRefresh.preflightAutoCandidatesForTask({
+      store, purpose, candidates: [candidate], claim: async () => true,
+      keyScopeForProvider: () => scope, callModel: autoRefresh.callFastAutoProbeModel,
+    })
+    expect(sent).toEqual([model + (purpose === 'VISION' ? ':image' : ':text')])
+    expect(await store.scan('AI_MODEL_STATS:')).toEqual({})
+    expect(await store.scan('AI_AUTO_LAST_SUCCESS:')).toEqual({})
+    expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+    const record = JSON.parse(values.get('AI_AUTO_READINESS:ZAI:' + model) || '{}')
+    if (purpose === 'VISION') expect(record.checks).toBeUndefined()
+    else {
+      expect(record.source).toBe('probe')
+      expect(Object.keys(record.checks)).toEqual([purpose])
+    }
+    expect(usage).toEqual(['AUTO_PROBE_' + purpose])
+  })
+
+  for (const costTier of ['unknown', 'paid']) test('pinned exclusion at dispatch for ' + costTier, async () => {
+    values.set('AI_PROVIDER_TIERS', '')
+    values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([{ provider, model, costTier }]))
+    const result = await autoRefresh.callPinnedAutoProbeModel({ ...autoRefresh.taskProbe('REVIEW'), provider, model })
+    expect(result.policyBlocked).toBe(true)
+    expect(sent).toEqual([])
+    expect(usage).toEqual([])
+    expect(await store.scan('AI_PAID_SPEND:')).toEqual({})
+  })
+
+  test('scheduled analysis stays pinned despite an unrelated review exclusion', async () => {
+    const cycle = () => autoRefresh.runAutoRefresh({
+      store, providers: [provider], probeProviders: [provider], probeKinds: ['json'], rankAfterRefresh: true,
+      discover: async () => ({ provider, models: [model], discoveryOk: true }),
+      capabilitiesForProvider: async () => ({ [model]: { ...candidate, audit: false, extraction: true } }),
+      callModel: autoRefresh.callPinnedAutoProbeModel,
+    })
+    await cycle()
+    await cycle()
+    const ranking = autoMode.parseAutoRanking(values.get('AI_AUTO_RANKING:REVIEW'))
+    expect(ranking[0].excludedReason).toBe('CAPABILITY_MISSING:audit')
+    expect(await store.scan('AI_MODEL_STATS:')).toEqual({})
+    expect(await store.scan('AI_AUTO_LAST_SUCCESS:')).toEqual({})
+    await textAi.textAiCompleteJson({ purpose: 'ANALYSIS', system: 'fixture', history: [{ role: 'user', text: 'sample' }], deadlineMs: Date.now() + 10000 })
+    expect(sent).toEqual(Array(3).fill(model + ':text'))
+    expect(values.has('AI_AUTO_LAST_SUCCESS:ANALYSIS')).toBe(true)
+    expect(values.has('AI_AUTO_LAST_SUCCESS:CHAT')).toBe(false)
+    expect(usage).toEqual(['AUTO_PROBE_CHAT', 'AUTO_PROBE_ANALYSIS', 'ANALYSIS'])
+  })
+})
