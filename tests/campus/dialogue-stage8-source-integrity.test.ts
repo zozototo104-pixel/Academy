@@ -141,6 +141,7 @@ describe('Stage 8 — Source integrity, explicit references, keyword-gate remova
       scope: 'account' as const,
       truncated: false,
       certificates: [],
+      pending: [],
     }
     const mismatchedCert = certificateFactsToTypedFacts(emptyCertRead, certPlan, { question: 'وين الشهادة AACT-C-2026-99999؟' })
     expect(mismatchedCert[0]?.outcome).toBe('empty')
