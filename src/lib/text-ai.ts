@@ -239,6 +239,9 @@ export interface TextAiAttemptDiagnostics {
   status?: number
   error?: string
   requestId?: string
+  failureKind?: ReturnType<typeof classifyAutoFailure>['failureKind']
+  cooldownScope?: ReturnType<typeof classifyAutoFailure>['cooldownScope']
+  errorCode?: string
   at: string
 }
 
@@ -1223,12 +1226,12 @@ function rateLimitMessageMentionsSpecificModel(model: string, message: unknown):
   return !!((safeModel && msg.includes(safeModel)) || /per model|model:\s*[a-z0-9][a-z0-9_.\/:\-]*|for\s+(the\s+)?model\s+[a-z0-9][a-z0-9_.\/:\-]*|on\s+[a-z0-9][a-z0-9_.\/:\-]*[:/.\-][a-z0-9_.\/:\-]*/i.test(msg))
 }
 
-export function classifyRateLimitScope(model: string, message: unknown, status?: number): 'model' | 'key' {
+export function classifyRateLimitScope(model: string, message: unknown, status?: number, auto = false): 'model' | 'key' {
   const msg = String(message || '').toLowerCase()
   const mentionsSpecificModel = rateLimitMessageMentionsSpecificModel(model, msg)
   if (Number(status || 0) === 402 || /free-models-per-day|insufficient_quota|billing|credit|insufficient balance/i.test(msg)) return 'key'
   if (mentionsSpecificModel) return 'model'
-  if (/organization|account limit|api[_ -]?key|\bkey\b/i.test(msg) || (/per day/i.test(msg) && /account/i.test(msg))) return 'key'
+  if (/organization|account limit|api[_ -]?key|\bkey\b/i.test(msg) || (auto && /account (?:rate |quota )?limit|account quota/i.test(msg)) || (/per day/i.test(msg) && /account/i.test(msg))) return 'key'
   if (/per minute|every\s+\d+(?:\.\d+)?\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)|\brpm\b|\btpm\b/i.test(msg)) return 'model'
   return 'model'
 }
@@ -1278,8 +1281,16 @@ function headerRetryAfterCooldownMinutes(e: any): number | undefined {
   if (Number.isFinite(new Date(now + minutes * 60_000).getTime())) return minutes
 }
 
-function rateLimitCooldownMinutes(e: any, message: string, model?: string): number {
+function providerHeaderCooldownMinutes(e: any, includeMs = false): number | undefined {
   const headerMinutes = headerRetryAfterCooldownMinutes(e)
+  const rawMs = includeMs ? String(e?.retryAfterMsHeader || '').trim() : ''
+  const milliseconds = /^\d+$/.test(rawMs) ? Number(rawMs) : NaN
+  const roundedMinutes = Number.isFinite(milliseconds) && milliseconds > 0 ? Math.max(1, Math.ceil(milliseconds / 60_000)) : undefined
+  const msHeaderMinutes = roundedMinutes !== undefined && Number.isFinite(new Date(Date.now() + roundedMinutes * 60_000).getTime()) ? roundedMinutes : undefined
+  if (headerMinutes !== undefined || msHeaderMinutes !== undefined) return Math.max(headerMinutes || 0, msHeaderMinutes || 0)
+}
+function rateLimitCooldownMinutes(e: any, message: string, model?: string, includeMs = false): number {
+  const headerMinutes = providerHeaderCooldownMinutes(e, includeMs)
   if (headerMinutes !== undefined) return headerMinutes
   const retryDelay = Number(e?.retryDelay || e?.retry_after || e?.retryAfter || 0)
   if (Number.isFinite(retryDelay) && retryDelay > 0) return Math.max(1, Math.ceil(retryDelay / (retryDelay > 1000 ? 60_000 : 60)))
@@ -4372,10 +4383,17 @@ function throwHttp(provider: string, status: number, data: any, response?: Respo
   err.status = status
   const code = providerErrorCodeFromPayload(data)
   if (code) err.providerErrorCode = code
+  const detailCode = String(data?.error?.details?.error_code || '').trim().toLowerCase()
+  if (detailCode) err.providerDetailErrorCode = detailCode
+  if (responseHeader(response, 'x-should-retry').toLowerCase() === 'false') err.providerShouldRetry = false
   const requestId = requestIdFromPayload(data, response)
   if (requestId) err.requestId = requestId
   const retryAfter = responseHeader(response, 'retry-after')
   if (retryAfter) err.retryAfterHeader = retryAfter
+  if (provider === 'OpenAI') {
+    const retryAfterMs = responseHeader(response, 'retry-after-ms')
+    if (retryAfterMs) err.retryAfterMsHeader = retryAfterMs
+  }
   throw err
 }
 
@@ -4754,7 +4772,9 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
   return { models, firstWindow, secondWindow, repairedJson: repaired.text }
 }
 
-async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
+class ChatAttemptLimitError extends Error {}
+async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, consumeAttempt?: () => void): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
+  consumeAttempt?.()
   const first = await callWithBudget(provider, s, key, model, opts, paid)
   if (first === null) return null
   if (!opts.json) return { text: first }
@@ -4773,6 +4793,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
   const repaired = tryRepairJsonText(first)
   if (repaired.ok) return { text: repaired.text, jsonOk: true }
 
+  consumeAttempt?.()
   const retry = await callWithBudget(provider, s, key, model, {
     ...opts,
     ...(provider === 'APINEX' && opts.taskType === 'BOOK_ENRICH' ? { apinexPromptOnlyJson: true } : {}),
@@ -4798,6 +4819,8 @@ function candidateKeys(provider: ConcreteProvider, s: Settings): string[] {
 }
 
 function routerReasonBucket(attempt: TextAiAttemptDiagnostics): string {
+  if (attempt.failureKind === 'NO_BALANCE') return 'no_balance'
+  if (attempt.failureKind === 'QUOTA_EXHAUSTED') return 'rate_limit'
   const msg = String(attempt.error || '').toLowerCase()
   if (attempt.status === 404 && /no longer available|does not exist|not found/.test(msg)) return 'dead_model'
   if (attempt.status === 402 || /balance|recharge|top.?up|payment required/.test(msg)) return 'no_balance'
@@ -5695,8 +5718,22 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     ? new Map(autoResolution.autoCandidates.filter(c => c.costTier === 'paid').map(c => [readinessKey(c), c.readiness?.until]))
     : null
   const spentSlots = new Map<ConcreteProvider, number>()
-  for (const [batchIndex, batch] of batches.entries()) {
+  const stoppedProvidersThisRequest = new Set<ConcreteProvider>()
+  // Count dispatch slots including the existing single JSON repair. A
+  // bounded CHAT request cannot burn the catalog in one rapid failure run.
+  // Other task-specific/manual policies stay unchanged.
+  const maxChatAttempts = 20
+  let chatRouteAttempts = 0
+  const consumeChatAttempt = boundedAutoChat ? () => {
+    if (chatRouteAttempts >= maxChatAttempts) throw new ChatAttemptLimitError('CHAT_ROUTE_ATTEMPT_LIMIT')
+    chatRouteAttempts++
+  } : undefined
+  batchLoop: for (const [batchIndex, batch] of batches.entries()) {
     const { provider } = batch
+    if (stoppedProvidersThisRequest.has(provider)) {
+      noteSkip(provider, '-', 'UPSTREAM_STOP_THIS_REQUEST')
+      continue
+    }
     const autoPaid = batch.tier === 'paid'
     // Known-paid calls are budget-gated in manual mode too: the admin's
     // chosen order stands, but a full daily/monthly cap (or paid OFF)
@@ -5825,6 +5862,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           noteSkip(provider, model, 'PAID_BLOCKED')
           continue
         }
+        if (boundedAutoChat && chatRouteAttempts >= maxChatAttempts) {
+          noteSkip(provider, model, 'CHAT_ROUTE_ATTEMPT_LIMIT')
+          errors.push('CHAT_ROUTE_ATTEMPT_LIMIT')
+          nonWaitFailure = true
+          break batchLoop
+        }
         const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
           notePreflightWait(retryAt, 429)
@@ -5851,7 +5894,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         const started = Date.now()
         const remaining = Number(effectiveOpts.deadlineMs) - started
-        const otherProvider = boundedAutoChat && !paidForKey && batches.slice(batchIndex + 1).some(next => next.provider !== provider && next.tier !== 'paid')
+        const otherProvider = boundedAutoChat && !paidForKey && batches.slice(batchIndex + 1).some(next => next.provider !== provider && next.tier !== 'paid' && !stoppedProvidersThisRequest.has(next.provider))
         // One route (including any JSON repair) gets at most 10s and half
         // the remaining time while another nonpaid trial route exists.
         // Keep the caller's overall deadline and full configured timeout
@@ -5860,7 +5903,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         const sliceUntil = sliceMs > 0 && sliceMs < remaining ? started + sliceMs : undefined
         const attemptOpts = sliceUntil ? { ...effectiveOpts, deadlineMs: sliceUntil } : effectiveOpts
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, attemptOpts, paidForKey)
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, attemptOpts, paidForKey, consumeChatAttempt)
           if (!providerResult) {
             paidAvailable = false
             noteNoCandidate(provider, model, 'NO_BALANCE')
@@ -5903,6 +5946,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           logRouterSummary(attempts, true)
           return text
         } catch (e: any) {
+          if (e instanceof ChatAttemptLimitError) {
+            noteSkip(provider, model, 'CHAT_ROUTE_ATTEMPT_LIMIT')
+            errors.push('CHAT_ROUTE_ATTEMPT_LIMIT')
+            nonWaitFailure = true
+            break batchLoop
+          }
           if (e instanceof ReportedPaidRegistryUnavailable) {
             noteSkip(provider,model,'REPORTED_PAID_REGISTRY_UNAVAILABLE'); continue
           }
@@ -5953,8 +6002,14 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           const requestId = rawRequestId
             ? __testRedactCustomTextAiErrorForTests(provider, currentKey, rawRequestId).slice(0, 120)
             : undefined
+          const autoFailure = classifyAutoFailure(e, status, autoResolution.autoOverride ? { provider,
+            nativeOpenAi: provider === 'OPENAI' && /^https:\/\/api\.openai\.com(?:\/|$)/i.test(s.openaiBaseUrl),
+            quotaScope: isQuotaLike(e) ? classifyRateLimitScope(model, msg, status, true) : undefined,
+          } : undefined)
+          const classifiedQuota = autoResolution.autoOverride && (autoFailure.stopProviderForRequest || autoFailure.failureKind === 'QUOTA_EXHAUSTED')
           lastResult = { provider, model, ok: false, error: msg, at }
-          const attempt = { provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at }
+          const attempt = { provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at,
+            ...(classifiedQuota ? { failureKind: autoFailure.failureKind, cooldownScope: autoFailure.cooldownScope, errorCode: autoFailure.errorCode } : {}) }
           attempts.push(attempt)
           recordAttempt(attempt)
           errors.push(`${provider}/${model}/key#${keyIndex}: ${msg}`)
@@ -5965,7 +6020,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               try { await settingStore().write(autoStickyKey, '') } catch { /* best effort */ }
             }
           }
-          if (!effectiveOpts.skipAutoSelection) await recordModelStats(provider, model, { ok: false, reason: routerReasonBucket(attempt), ms, jsonOk: effectiveOpts.json ? false : undefined, evidenceOk: e?.code === 'VALIDATION_REJECTED' ? false : undefined }, effectiveOpts.purpose, autoResolution.autoOverride)
+          // Billing/stop metadata says nothing about the quality or
+          // readiness of this model. Do not demote innocent sibling models.
+          if (!effectiveOpts.skipAutoSelection && !autoFailure.stopProviderForRequest) await recordModelStats(provider, model, { ok: false, reason: routerReasonBucket(attempt), ms, jsonOk: effectiveOpts.json ? false : undefined, evidenceOk: e?.code === 'VALIDATION_REJECTED' ? false : undefined }, effectiveOpts.purpose, autoResolution.autoOverride)
           // Step 5 — OUTPUT_QUALITY: a validate() / OCR-gate rejection
           // or empty output skips THIS model for this purpose only. The
           // key is untouched (garbage output is not evidence about the
@@ -5973,7 +6030,6 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           // The OUTPUT_QUALITY bucket must win over the timeout classifier
           // below (a rejection message may mention "timeout" without the
           // failure being a timeout), so this runs before it.
-          const autoFailure = classifyAutoFailure(e, status)
           // Paid credit exhaustion does not imply a free sibling needs credit.
           const autoState = autoResolution.autoOverride || effectiveOpts.skipAutoSelection
             ? (status !== 401 && isExplicitKeyBalanceExhaustion(msg) ? 'PAYMENT_REQUIRED' : failureState(status, msg))
@@ -5990,10 +6046,24 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 purpose: effectiveOpts.purpose || 'CHAT',
                 taskType: effectiveOpts.taskType || null,
                 failureKind: autoFailure.failureKind,
-                cooldownScope: autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
+                cooldownScope: autoFailure.stopProviderForRequest ? autoFailure.cooldownScope : autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
                 detail: { status: status || null, errorCode: autoFailure.errorCode },
               } }).catch(() => {})
             } catch { /* optional telemetry must never block failover */ }
+          }
+          if (autoResolution.autoOverride && autoFailure.stopProviderForRequest) {
+            // Respect billing/explicit stop. Scope KEY only when the
+            // upstream's typed error proves it. Otherwise do not write a
+            // durable invented key/account/model readiness verdict.
+            if (autoFailure.cooldownScope === 'KEY') {
+              const minutes = providerHeaderCooldownMinutes(e, true) ?? 24 * 60
+              markCooldown(provider, currentKey, autoFailure.errorCode, minutes, status)
+              await markPersistentCooldown(provider, keyIndex, undefined, autoFailure.errorCode, status, minutes, currentKey)
+            }
+            stoppedProvidersThisRequest.add(provider)
+            noteSkip(provider, model, autoFailure.errorCode)
+            nonWaitFailure = true
+            continue batchLoop
           }
           if (autoFailure.failureKind === 'OUTPUT_QUALITY') {
             skipModelsThisRequest.add(`${provider}:${model}`)
@@ -6006,7 +6076,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           if (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) {
             const state = autoState
             if (state) {
-              const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model) * 60_000 : undefined
+              const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model, autoResolution.autoOverride) * 60_000 : undefined
               failures.push(verdict(state, 'task', Date.now(), retry, undefined, { status, detail: msg }))
             }
             // A provider can return 403 for an upgrade. Never cool the whole
@@ -6097,8 +6167,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           }
           if (isQuotaLike(e)) {
             recordProviderRateLimitAndMaybeCooldown(provider, effectiveOpts, msg, status)
-            const scope = classifyRateLimitScope(model, msg, status)
-            const minutes = rateLimitCooldownMinutes(e, msg, model)
+            const scope = autoResolution.autoOverride && autoFailure.failureKind === 'QUOTA_EXHAUSTED' ? (autoFailure.cooldownScope === 'KEY' ? 'key' : 'model') : classifyRateLimitScope(model, msg, status)
+            const minutes = rateLimitCooldownMinutes(e, msg, model, autoResolution.autoOverride)
             if (scope === 'key') {
               markCooldown(provider, currentKey, msg, minutes, status)
               await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes, currentKey)
@@ -6110,6 +6180,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes, currentKey)
               }
             }
+            if (autoResolution.autoOverride) continue
           }
           if (isAuthLike(e)) {
             markCooldown(provider, currentKey, msg, 60, status)

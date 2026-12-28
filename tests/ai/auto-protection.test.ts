@@ -14,6 +14,7 @@ import { NextRequest } from 'next/server'
 //     admin routes (spot-check: the auto cron route stays CRON_SECRET
 //     gated and the system route stays requireAdmin gated in both modes).
 const values = new Map<string, string>()
+const failoverEvents: Array<{provider:string; model:string; failureKind:string; cooldownScope:string; detail:{errorCode:string}}> = []
 const originalFetch = globalThis.fetch
 const originalEnv: Record<string, string | undefined> = {
   GROQ_API_KEY: process.env.GROQ_API_KEY,
@@ -23,6 +24,7 @@ const originalEnv: Record<string, string | undefined> = {
 }
 
 const db: any = {
+  aiAutoFailoverEvent: { create: async ({data}:any) => { failoverEvents.push(data); return {} } },
   aiUsageLog: { create: async () => ({}) },
   user: { findUnique: async () => null },
   keyRateWindow: { upsert: async () => ({}), findUnique: async () => ({ count: 1 }) },
@@ -78,6 +80,7 @@ function setRanking(purpose: string, candidates: Array<{ provider: string; model
 
 beforeEach(() => {
   values.clear()
+  failoverEvents.length = 0
   globalThis.fetch = originalFetch
   delete process.env.GROQ_API_KEY
   delete process.env.OPENAI_API_KEY
@@ -356,4 +359,236 @@ describe('no permission change — auto ON/OFF does not change who can call admi
       expect(wrongSecret.status).toBe(401)
     }
   })
+})
+
+test('123-candidate AUTO CHAT stops ambiguous exhausted billing route in this request and reaches independent reserves', async () => {
+  process.env.OPENAI_API_KEY = 'sk-test-key'
+  process.env.GROQ_API_KEY = 'gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  values.set('AI_PROVIDER_FALLBACK_ORDER','OPENAI,GROQ')
+  values.set('AI_PAID_USAGE_MODE','off')
+  const openai = Array.from({length:61},(_,i)=>({provider:'OPENAI',model:'gpt-4o-fixture-'+i}))
+  const groq = Array.from({length:62},(_,i)=>({provider:'GROQ',model:'llama-fixture-'+i}))
+  setRanking('CHAT',[...openai,...groq])
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions') && !String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    const model=JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if (String(url).includes('api.openai.com')) return jsonResponse({error:{message:'Quota exceeded',code:'insufficient_quota',type:'insufficient_quota'}},429)
+    if (model===groq[0].model) return jsonResponse({error:{message:'Rate limit exceeded per model '+model,code:'rate_limit_exceeded'}},429)
+    return jsonResponse({choices:[{message:{content:'{"ok":true}'}}]})
+  }) as any
+  expect(JSON.parse(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000}))).toEqual({ok:true})
+  expect(sent).toEqual([openai[0].model,groq[0].model,groq[1].model])
+  // An ambiguous billing response must not fabricate a durable key/account
+  // cooldown or mark every sibling model unavailable.
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:OPENAI:'))).toEqual([])
+  expect(failoverEvents[0]).toMatchObject({provider:'OPENAI',failureKind:'NO_BALANCE',cooldownScope:'NONE',detail:{errorCode:'INSUFFICIENT_QUOTA'}})
+  expect(failoverEvents[1]).toMatchObject({provider:'GROQ',failureKind:'QUOTA_EXHAUSTED',cooldownScope:'MODEL'})
+})
+
+test('explicit OpenAI API key billing limit blocks that credential and preserves independent provider', async () => {
+  process.env.OPENAI_API_KEY='sk-test-key'
+  process.env.GROQ_API_KEY='gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  values.set('AI_PROVIDER_FALLBACK_ORDER','OPENAI,GROQ')
+  const first='gpt-4o-mini', second='gpt-4.1-mini', backup='llama-3.3-70b-versatile'
+  setRanking('CHAT',[{provider:'OPENAI',model:first},{provider:'OPENAI',model:second},{provider:'GROQ',model:backup}])
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')&&!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    const model=JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if (String(url).includes('api.openai.com')) return jsonResponse({error:{message:'Quota exceeded',code:'api_key_spend_limit_exceeded'}},429)
+    return jsonResponse({choices:[{message:{content:'{"ok":true}'}}]})
+  }) as any
+  expect(JSON.parse(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000}))).toEqual({ok:true})
+  expect(sent).toEqual([first,backup])
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:OPENAI:'))).toEqual(['AI_COOLDOWN:OPENAI:1'])
+  expect(failoverEvents[0]).toMatchObject({provider:'OPENAI',failureKind:'NO_BALANCE',cooldownScope:'KEY',detail:{errorCode:'API_KEY_SPEND_LIMIT_EXCEEDED'}})
+})
+
+test('model-specific rate-limit leaves sibling available and telemetry matches real cooldown', async () => {
+  process.env.OPENAI_API_KEY = 'sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  values.set('AI_PAID_USAGE_MODE','off')
+  const models=['gpt-4o-mini','gpt-4.1-mini']
+  setRanking('CHAT',models.map(model=>({provider:'OPENAI',model})))
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    const model=JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if (sent.length===1) return new Response(JSON.stringify({error:{message:'Rate limit exceeded for model '+model,code:'rate_limit_exceeded'}}), { status:429,headers:{'Content-Type':'application/json','retry-after-ms':'120000','retry-after':'30'} })
+    return jsonResponse({output_text:'{"ok":true}'})
+  }) as any
+  expect(JSON.parse(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000}))).toEqual({ok:true})
+  expect(sent).toEqual(models)
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:OPENAI:'))).toEqual([`AI_COOLDOWN:OPENAI:1:${models[0]}`])
+  const cooldown=JSON.parse(values.get(`AI_COOLDOWN:OPENAI:1:${models[0]}`)!)
+  expect(Date.parse(cooldown.until)-Date.now()).toBeGreaterThan(110_000)
+  expect(failoverEvents[0]).toMatchObject({provider:'OPENAI',failureKind:'QUOTA_EXHAUSTED',cooldownScope:'MODEL'})
+})
+
+test('all 123 candidates failing never exceed 20 real mock dispatches including JSON repair', async () => {
+  process.env.GROQ_API_KEY = 'gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_TEXT_PROVIDER','GROQ')
+  values.set('AI_PAID_USAGE_MODE','off')
+  const models=Array.from({length:123},(_,i)=>({provider:'GROQ',model:'llama-fixture-'+i}))
+  setRanking('CHAT',models)
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    // Non-empty invalid JSON triggers exactly the existing single repair.
+    return jsonResponse({choices:[{message:{content:'not json'}}]})
+  }) as any
+  await expect(textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).rejects.toThrow('CHAT_ROUTE_ATTEMPT_LIMIT')
+  expect(sent).toHaveLength(20)
+  expect(new Set(sent).size).toBe(10)
+})
+
+test('explicit provider stop header with opaque 429 does not retry siblings or write invented durable cooldown', async () => {
+  process.env.OPENAI_API_KEY='sk-test-key'
+  process.env.GROQ_API_KEY='gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  values.set('AI_PROVIDER_FALLBACK_ORDER','OPENAI,GROQ')
+  const first='gpt-4o-mini', second='gpt-4.1-mini', backup='llama-3.3-70b-versatile'
+  setRanking('CHAT',[{provider:'OPENAI',model:first},{provider:'OPENAI',model:second},{provider:'GROQ',model:backup}])
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')&&!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    if (String(url).includes('api.openai.com')) return new Response(JSON.stringify({error:{message:'Rate limit',code:'rate_limit_exceeded'}}),{status:429,headers:{'Content-Type':'application/json','x-should-retry':'false','retry-after':'5'}})
+    return jsonResponse({choices:[{message:{content:'{"ok":true}'}}]})
+  }) as any
+  expect(JSON.parse(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000}))).toEqual({ok:true})
+  expect(sent).toEqual([first,backup])
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:OPENAI:'))).toEqual([])
+  expect(failoverEvents[0]).toMatchObject({provider:'OPENAI',cooldownScope:'NONE',detail:{errorCode:'UPSTREAM_STOP_RETRY'}})
+})
+
+test('B1 v2 preserves manual pinned provider fallback and probe retryAt on typed quota failures', async () => {
+  process.env.OPENAI_API_KEY='sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','0')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  values.set('AI_PROVIDER_FALLBACK_ORDER','OPENAI')
+  values.set('OPENAI_TEXT_MODEL','gpt-4o-mini')
+  values.set('AI_PAID_USAGE_MODE','off')
+  const models=['gpt-4o-mini','gpt-4.1-mini']
+  const restricted=models.map(model=>({provider:'OPENAI' as const,model}))
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    const model=JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if(sent.length===1) return jsonResponse({error:{message:'Quota exceeded',code:'insufficient_quota'}},429)
+    return jsonResponse({output_text:'{"ok":true}'})
+  }) as any
+  expect(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',preferredModels:restricted,restrictToModels:restricted})).toBe('{"ok":true}')
+  expect(sent).toEqual(models)
+})
+
+test('B1 v2 synthetic capability probe keeps typed status and future retryAt', async () => {
+  process.env.OPENAI_API_KEY='sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  const model='gpt-4o-mini'
+  setRanking('CHAT',[{provider:'OPENAI',model}])
+  let sent=0
+  globalThis.fetch=mock(async(url:string)=>{
+    if (!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    sent++
+    return jsonResponse({error:{message:'Quota exceeded',code:'insufficient_quota'}},429)
+  }) as any
+  let caught:any
+  try { await textAi.textAiCompleteJson({system:'probe',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',skipAutoSelection:true,restrictToModels:[{provider:'OPENAI',model}]}) } catch(e) { caught=e }
+  expect(sent).toBe(1)
+  expect(caught.status).toBe(429)
+  expect(caught.retryAt).toBeGreaterThan(Date.now())
+})
+
+test('B1 v2 honors stopped retry header from non-OpenAI providers without invented durable key/model cooldown', async () => {
+  process.env.GROQ_API_KEY='gsk-test-key'
+  process.env.OPENAI_API_KEY='sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','GROQ')
+  const models=[{provider:'GROQ',model:'llama-first'},{provider:'GROQ',model:'llama-sibling'},{provider:'OPENAI',model:'gpt-4o-mini'}]
+  setRanking('CHAT',models)
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')&&!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    if (String(url).includes('api.groq.com')) return new Response(JSON.stringify({error:{message:'Quota exceeded',code:'rate_limit_exceeded'}}),{status:429,headers:{'Content-Type':'application/json','x-should-retry':'false'}})
+    return jsonResponse({output_text:'{"ok":true}'})
+  }) as any
+  expect(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).toBe('{"ok":true}')
+  expect(sent).toEqual([models[0].model,models[2].model])
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:GROQ:'))).toEqual([])
+  expect(failoverEvents[0]).toMatchObject({provider:'GROQ',cooldownScope:'NONE',detail:{errorCode:'UPSTREAM_STOP_RETRY'}})
+})
+
+for(const typed of [true,false]) test('B1 v2 compatible insufficient_quota without a proven scope stops request only (typed='+typed+')', async () => {
+  process.env.GROQ_API_KEY='gsk-test-key'
+  process.env.OPENAI_API_KEY='sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','GROQ')
+  const models=[{provider:'GROQ',model:'llama-first'},{provider:'GROQ',model:'llama-sibling'}]
+  setRanking('CHAT',models)
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    return jsonResponse({error:typed?{message:'Quota exceeded',code:'insufficient_quota'}:{message:'insufficient_quota'}},429)
+  }) as any
+  await expect(textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).rejects.toThrow()
+  expect(sent).toEqual([models[0].model])
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:GROQ:'))).toEqual([])
+  expect(failoverEvents[0]).toMatchObject({provider:'GROQ',failureKind:'NO_BALANCE',cooldownScope:'NONE',detail:{errorCode:'INSUFFICIENT_QUOTA'}})
+})
+
+test('B1 v2 honors five-minute Retry-After even for explicit native API-key spend cap', async () => {
+  process.env.OPENAI_API_KEY='sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  setRanking('CHAT',[{provider:'OPENAI',model:'gpt-4o-mini'}])
+  globalThis.fetch=mock(async(url:string)=>{
+    if (!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    return new Response(JSON.stringify({error:{message:'Quota exceeded',code:'api_key_spend_limit_exceeded'}}),{status:429,headers:{'Content-Type':'application/json','Retry-After':'300'}})
+  }) as any
+  await expect(textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).rejects.toThrow()
+  const until=Date.parse(JSON.parse(values.get('AI_COOLDOWN:OPENAI:1')!).until)-Date.now()
+  expect(until).toBeGreaterThan(290_000)
+  expect(until).toBeLessThanOrEqual(300_000)
+})
+
+test('B1 v2 19 failed model attempts then invalid JSON at dispatch 20 never sends repair 21', async () => {
+  process.env.GROQ_API_KEY='gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  const models=Array.from({length:123},(_,i)=>({provider:'GROQ',model:'llama-fixture-'+i}))
+  setRanking('CHAT',models)
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected mock URL '+String(url))
+    const model=JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if(sent.length<=19)return jsonResponse({error:{message:'Rate limit per model '+model}},429)
+    return jsonResponse({choices:[{message:{content:'not json'}}]})
+  }) as any
+  await expect(textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).rejects.toThrow('CHAT_ROUTE_ATTEMPT_LIMIT')
+  expect(sent).toHaveLength(20)
+  expect(new Set(sent).size).toBe(20)
+  expect([...values.keys()].filter(k=>k.includes(models[19].model)&&k.startsWith('AI_COOLDOWN:'))).toHaveLength(0)
 })

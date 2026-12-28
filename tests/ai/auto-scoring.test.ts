@@ -288,3 +288,24 @@ test('bounded CHAT cannot exhaust one provider free reserves before an equally p
   expect(plan.flatMap(b=>b.models)).toEqual(['a','different','b','c','d'])
   expect(plan.map(b=>b.tier)).toEqual(['free','unknown','free'])
 })
+
+test('123 equally qualified models alternate independent providers in every bounded CHAT reserve round', () => {
+  const providers = ['GROQ','ZAI','OPENAI']
+  const pool = autoMode.parseAutoRanking(providers.flatMap(provider =>
+    Array.from({length:41},(_,i)=>({provider,model:provider.toLowerCase()+'-fixture-'+i,costTier:'free'}))
+  )).map(c=>({...c,readiness:verdict('READY','probe')}))
+  const plan = autoMode.autoBatches(providers,pool,'off',false,null,1)
+    .flatMap(b=>b.models.map(model=>({provider:b.provider,model})))
+  expect(plan).toHaveLength(123)
+  expect(new Set(plan.map(x=>x.provider+':'+x.model)).size).toBe(123)
+  expect(plan.map(x=>x.provider)).toEqual(Array.from({length:123},(_,i)=>providers[i%3]))
+})
+
+test('bounded CHAT tries a different eligible untested provider before exhausting proven reserves', () => {
+  const pool = autoMode.parseAutoRanking([
+    ...Array.from({length:40},(_,i)=>({provider:'GROQ',model:'a-'+i,costTier:'free'})),
+    {provider:'ZAI',model:'independent-unknown',costTier:'unknown'},
+  ]).map(c=>c.provider==='GROQ'?{...c,readiness:verdict('READY','probe')}:c)
+  const plan = autoMode.autoBatches(['GROQ','ZAI'],pool,'off',false,null,1).flatMap(b=>b.models)
+  expect(plan.slice(0,3)).toEqual(['a-0','independent-unknown','a-1'])
+})

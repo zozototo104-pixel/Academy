@@ -175,14 +175,20 @@ export function autoBatches<P extends string>(
     const providerRows = [...group].map(([provider, models]) => [provider,
       firstPassModels === 1 ? [...models].sort((a, b) => rankWithinClass(a) - rankWithinClass(b)) : models] as const)
     if (firstPassModels === 1) providerRows.sort((a, b) => rankWithinClass(a[1][0]) - rankWithinClass(b[1][0]))
-    for (const reserve of [false, true]) {
+    // Rotate every reserve round, not just the first. Keep existing
+    // evidence/cost classes and per-round width (one for bounded CHAT,
+    // three for legacy/academic AUTO); adjacent same-provider runs can
+    // be coalesced only when there is no eligible alternative in this class.
+    const width = (models: AutoCandidate[]) => models[0]?.costTier === 'paid' ? 3 : Math.max(1, firstPassModels)
+    const rounds = Math.max(0, ...providerRows.map(([, models]) => Math.ceil(models.length / width(models))))
+    const groupStart = batches.length
+    for (let round = 0; round < rounds; round++) {
       for (const [provider, models] of providerRows) {
-        const count = models[0]?.costTier === 'paid' ? 3 : firstPassModels
-        const pass = reserve ? models.slice(count) : models.slice(0, count)
-        let batch: (typeof batches)[number] | undefined
-        for (const candidate of pass) {
+        const count = width(models)
+        for (const candidate of models.slice(round * count, (round + 1) * count)) {
           const tier = candidate.costTier || 'unknown'
-          if (!batch || batch.tier !== tier) {
+          let batch = batches.length > groupStart ? batches[batches.length - 1] : undefined
+          if (!batch || batch.provider !== provider || batch.tier !== tier) {
             batch = { provider, tier, models: [] }
             batches.push(batch)
           }
@@ -190,6 +196,30 @@ export function autoBatches<P extends string>(
         }
       }
     }
+  }
+  if (firstPassModels === 1) {
+    // The first route still follows evidence/cost priority. On failure,
+    // another already-eligible trial provider gets a chance before one
+    // provider's reserves (even if the alternative has no recent proof).
+    // Never move a paid batch into the trial segment, or bypass eligibility.
+    const queues = new Map<P, { tier: AutoTier; model: string }[]>()
+    const paid = batches.filter(b => b.tier === 'paid')
+    for (const b of batches) {
+      if (b.tier === 'paid') continue
+      const queue = queues.get(b.provider) ?? []
+      queue.push(...b.models.map(model => ({ tier: b.tier, model })))
+      queues.set(b.provider, queue)
+    }
+    const rotated: typeof batches = []
+    const max = Math.max(0, ...[...queues.values()].map(queue => queue.length))
+    for (let i = 0; i < max; i++) for (const [provider, queue] of queues) {
+      const item = queue[i]
+      if (!item) continue
+      const last = rotated[rotated.length - 1]
+      if (last?.provider === provider && last.tier === item.tier) last.models.push(item.model)
+      else rotated.push({ provider, tier: item.tier, models: [item.model] })
+    }
+    return order[0] === 'paid' ? [...paid, ...rotated] : [...rotated, ...paid]
   }
   return batches
 }
@@ -1429,6 +1459,10 @@ export interface AutoFailureClassification {
   // True when only this model should be skipped for this purpose (no
   // key/provider cooldown is warranted).
   skipModelOnly: boolean
+  // A billing/explicit stop response is not always a durable model/key
+  // verdict. Until account/project identity is known, stop this provider
+  // only in the current request rather than guessing a shared quota pool.
+  stopProviderForRequest?: true
 }
 
 const NETWORK_ERROR_RE = /fetch failed|network|econnrefused|econnreset|enotfound|eai_again|socket hang up|dns|econnaborted/i
@@ -1442,8 +1476,8 @@ export function isProviderDownLike(error: unknown, status?: number): boolean {
   return NETWORK_ERROR_RE.test(msg)
 }
 
-export function classifyAutoFailure(error: unknown, status?: number): AutoFailureClassification {
-  const raw = error as { message?: unknown; code?: unknown; status?: unknown } | null
+export function classifyAutoFailure(error: unknown, status?: number, context?: { provider?: string; nativeOpenAi?: boolean; quotaScope?: 'model' | 'key' }): AutoFailureClassification {
+  const raw = error as { message?: unknown; code?: unknown; status?: unknown; providerErrorCode?: unknown; providerDetailErrorCode?: unknown; providerShouldRetry?: unknown } | null
   const msg = String(raw?.message || error || '')
   const lower = msg.toLowerCase()
   const code = String(raw?.code || '').toUpperCase()
@@ -1460,8 +1494,34 @@ export function classifyAutoFailure(error: unknown, status?: number): AutoFailur
   if (/ocr_returned_no_text|empty_batch_after_structural_validation/.test(lower) && code === 'VALIDATION_REJECTED') {
     return { failureKind: 'OUTPUT_QUALITY', cooldownScope: 'MODEL', errorCode: 'OUTPUT_QUALITY', skipModelOnly: true }
   }
+  // Native provider billing responses are not ordinary transient 429s.
+  // Explicit API-key spend caps have key scope; project/org/billing errors
+  // cannot be durably assigned without a verified shared pool identity.
+  // Never rotate unknown related credentials to evade an upstream cap.
+  if (httpStatus === 429 && context?.provider) {
+    const upstream = String(raw?.providerErrorCode || '').toLowerCase()
+    const detail = String(raw?.providerDetailErrorCode || '').toLowerCase()
+    // Compatible gateways can forward this code too. Only the verified
+    // native endpoint earns durable KEY scope; other identities are unknown.
+    if (upstream === 'api_key_spend_limit_exceeded') return {
+      failureKind: 'NO_BALANCE', cooldownScope: context.provider === 'OPENAI' && context.nativeOpenAi === true ? 'KEY' : 'NONE', errorCode: 'API_KEY_SPEND_LIMIT_EXCEEDED', skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (['project_spend_limit_exceeded','organization_spend_limit_exceeded','organization_usage_limit_exceeded','credit_balance_exhausted','billing_not_active','insufficient_quota'].includes(upstream)) return {
+      failureKind: 'NO_BALANCE', cooldownScope: 'NONE', errorCode: upstream.toUpperCase(), skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (/\binsufficient_quota\b/i.test(msg)) return {
+      failureKind: 'NO_BALANCE', cooldownScope: 'NONE', errorCode: 'INSUFFICIENT_QUOTA', skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (context.provider === 'ANTHROPIC' && (detail === 'enforced_spend_limit_reached' || upstream === 'enforced_spend_limit_reached')) return {
+      failureKind: 'NO_BALANCE', cooldownScope: 'NONE', errorCode: 'ENFORCED_SPEND_LIMIT_REACHED', skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (raw?.providerShouldRetry === false) return {
+      failureKind: 'QUOTA_EXHAUSTED', cooldownScope: 'NONE', errorCode: 'UPSTREAM_STOP_RETRY', skipModelOnly: false, stopProviderForRequest: true,
+    }
+  }
   if (httpStatus === 429 || /quota|rate.?limit|resource exhausted|too many requests|insufficient_quota/i.test(lower)) {
-    const keyScope = /account|api[_ -]?key|\bkey\b|per day/i.test(lower) && !/per model|model:/i.test(lower)
+    const keyScope = context?.quotaScope !== undefined ? context.quotaScope === 'key'
+      : /account|api[_ -]?key|\bkey\b|per day/i.test(lower) && !/per model|model:/i.test(lower)
     return { failureKind: 'QUOTA_EXHAUSTED', cooldownScope: keyScope ? 'KEY' : 'MODEL', errorCode: 'QUOTA_EXHAUSTED', skipModelOnly: false }
   }
   if (httpStatus === 402 || /no balance|no_balance|insufficient (credits|balance)|payment required/.test(lower)) {

@@ -334,3 +334,22 @@ describe('router level — quota, provider-down, quality, timeout', () => {
     expect(calls[before].model).toBe('groq-model-a')
   })
 })
+
+test('native billing reason distinguishes explicit key scope from unverifiable shared scope and stop header', () => {
+  const failure = (code:string, provider='OPENAI') => autoMode.classifyAutoFailure(Object.assign(new Error('quota exceeded'),{providerErrorCode:code}),429,{provider,nativeOpenAi:provider==='OPENAI'})
+  expect(failure('api_key_spend_limit_exceeded')).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'KEY',stopProviderForRequest:true})
+  expect(autoMode.classifyAutoFailure(Object.assign(new Error('quota exceeded'),{providerErrorCode:'api_key_spend_limit_exceeded'}),429,{provider:'OPENAI',nativeOpenAi:false})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+  for(const code of ['insufficient_quota','project_spend_limit_exceeded','organization_spend_limit_exceeded','organization_usage_limit_exceeded','credit_balance_exhausted','billing_not_active']) {
+    expect(failure(code)).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+  }
+  expect(failure('insufficient_quota','CUSTOM_TEST')).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+  expect(autoMode.classifyAutoFailure(Object.assign(new Error('quota exceeded'),{providerErrorCode:'rate_limit_error',providerDetailErrorCode:'enforced_spend_limit_reached'}),429,{provider:'ANTHROPIC'})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+})
+
+test('B1 v2 dynamic compatible provider and non-native hints are request-only, no invented pool', () => {
+  for (const p of ['CUSTOM_TEST','OPENAI_COMPAT','ANTHROPIC','GROQ']) {
+    expect(autoMode.classifyAutoFailure(Object.assign(new Error('Quota exceeded'),{providerErrorCode:'insufficient_quota'}),429,{provider:p})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+    expect(autoMode.classifyAutoFailure(new Error('insufficient_quota'),429,{provider:p})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+    expect(autoMode.classifyAutoFailure(Object.assign(new Error('Rate limit'),{providerShouldRetry:false}),429,{provider:p})).toMatchObject({cooldownScope:'NONE',stopProviderForRequest:true})
+  }
+})
