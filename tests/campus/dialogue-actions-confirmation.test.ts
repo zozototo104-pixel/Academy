@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   CAMPUS_OFFICIAL_ACTION_KINDS,
+  allowedCampusActions,
   campusActionSupportedScopes,
   isAllowedCampusServiceHref,
   parseCampusActionRequest,
@@ -36,9 +37,9 @@ const scopeFor = (role: string, kind: 'public' | 'account' | 'programme', overri
   ...overrides,
 })
 
-describe('official campus actions — all 24 kinds, allowlist, confirmation_required, zero direct mutation', () => {
-  test('every one of the 24 official action kinds resolves to an allowlisted official route with confirmation_required', () => {
-    expect(CAMPUS_OFFICIAL_ACTION_KINDS).toHaveLength(24)
+describe('official campus actions — all 25 kinds, allowlist, confirmation_required, zero direct mutation', () => {
+  test('every one of the 25 official action kinds resolves to an allowlisted official route with confirmation_required', () => {
+    expect(CAMPUS_OFFICIAL_ACTION_KINDS).toHaveLength(25)
     const sampleRole: Record<CampusOfficialActionKind, { role: string; scope: 'public' | 'account' | 'programme'; ctx: CampusContext; overrides?: Partial<CampusBoundScope> }> = {
       apply_program: { role: 'GUEST', scope: 'public', ctx: activeStudentCtx, overrides: { programId: 'p-act' } },
       track_application: { role: 'STUDENT', scope: 'public', ctx: activeStudentCtx },
@@ -64,6 +65,7 @@ describe('official campus actions — all 24 kinds, allowlist, confirmation_requ
       open_director: { role: 'STUDENT', scope: 'account', ctx: activeStudentCtx },
       open_supervisor_desk: { role: 'SUPERVISOR', scope: 'account', ctx: { role: 'SUPERVISOR', name: 'SUP', programs: [], cards: [] } },
       open_admin_campus: { role: 'ADMIN', scope: 'account', ctx: { role: 'ADMIN', name: 'ADM', programs: [], cards: [] } },
+      open_admin_admissions: { role: 'ADMIN', scope: 'account', ctx: { role: 'ADMIN', name: 'ADM', programs: [], cards: [] } },
     }
 
     for (const kind of CAMPUS_OFFICIAL_ACTION_KINDS) {
@@ -238,4 +240,30 @@ console.log('ACTIONS_OK')
     expect(child.exitCode, out).toBe(0)
     expect(out).toContain('ACTIONS_OK')
   })
+})
+
+test('admissions review is a fixed admin account destination with no model arguments', () => {
+  const kind = 'open_admin_admissions'
+  const ctx: CampusContext = { role: 'ADMIN', name: 'ADM', programs: [], cards: [] }
+  expect(isAllowedCampusServiceHref('/admin?tab=admissions')).toBe(true)
+  expect(allowedCampusActions('ADMIN')).toContainEqual({ kind, scopes: ['account'] })
+  const request = parseCampusActionRequest('ADMIN', 'account', { kind })!
+  expect(request).toBeDefined()
+  const resolve = (bound: CampusBoundScope) => resolveCampusOfficialAction(request, bound, ctx)
+  expect(resolve(scopeFor('ADMIN', 'account'))).toMatchObject({
+    status: 'confirmation_required', action: { href: '/admin?tab=admissions' },
+  })
+  expect(resolve(scopeFor('ADMIN', 'account', { actorId: null })).status).toBe('denied')
+  for (const role of ['GUEST', 'VISITOR', 'UNVERIFIED', 'DISABLED', 'STUDENT', 'SUPERVISOR', 'LECTURER']) {
+    expect(allowedCampusActions(role).some(item => item.kind === kind)).toBe(false)
+    expect(parseCampusActionRequest(role, 'account', { kind })).toBeUndefined()
+    expect(resolve(scopeFor(role, 'account')).status).toBe('denied')
+  }
+  for (const scope of ['public', 'programme'] as const) {
+    expect(parseCampusActionRequest('ADMIN', scope, { kind })).toBeUndefined()
+    expect(resolve(scopeFor('ADMIN', scope)).status).toBe('denied')
+  }
+  for (const extra of [{ token: 'private' }, { href: '/admin?tab=admissions' }, { section: 'requests' }, { programmeRef: 'only' }]) {
+    expect(parseCampusActionRequest('ADMIN', 'account', { kind, ...extra })).toBeUndefined()
+  }
 })

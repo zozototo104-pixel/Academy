@@ -37,6 +37,7 @@ export const CAMPUS_OFFICIAL_ACTION_KINDS = [
   'open_director',
   'open_supervisor_desk',
   'open_admin_campus',
+  'open_admin_admissions',
 ] as const
 
 export type CampusOfficialActionKind = (typeof CAMPUS_OFFICIAL_ACTION_KINDS)[number]
@@ -157,7 +158,7 @@ export function campusActionSupportedScopes(kind: CampusOfficialActionKind, role
   if (studentAccountOrProgrammeActions.has(kind)) return role === 'STUDENT' ? ['account', 'programme'] : []
   if (kind === 'open_director') return ['STUDENT', 'VISITOR', 'SUPERVISOR'].includes(role) ? ['account'] : []
   if (kind === 'open_supervisor_desk') return role === 'SUPERVISOR' ? ['account'] : []
-  if (kind === 'open_admin_campus') return role === 'ADMIN' ? ['account'] : []
+  if (kind === 'open_admin_campus' || kind === 'open_admin_admissions') return role === 'ADMIN' ? ['account'] : []
   return []
 }
 
@@ -186,6 +187,7 @@ const actionLabels: Readonly<Record<CampusOfficialActionKind, string>> = {
   open_director: 'فتح مكتب الدكتور محمد داخل المقر',
   open_supervisor_desk: 'فتح مكتب الإشراف داخل المقر',
   open_admin_campus: 'فتح إدارة المقر',
+  open_admin_admissions: 'مراجعة طلبات الالتحاق',
 }
 
 export function allowedCampusActions(role: string) {
@@ -463,6 +465,12 @@ export function resolveCampusOfficialAction(
       break
     case 'open_supervisor_desk':
       href = action.section ? '/supervisor?section=' + action.section : '/supervisor'
+      break
+    case 'open_admin_admissions':
+      if (!scope.actorId || context.role !== 'ADMIN') {
+        return { status: 'denied', message: 'هذه الخدمة الرسمية غير متاحة ضمن صلاحية جلستك الحالية.' }
+      }
+      href = '/admin?tab=admissions'
       break
     case 'open_admin_campus':
       href = action.section ? '/admin?tab=campus&section=' + action.section : '/admin?tab=campus'

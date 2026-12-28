@@ -627,7 +627,19 @@ export async function selectCampusSharedUnderstanding(
         normalizeDecisionText(d.text)===normalizeDecisionText(requestPool[0].operationText)
       const source = requestPool === prepared && turn.decisions.length > 1 && d.action === undefined
         ? requestPool.find(request => request.index === d.index)?.operationText : undefined
-      return {...d,
+      // The catalogue encodes dimensions as positional triples. Convert only
+      // that exact shape, then apply the same vocabulary and pre-read guards.
+      const tuple = d.counterScope
+      const counter = (d.service === 'admin.transactions' || d.service === 'supervisor.students') &&
+        Array.isArray(tuple) && tuple.length === 3
+        ? { counterScope: { topic: tuple[0], state: tuple[1], period: tuple[2] } } : {}
+      // Nullable slots on a separate action carry no read request. Never
+      // split a mixed decision or discard a non-null field or scope.
+      const navigation = d.action != null && d.service == null
+      return {...d, ...counter,
+        ...(navigation && d.service === null ? {service:undefined} : {}),
+        ...(navigation && d.field === null ? {field:undefined} : {}),
+        ...(navigation && d.counterScope === null ? {counterScope:undefined} : {}),
         ...(source && typeof d.text === 'string' && d.text.length <= 500
           ? {text:originalClauseSpelling(source,d.text)} : {}),
         ...(d.index===undefined&&soleExact?{index:requestPool[0].index}:{}),
@@ -715,6 +727,7 @@ export async function selectCampusSharedUnderstanding(
     'أعد JSON فقط. لحديث اجتماعي بلا ادعاء رسمي: {"mode":"conversation","reply":"رد فلسطيني مختصر"}. عند غموض حقيقي: {"mode":"clarification","reply":"سؤال محايد؟"} بلا افتراض حالة. للحقائق أو فتح خدمة: {"mode":"tools","decisions":[...]}، لا تصغ جوابًا رسميًا قبل القراءة.',
     'لكل بند index مطابق للمدخل، text حرفي، polarity positive/negative/unknown، owner self/public/other/unknown، service أو action فقط، scope account/programme/public من القائمة. إن كان النفي أو الغير أو القصد مجهولًا احذف service/action. أرسل field أو qualifier أو parameters حسب الأداة فقط؛ لا مفاتيح أخرى ولا معرفات/روابط. فتح الإجراء للتأكيد، لا تنفيذ.',
     'polarity تصف قصد طلب القراءة أو الفعل، لا حالة السجل: طلب إحصاء حالة غير منجزة أو منفية يظل positive؛ negative يعني أن السائل يرفض عرض المعلومة أو تنفيذ الفعل نفسه. owner=self يعني نطاق الخدمة المأذون لحساب السائل، لا الملكية الشخصية للسجل؛ للإدارة نطاق عمل المؤسسة، وللمشرف نطاق طلابه المعيّنين فقط. owner=other لطلب سجل خارج النطاق، وليس لمجرد كون السجل عن شخص آخر. لا تستنتج صلاحية من النص؛ الخادم يثبتها.',
+    'لطلب معلومة وفتح خدمة معًا أرسل قرارين مستقلين بنفس index إذا كانا ضمن مدخل واحد، ولكل منهما text حرفي خاص به. ضع service وحقول القراءة في الأول فقط، وaction ككائن فيه kind من القائمة في الثاني فقط. لا تنسخ وصف القائمة أو تضف رابطًا. عند غياب إجراء مطابق لا تخترع بديلًا.',
     'مثال لشكل قرار عام: {"mode":"tools","decisions":[{"index":1,"text":"كيف أستعيد كلمة المرور؟","polarity":"positive","owner":"public","service":"support.access_help","scope":"public"}]}',
     'الهوية والصلاحية والسجل أشياء يتحقق منها الخادم، لا من كلام المستخدم أو الرد السابق. حافظ على المرجع المسمّى عند المتابعة ولا توسّع إلى كل الحساب دون طلب صريح. إذا referenceContextAmbiguous=true لا تستخدم المرجع السابق. programmeRef: named للمسمّى، prior للمتابعة، selected للمختار، only للوحيد.',
     'افصل موضوع السؤال عن دور السائل: وصف وظيفة الموظف والإرشاد العام (حتى لو سأل عن حسابي أو زائر) غير حالة سجل شخصي. الأجندة تذكيرات فعلية، وليست عدادات المكتب أو خطوات القبول أو انتظار الدفعة. العد ليس أسماء أو محتويات أو تفاصيل صفوف؛ لا تستبدل فترةً أو حالةً بأخرى.',
@@ -725,7 +738,7 @@ export async function selectCampusSharedUnderstanding(
       'برنامج الدراسة ووحداته وخطة التدريب والسجل الأكاديمي حسب parameters؛ training.plan برنامج فقط.'
     ]:[]),
     ...(role==='ADMIN'?['admin.transactions: field عداد واحد أو مجموعة عمل واحدة. Today بتوقيت غزة: received ما ورد، completed ما حُسم، queue حالي. الوحدات طلبات/حسابات/فواتير لا أشخاص بالضرورة. لا تستعمل today.tasks لإحصاء عمل الإدارة. عدادات المؤسسة من admin.transactions فقط؛ لا تستعمل قارئ تذاكر حساب السائل لعداد مؤسسي.']:[]),
-    ...((role==='ADMIN'||role==='SUPERVISOR')?['مع كل عداد أرسل counterScope:{topic,state,period} يصف ما حدّده السائل فعلًا من قيم counterScopes (كل حقل مصفوفة topic,state,period بهذا الترتيب)، وnull لما لم يحدّده. افهم المتابعة من سياق السؤال المأذون أو الخيار المعروض؛ لا تملأ null من المكتب أو العداد المختار، فالمكتب لا يزوّد حالة أو فترة أو موضوعًا. state=any وperiod=all فقط عند طلب الكل صراحة. بعد حسمه تلميح استيضاح صالح يُعدّ محددًا. إن تناقض المحدد مع عداد أو بقي بعد مميز غير محدد فالخادم يستوضح نوعيًا قبل القراءة، فلا تخمن قيمة لتجاوز ذلك.']:[]),
+    ...((role==='ADMIN'||role==='SUPERVISOR')?['مع كل عداد أرسل counterScope:{topic,state,period} يصف ما حدّده السائل فعلًا ككائن بمفاتيح topic وstate وperiod. مصفوفات counterScopes دليل بالترتيب نفسه فقط. ضع null لما لم يحدّده. افهم المتابعة من سياق السؤال المأذون أو الخيار المعروض؛ لا تملأ null من المكتب أو العداد المختار، فالمكتب لا يزوّد حالة أو فترة أو موضوعًا. state=any وperiod=all فقط عند طلب الكل صراحة. بعد حسمه تلميح استيضاح صالح يُعدّ محددًا. إن تناقض المحدد مع عداد أو بقي بعد مميز غير محدد فالخادم يستوضح نوعيًا قبل القراءة، فلا تخمن قيمة لتجاوز ذلك.']:[]),
     ...(role==='SUPERVISOR'?['طلاب المشرف المعيّنون ضمن نطاقه self؛ الاسم لا يمنح الصلاحية. supervisor.students: عداد المرحلة المطلوبة أو openStudentRecord أو openStudentAppeals لملف محدد فقط، لا أسماء من عداد.']:[]),
     'library.search/explain: kind وprogrammeFilter (فلتر نشر لا تسجيل)، topic قصير مطلوب للشرح؛ الخادم يتحقق من حق القراءة وقفل الامتحان. programs.catalog عام: aspect وcategories/searchTitles اختياريان حسب القائمة. account.context اختر focus المطلوب لا كامل الحساب.',
     'لا تحول سؤالًا واضحًا إلى استيضاح بلا داعٍ؛ اقرأ المصدر المأذون أولًا عبر قرار صحيح، وإن لم يوجد مصدر مناسب استوضح دون ادعاء.',
