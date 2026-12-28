@@ -34,7 +34,7 @@ import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-sour
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
 import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, directorStatusToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
-import { CAMPUS_REPLY_COMPOSE_TIMEOUT_MS, campusUnderstandingDeadlineMs } from '@/lib/campus-reply-timeout'
+import { CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS, campusUnderstandingDeadlineMs } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
 import { supervisorRecords } from '@/lib/supervisor-records'
 import { parseCampusQuestion } from '@/lib/campus-talk'
@@ -43,7 +43,7 @@ import {createCampusTodayInternalReadAllowance} from '@/lib/campus-today-read-al
 import { TUITION_PURPOSES } from '@/lib/tuition-ledger'
 
 export const dynamic = 'force-dynamic'
-export const maxDuration = 60
+export const maxDuration = 120
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
 
@@ -74,7 +74,7 @@ function deskPolicyClarification(desk:string,role:string):string|undefined {
 
 export async function POST(request: NextRequest) {
   const startedAt = Date.now()
-  const deadlineMs = startedAt + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
+  const deadlineMs = startedAt + CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS
   if (request.headers.get('sec-fetch-site') === 'cross-site' ||
       !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) {
     return NextResponse.json({ error: 'افتح الحوار من المقر.' }, { status: 400, headers })

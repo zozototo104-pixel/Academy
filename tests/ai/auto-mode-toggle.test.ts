@@ -1561,3 +1561,60 @@ test('an AUTO CHAT body abort at the local slice boundary does not degrade model
   expect([...values.keys()].some(k => k.startsWith('AI_COOLDOWN:GROQ:'))).toBe(false)
   expect((await textAi.textAiDiagnostics()).recentAttempts.some(a=>a.error==='CHAT_ROUTE_SLICE_EXHAUSTED')).toBe(true)
 },5000)
+
+// A caller-side deadline shorter than the normal provider timeout cannot prove
+// that a model is unhealthy. Preserve prior readiness, including for the last
+// eligible route, while returning the actual whole-run deadline to the caller.
+test('bounded campus CHAT ending at the shared caller deadline does not poison a previously ready final model', async () => {
+  configureReadyProviders()
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  const model='llama-3.3-70b-versatile', key='AI_AUTO_READINESS:GROQ:'+model
+  values.set('AI_AUTO_RANKING:CHAT',JSON.stringify([{provider:'GROQ',model,costTier:'free',costEvidence:'zero_price'}]))
+  const before=values.get(key), start=Date.now(), sent:string[]=[]
+  const deadlineMs=start+800
+  globalThis.fetch=mock(async (url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    // Browser request budget has ended at 800ms, not the ordinary provider timeout.
+    setSystemTime(new Date(deadlineMs+1))
+    throw new DOMException('caller budget elapsed','AbortError')
+  }) as any
+  try {
+    await expect(textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs})).rejects.toMatchObject({code:autoMode.TEXT_AI_RUN_TIMEOUT,status:504})
+    expect(sent).toEqual([model]);expect(values.get(key)).toBe(before)
+    expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:GROQ:'))).toEqual([])
+    expect((await textAi.textAiDiagnostics()).cooldowns.filter(c=>c.provider==='GROQ')).toEqual([])
+  } finally {setSystemTime()}
+})
+
+test('a genuine full provider timeout with caller time remaining still cools only that model', async () => {
+  configureReadyProviders()
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  const model='llama-3.3-70b-versatile', key='AI_AUTO_READINESS:GROQ:'+model
+  values.set('AI_AUTO_RANKING:CHAT',JSON.stringify([{provider:'GROQ',model,costTier:'free',costEvidence:'zero_price'}]))
+  const start=Date.now(), sent:string[]=[]
+  globalThis.fetch=mock(async (url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    setSystemTime(new Date(start+1200))
+    throw new DOMException('provider attempt timed out','AbortError')
+  }) as any
+  try {
+    await expect(textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',timeoutMs:1000,deadlineMs:start+20_000})).rejects.toThrow()
+    expect(sent).toEqual([model])
+    expect(JSON.parse(values.get(key)??'{}')).toMatchObject({state:'UNAVAILABLE',reason:'TIMEOUT'})
+    const cooldowns=(await textAi.textAiDiagnostics()).cooldowns.filter(c=>c.provider==='GROQ')
+    expect(cooldowns.length).toBeGreaterThan(0)
+    const persisted = [...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:GROQ:'))
+    expect(persisted).toEqual([`AI_COOLDOWN:GROQ:1:${model}`])
+    const sibling = 'llama-3.1-8b-instant'
+    values.set('AI_AUTO_RANKING:CHAT',JSON.stringify([{provider:'GROQ',model:sibling,costTier:'free',costEvidence:'zero_price'}]))
+    values.set('AI_AUTO_READINESS:GROQ:'+sibling,readyFixture('gsk-test-key'))
+    globalThis.fetch=mock(async (_url:string,init?:RequestInit)=>{
+      sent.push(JSON.parse(String(init?.body)).model)
+      return jsonResponse({choices:[{message:{content:'{"ok":true}'}}]})
+    }) as any
+    expect(JSON.parse(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+20_000}))).toEqual({ok:true})
+    expect(sent).toEqual([model,sibling])
+  } finally {setSystemTime()}
+})

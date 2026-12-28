@@ -1,13 +1,18 @@
 import { test, expect } from 'bun:test'
 import {
   CAMPUS_COMPOSITION_RESERVE_MS,
+  CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS,
+  CAMPUS_REPLY_CLIENT_TIMEOUT_MS,
   CAMPUS_REPLY_COMPOSE_TIMEOUT_MS,
   campusUnderstandingDeadlineMs,
 } from '../../src/lib/campus-reply-timeout'
 import { __testEmptyOrOversizedLikeForTests } from '../../src/lib/text-ai'
 
 test('understanding budget reserves one composition attempt from the shared deadline', () => {
-  const deadlineMs = 1_000_000 + CAMPUS_REPLY_COMPOSE_TIMEOUT_MS
+  const deadlineMs = 1_000_000 + CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS
+  expect(CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS).toBe(100_000)
+  expect(CAMPUS_REPLY_CLIENT_TIMEOUT_MS).toBe(110_000)
+  expect(CAMPUS_REPLY_COMPOSE_TIMEOUT_MS).toBe(52_000)
   expect(CAMPUS_COMPOSITION_RESERVE_MS).toBe(20_000)
   expect(campusUnderstandingDeadlineMs(deadlineMs)).toBe(deadlineMs - 20_000)
 })
@@ -22,7 +27,7 @@ test('empty/oversized classifier covers Groq actual reduce-length text', () => {
 })
 
 // Real talk route path: understanding must receive the reserved deadline
-// (shared 52s minus the 20s composition reserve) and the campus-only
+// (shared 100s minus the 20s composition reserve) and the campus-only
 // skip option, while composition keeps the full shared deadline. An
 // understanding timeout fails closed with no record read and no
 // local-plan fallback.
@@ -87,10 +92,10 @@ test('talk route caps understanding deadline, keeps composition reserve, fails c
     assert.ok(understanding.length >= 1)
     assert.ok(composition.length >= 1)
     for (const c of calls) assert.equal(c.skip, true)
-    // Understanding budget: ~32s from the request start (52s shared
-    // minus the 20s composition reserve), never the full 52s.
+    // Understanding budget: ~80s from the request start (100s shared
+    // minus the 20s composition reserve), never the full 100s.
     const uBudget = understanding[0].deadlineMs - understanding[0].at
-    assert.ok(uBudget <= 32_000 && uBudget > 25_000, 'understanding budget ' + uBudget)
+    assert.ok(uBudget <= 80_000 && uBudget > 73_000, 'understanding budget ' + uBudget)
     // Composition keeps the full shared deadline, ~20s beyond understanding.
     const cBudget = composition[0].deadlineMs - composition[0].at
     assert.ok(cBudget > uBudget + 15_000, 'composition budget ' + cBudget)

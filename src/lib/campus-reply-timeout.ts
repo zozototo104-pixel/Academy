@@ -4,7 +4,10 @@
 // order. The old 13s campus cutoff could therefore declare failure while
 // the panel-configured mechanism was still working normally.
 export const CAMPUS_REPLY_COMPOSE_TIMEOUT_MS = 52_000
-export const CAMPUS_REPLY_CLIENT_TIMEOUT_MS = 57_000
+// Only the interactive Campus talk route gets the longer shared budget.
+// Preserve the standalone study-record/compose default above.
+export const CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS = 100_000
+export const CAMPUS_REPLY_CLIENT_TIMEOUT_MS = 110_000
 // Understanding (draft + no-read review + one repair, each a full router
 // cycle) runs BEFORE any record read, so it must not spend the whole
 // shared budget: reserve one GENERAL provider attempt (20s, the router's

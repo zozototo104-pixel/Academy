@@ -5929,6 +5929,19 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             skipModelsThisRequest.add(`${provider}:${model}`)
             break
           }
+          // The last eligible, non-paid AUTO CHAT route may have received only
+          // the remainder of the caller's deadline, even without sliceUntil.
+          // A local abort at that shorter boundary is not a provider outage.
+          // Preserve its durable readiness and propagate the real run timeout.
+          if (boundedAutoChat && !paidForKey && remaining > 0 &&
+              remaining < providerRequestTimeoutMs(provider, effectiveOpts) &&
+              Date.now() >= Number(effectiveOpts.deadlineMs) - 5 &&
+              (e?.code === 'AI_PROVIDER_TIMEOUT' || /_EMPTY_RESPONSE\b/.test(String(e?.message || '')))) {
+            const attempt = { provider, model, keyIndex, ok: false, ms: Date.now() - started, error: TEXT_AI_RUN_TIMEOUT, at: new Date().toISOString() }
+            attempts.push(attempt)
+            recordAttempt(attempt)
+            throw deadlineExceeded()
+          }
           if (e instanceof UnsentDeadline) throw deadlineExceeded()
           if (e instanceof PaidReservationInterrupted) throw e.dbError
           const at = new Date().toISOString()

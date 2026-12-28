@@ -220,7 +220,7 @@ test('reception admin reply survives a provider slower than the old campus cutof
   const desk = readFileSync('src/components/campus/CampusDesk.tsx', 'utf8')
   const route = readFileSync('src/app/api/campus/talk/route.ts', 'utf8')
   expect(desk).toContain('CAMPUS_REPLY_CLIENT_TIMEOUT_MS')
-  expect(route).toContain('export const maxDuration = 60')
+  expect(route).toContain('export const maxDuration = 120')
 }, 20_000)
 
 test('phrasing diagnostics name only the safe failure class', () => {
