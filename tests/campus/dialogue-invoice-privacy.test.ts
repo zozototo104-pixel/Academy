@@ -12,6 +12,9 @@ const project=(question:string, privacyText?:string)=>financeFactsToTypedFacts(r
 for(const question of [
   'شو قيمة فاتورتي للبرنامج الحالي بدون رقم الفاتورة، وما بدي تفاصيل علاماتي؟',
   'بدي حالة الدفع بلا ذكر أرقام الفواتير',
+  'كم مبلغ فاتورتي من دون رقم الفاتورة؟',
+  'كم مبلغ فاتورتي دون ذكر رقم الفاتورة؟',
+  'كم مبلغ فاتورتي مِنْ دُونِ رقمها؟',
   'كم المبلغ؟ لا تعرض رقمها',
   'ما تعرض رقم الفاتورة',
   'ما بدي رقم فاتورتي',
@@ -38,6 +41,8 @@ test('a sibling pronoun cannot suppress the invoice, but its own trailing restri
 test('an unrelated exclusion does not erase a requested invoice reference',()=>{
   expect(project('اعرض رقم الفاتورة بدون رقم الطالب')).toContain('INV-2026-7777')
   expect(project('اعرض رقم الفاتورة بدون أسماء')).toContain('INV-2026-7777')
+  expect(project('اعرض رقم الفاتورة من دون رقم الطالب')).toContain('INV-2026-7777')
+  expect(project('اعرض رقم الفاتورة دون ذكر رقم الطالب')).toContain('INV-2026-7777')
 })
 
 test('talk POST hides identifiers across programme switches and rejects same-price invoice substitution',()=>{

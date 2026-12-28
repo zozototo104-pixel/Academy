@@ -996,7 +996,7 @@ export type CampusFinanceRead =
 function omitInvoiceReference(question = '', privacyText = question) {
   const normalize = (s: string) => s.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[\p{M}\p{Cf}ـ]/gu,'')
   // Bare ما before a noun asks for it. Negation needs a verb or a refusal.
-  const omission = /(?:^|[^\p{L}])و?(?:(?:بدون|بلا|من غير(?: ما)?|لا|ما بديك?)(?:\s+(?:ذكر|عرض|اظهار|كتابه|كتابة|تذكر|تعرض|تظهر|تكتب|تحكي|تحط))?|ما\s+(?:تذكر|تعرض|تظهر|تكتب|تحكي|تحط))\s+(?:اي\s+)?(?:ال)?(?:رقم|ارقام|مرجع|مراجع)(?:ها|هم|ي|\s+((?:ال)?(?:فاتور[هة]|فاتورتي|فواتير(?:ي)?))|(?=\s*(?:$|[،؛.؟!,]|و\p{L})))(?!\p{L})/gu
+  const omission = /(?:^|[^\p{L}])و?(?:(?:بدون|بلا|(?:من\s+)?دون|من غير(?: ما)?|لا|ما بديك?)(?:\s+(?:ذكر|عرض|اظهار|كتابه|كتابة|تذكر|تعرض|تظهر|تكتب|تحكي|تحط))?|ما\s+(?:تذكر|تعرض|تظهر|تكتب|تحكي|تحط))\s+(?:اي\s+)?(?:ال)?(?:رقم|ارقام|مرجع|مراجع)(?:ها|هم|ي|\s+((?:ال)?(?:فاتور[هة]|فاتورتي|فواتير(?:ي)?))|(?=\s*(?:$|[،؛.؟!,]|و\p{L})))(?!\p{L})/gu
   const local = normalize(question).trim()
   if (local.match(omission)) return true
   // A model span can omit a trailing constraint. Only an explicit invoice
