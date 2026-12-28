@@ -992,10 +992,28 @@ export type CampusFinanceRead =
   | { status: 'not_accessible' }
   | { status: 'unavailable' }
 
+// Output constraint only. Never use this to select a service or a record.
+function omitInvoiceReference(question = '', privacyText = question) {
+  const normalize = (s: string) => s.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[\p{M}\p{Cf}ـ]/gu,'')
+  // Bare ما before a noun asks for it. Negation needs a verb or a refusal.
+  const omission = /(?:^|[^\p{L}])و?(?:(?:بدون|بلا|من غير(?: ما)?|لا|ما بديك?)(?:\s+(?:ذكر|عرض|اظهار|كتابه|كتابة|تذكر|تعرض|تظهر|تكتب|تحكي|تحط))?|ما\s+(?:تذكر|تعرض|تظهر|تكتب|تحكي|تحط))\s+(?:اي\s+)?(?:ال)?(?:رقم|ارقام|مرجع|مراجع)(?:ها|هم|ي|\s+((?:ال)?(?:فاتور[هة]|فاتورتي|فواتير(?:ي)?))|(?=\s*(?:$|[،؛.؟!,]|و\p{L})))(?!\p{L})/gu
+  const local = normalize(question).trim()
+  if (local.match(omission)) return true
+  // A model span can omit a trailing constraint. Only an explicit invoice
+  // restriction applies across operations, never a sibling's pronoun.
+  const full = normalize(privacyText)
+  for (const match of full.matchAll(omission)) {
+    if (match[1]) return true
+    const before = full.slice(0, match.index).replace(/[\s،؛.؟!,]+$/u,'')
+    if (local && before.endsWith(local.replace(/[\s،؛.؟!,]+$/u,''))) return true
+  }
+  return false
+}
+
 export function financeFactsToTypedFacts(
   read: CampusFinanceRead,
   plan: CampusSemanticPlan,
-  options?: { field?: 'current_invoice' | 'invoice_overview' | 'payment_status' | 'due_date'; purpose?: 'application_fee' | 'tuition' | 'accreditation'; question?: string },
+  options?: { field?: 'current_invoice' | 'invoice_overview' | 'payment_status' | 'due_date'; purpose?: 'application_fee' | 'tuition' | 'accreditation'; question?: string; privacyText?: string; onMaskedReference?: (ref:string)=>void },
 ): CampusTypedFact[] {
   if (plan.excluded.includes('finance') ||
       !plan.tools.some(tool => tool.name === 'finance.invoices')) return []
@@ -1028,11 +1046,13 @@ export function financeFactsToTypedFacts(
     APPROVED: 'اعتُمد طلب الاسترداد وبانتظار الصرف',
     PAID: 'صُرف الاسترداد', REJECTED: 'رُفض طلب الاسترداد وبقي الإيصال قائمًا',
   }
+  const omitReference = omitInvoiceReference(options?.question, options?.privacyText)
   const describe = (invoice: (typeof read.invoices)[number]) => {
     const amount = invoice.amountCents !== null && invoice.currency
       ? '؛ المبلغ ' + (invoice.amountCents / 100).toFixed(2) + ' ' + invoice.currency : ''
     const programmeLabel = invoice.programTitle ? ' لبرنامج «' + invoice.programTitle + '»' : ''
-    const head = 'فاتورة ' + invoice.invoiceNo +
+    if (omitReference) options?.onMaskedReference?.(invoice.invoiceNo)
+    const head = (omitReference ? 'فاتورة' : 'فاتورة ' + invoice.invoiceNo) +
       ' (' + (purposeAr[invoice.purpose] ?? 'رسوم مسجلة') + ')' + programmeLabel + ': '
     if (invoice.paymentStatus === 'PAID') return head + 'مدفوعة' + amount +
       (invoice.refundStatus ? '؛ ' + (refundAr[invoice.refundStatus] ?? 'حالة طلب الاسترداد مسجلة في السجل') : '')
@@ -1072,7 +1092,7 @@ export function financeFactsToTypedFacts(
       }
       return [{ type: 'invoice_status', ...(plan.strictSource ? { outcome: 'empty' as const } : {}),
         source: 'official-finance-record',
-        value: 'لا تظهر فاتورة بالمرجع «' + explicitRefs.join('، ') + '» في سجلك المصرح به.' }]
+        value: omitReference ? 'لا تظهر فاتورة بالمرجع المحدد في سجلك المصرح به.' : 'لا تظهر فاتورة بالمرجع «' + explicitRefs.join('، ') + '» في سجلك المصرح به.' }]
     }
     return matched.map(invoice => ({ type: 'invoice_status', source: 'official-finance-record', value: describe(invoice) }))
   }

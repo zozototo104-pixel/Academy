@@ -666,6 +666,8 @@ export async function POST(request: NextRequest) {
       transcriptSnapshot?:string
       examSnapshot?:string
       examScope?:CampusBoundScope
+      maskedInvoiceRefs?:string[]
+      invoicePrivacyText?:string
       admissionSnapshot?:string
       ceremonySnapshot?:string
       certificateSnapshot?:string
@@ -876,9 +878,14 @@ export async function POST(request: NextRequest) {
             ? financeFactsToTypedFacts(
                 financeRead,
                 plan,
-                serviceParameters?.service === 'finance.invoices'
-                  ? { field: serviceParameters.field, ...(serviceParameters.purpose ? { purpose: serviceParameters.purpose } : {}), question: query.question }
-                  : { question: query.question },
+                {
+                  ...(serviceParameters?.service === 'finance.invoices'
+                    ? { field: serviceParameters.field, ...(serviceParameters.purpose ? { purpose: serviceParameters.purpose } : {}) }
+                    : {}),
+                  question: query.question,
+                  privacyText: effects.invoicePrivacyText,
+                  onMaskedReference: ref => (effects.maskedInvoiceRefs ??= []).push(ref),
+                },
               )
             : []
       // A failed official read must not erase the authorized
@@ -1542,6 +1549,7 @@ export async function POST(request: NextRequest) {
           procedureActions,effects,publicGrantContext,boundScope:scope,selectedField:invocation.field,serviceQualifier:qualifier,serviceParameters:parameters,
           reviewTarget:invocation.reviewTarget,libraryParameters:invocation.libraryParameters,catalogParameters:invocation.catalogParameters,academicParameters:invocation.academicParameters,
         })({tools:[invocation.tool],excluded:[],...(modelDirected?{}:{request:campusRequestPlan(invocation.operationText)}),strictSource:true})
+        if(invocation.tool.name==='finance.invoices') localEffects.invoicePrivacyText=query.question
         const facts=await readOfficialOnce(localEffects,actions)
         if(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain'){
           registerCampusLibraryGuard(libraryPositions,orderedPlan.clauses,operation,{scope,entitled:localEffects.libraryEntitled===true})
@@ -1569,7 +1577,12 @@ export async function POST(request: NextRequest) {
               }
               const freshEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
               const freshActions:{href:string;label:string}[]=[]
-              return readOfficialOnce(freshEffects,freshActions)
+              freshEffects.invoicePrivacyText=localEffects.invoicePrivacyText
+              const fresh=await readOfficialOnce(freshEffects,freshActions)
+              // Masking must not make two different invoices with identical amounts equivalent.
+              if(localEffects.maskedInvoiceRefs && !fresh.some(f=>f.outcome==='denied') &&
+                JSON.stringify(localEffects.maskedInvoiceRefs)!==JSON.stringify(freshEffects.maskedInvoiceRefs)) return []
+              return fresh
             },
             {denied:'لم تعد صلاحية قراءة هذا السجل متاحة في الجلسة الحالية.',
              changed:'تغيّر هذا السجل بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',

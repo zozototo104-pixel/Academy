@@ -7,6 +7,7 @@ import { officeIntent } from './campus-specialties'
 import { emailSteps, passwordRecoverySteps, examStepsFor, retrySteps, raiseSteps, grantStepsFor, registrationStepsFor, trackingSteps, paymentSteps } from './campus-procedures'
 import { directory, faculty, halls } from '../components/campus/campus-data'
 import { asksGradeReview, asksTuitionInstallment, asksExamRecord, campusDestination, suggest, type CampusIntent } from './campus-intents'
+import { campusActionSupportedScopes, type CampusOfficialActionKind } from './campus-dialogue-actions'
 import type { CampusContext } from './campus-context'
 
 const publishing = /(?:نشر|انشر|تحكيم|احكم).{0,30}(?:بحث|بحوث|ابحاث|ورق)|(?:بحث|بحوث|ابحاث|ورق).{0,30}(?:تحكيم|للنشر|نشره)/
@@ -14,6 +15,25 @@ const ceremony = /حفل.{0,18}تخرج|حفل.{0,18}تخرجي|احتفال.{0,
 const explicitCertificateDocument = (text: string) =>
   /شهاد[هة]|شهادتي|شهاداتي/.test(text) &&
   /بدون.{0,8}(?:حفل|احتفال)|ما بدي.{0,10}(?:حفل|احتفال)|لا اريد.{0,10}(?:حفل|احتفال)|الشهاد[هة] (?:بس|فقط)|(?:بس|فقط) الشهاد[هة]/.test(text)
+// The fallback service door must follow the official destination/role guard.
+// A role that cannot open a destination is never handed that button, and the
+// door never invents a different destination for it.
+const serviceDoorKinds: Readonly<Record<string, CampusOfficialActionKind>> = {
+  '/dashboard?tab=supervision': 'open_supervision',
+  '/dashboard?tab=lectures': 'open_lectures',
+  '/dashboard?tab=certs': 'open_certificates',
+  '/dashboard?tab=payments': 'open_payments',
+  '/apply?tab=track': 'track_application',
+  '/login': 'open_login',
+  '/contact': 'open_support_contact',
+}
+function serviceDoorAllowed(href: string, role: string | undefined): boolean {
+  const kind = serviceDoorKinds[href]
+  // A context without a role keeps the previous behaviour; every live campus
+  // context carries the verified role, and the click guard still re-checks it.
+  return !kind || !role || campusActionSupportedScopes(kind, role).length > 0
+}
+
 const desks = [
   'reception', 'admissions-officer', 'finance-scholarships', 'academic-supervisor',
   'advisor', 'lecturer', 'exams-appeals', 'research', 'administration', 'support',
@@ -274,14 +294,21 @@ function completionFirst(a: Card, b: Card) {
 function certificateDocumentReply(context: CampusContext, programId?: string): CampusReply {
   const records=context.cards.filter(c=>c.desk==='research' && ['فتح الشهادات','شهادة إتمام البرنامج','مراجعة استحقاق الشهادة'].includes(c.label) && (!programId||c.programId===programId))
   const pending=records.some(c=>c.label==='مراجعة استحقاق الشهادة')
-  const actions=[{label:'فتح شهاداتي',href:'/dashboard?tab=certs'}]
+  const certificateDoor = serviceDoorAllowed('/dashboard?tab=certs', context.role)
+  const actions: {label:string;href:string}[] = certificateDoor
+    ? [{label:'فتح شهاداتي',href:'/dashboard?tab=certs'}] : []
   const lines=records.sort(completionFirst).map(c=>c.title+' — '+c.detail)
   if (!context.name) lines.push('سجّل الدخول بحساب الطالب الذي أنهيت منه البرنامج.')
   else if (!records.length) lines.push('لا تظهر شهادة مؤكدة ضمن السجلات المتاحة لهذا الاختيار. راجع حالة إتمام البرنامج واعتماد النتيجة.')
-  lines.push('افتح «شهاداتي» من هذا المكتب. اختر البرنامج وراجع بيانات الوثيقة قبل تحميلها.')
-  if (pending) {
+  // The wording follows the door: a role that cannot open the certificates
+  // office is never told to open it, and no personal record is claimed for it.
+  lines.push(certificateDoor
+    ? 'افتح «شهاداتي» من هذا المكتب. اختر البرنامج وراجع بيانات الوثيقة قبل تحميلها.'
+    : 'عرض الشهادات الشخصية يخص حساب الطالب صاحب الشهادة، ودور حسابك الحالي لا يفتح هذا المكتب.')
+  if (pending && certificateDoor) {
     lines.push('راجع سبب التعليق أعلاه. إذا سبق أن دفعت، لا تدفع مرة ثانية. طابق الإيصال مع فاتورة البرنامج واطلب من الإدارة مراجعة الربط قبل إصدار الشهادة أو إتاحة الحفل.')
-    actions.push({label:'مراجعة الفواتير والإيصالات',href:'/dashboard?tab=payments'})
+    if (serviceDoorAllowed('/dashboard?tab=payments', context.role))
+      actions.push({label:'مراجعة الفواتير والإيصالات',href:'/dashboard?tab=payments'})
   }
   return {desk:'research',intent:'certificates',answer:lines.join('\n'),actions}
 }
@@ -1194,6 +1221,7 @@ export function answerCampusQuestion(query: Question, context: CampusContext, pr
       escalate: { label: 'تواصل مع الأكاديمية', href: '/contact' },
       bug: { label: 'تواصل مع الأكاديمية', href: '/contact' },
     }
+    for (const key of Object.keys(door)) if (!serviceDoorAllowed(door[key].href, context.role)) delete door[key]
     if (intent==='scholarship' && context.grantStatus==='unverified')
       actions.push({label:'الاستفسار عن المنح',href:'/contact'})
     if (intent==='research' && !researcher && program?.state==='active')
