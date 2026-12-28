@@ -1,4 +1,6 @@
 import { notFound } from 'next/navigation'
+import { captureCertificateBinding, certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
+import { hasAgencyApplication, readAgencyCertificateOwner } from '@/lib/agency-certificate-owner'
 import QRCode from 'qrcode'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -23,10 +25,13 @@ function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value
 }
 
-function canView(user: any, ownerId?: string | null): boolean {
-  if (!user) return false
-  if (user.role === 'ADMIN') return true
-  return Boolean(ownerId && ownerId === user.id)
+function consistentOwner(row: {
+  userId: string | null
+  admission: { userId: string | null } | null
+  agent: { userId: string | null } | null
+}) {
+  const ids = new Set([row.userId, row.admission?.userId, row.agent?.userId].filter(Boolean))
+  return ids.size === 1 ? [...ids][0] : null
 }
 
 const TYPE_LABEL: Record<string, string> = {
@@ -49,14 +54,39 @@ export default async function CertificatePdfPage({ params, searchParams }: PageP
 
   if (!certificate) notFound()
 
-  const ownerId = certificate.userId || certificate.admission?.userId || certificate.agent?.userId || null
-  if (!canView(user, ownerId)) return <AccessDeniedPdf />
+  if (!user) return <AccessDeniedPdf />
+  const admin = user.role === 'ADMIN'
+  const binding = admin ? null : await captureCertificateBinding(certificate)
+  const linkedAgency = !admin && hasAgencyApplication(certificate)
+  const agency = linkedAgency ? await readAgencyCertificateOwner(certificate) : null
+  const otherLinks = !admin && !binding && certificate.type !== 'AGENCY'
+  if (!admin) {
+    // A QR token locates the HTML document but never authorizes its display.
+    const owner = binding ? (binding.ok ? binding.userId : null)
+      : linkedAgency ? agency?.userId
+      : otherLinks ? consistentOwner(certificate) : certificate.userId
+    if (!owner || owner !== user.id) return <AccessDeniedPdf />
+  }
 
   const verifyParam = certificate.qrToken
     ? `token=${encodeURIComponent(certificate.qrToken)}`
     : `serial=${encodeURIComponent(certificate.serial)}`
   const verifyUrl = `${getOfficialBaseUrl()}/?view=verify&${verifyParam}`
   const qr = await QRCode.toDataURL(verifyUrl, { margin: 1, width: 260 })
+  const current = await getCurrentUser()
+  if (!current || current.id !== user.id || current.role !== user.role) return <AccessDeniedPdf />
+  if (!await certificateSnapshotCurrent(certificate, binding)) return <AccessDeniedPdf />
+  // Related owners can change while the certificate snapshot is being read.
+  if (linkedAgency && JSON.stringify(agency) !== JSON.stringify(await readAgencyCertificateOwner(certificate))) {
+    return <AccessDeniedPdf />
+  }
+  if (otherLinks) {
+    const fresh = await db.certificate.findUnique({
+      where: { id: certificate.id },
+      select: { userId: true, admission: { select: { userId: true } }, agent: { select: { userId: true } } },
+    })
+    if (!fresh || consistentOwner(fresh) !== user.id) return <AccessDeniedPdf />
+  }
   const autoPrint = firstParam(query.print) === '1'
 
   return (

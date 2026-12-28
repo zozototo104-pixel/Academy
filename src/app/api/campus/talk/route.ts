@@ -7,7 +7,7 @@ import type {CampusStudentReviewTarget} from '@/lib/campus-review-target'
 import type {CampusResolvedServiceQualifier} from '@/lib/campus-dialogue-service-qualifiers'
 import {parseCampusNeutralTurns} from '@/lib/campus-dialogue-context'
 import {issueCampusClarificationHint,verifyCampusClarificationHint} from '@/lib/campus-clarification-hint'
-import {staffOwnerOfTool} from '@/lib/campus-staff-data-map'
+import {CAMPUS_CARD_READER_SCOPES, staffCardAllowsCandidate, staffOwnerOfTool} from '@/lib/campus-staff-data-map'
 import {planCampusDialogueTools} from '@/lib/campus-dialogue-turn'
 import {registerCampusSourceGuard,blockedCampusSourcePositions,type CampusSourceGuard} from '@/lib/campus-source-guards'
 import {campusStudentReviewTarget} from '@/lib/campus-review-target'
@@ -51,6 +51,23 @@ function officialProcedureActions(access: boolean, application: boolean, role?: 
   if (application && !['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(role ?? ''))
     actions.push({ href: '/apply', label: 'فتح نموذج الالتحاق داخل المقر' })
   return actions
+}
+
+// Public policy only. A validated desk is context, never evidence of intent.
+// No question, identity, model prose, service selection or action enters the reply.
+function deskPolicyClarification(desk:string,role:string):string|undefined {
+  if (!['ADMIN','SUPERVISOR','STUDENT'].includes(role)) return
+  const policy = desk === 'lecturer'
+    ? {tool:'lectures.schedule',scope:'student',subject:'جدول المحاضرات الشخصي',required:'الطالب'}
+    : desk === 'advisor'
+      ? {tool:'supervisor.notes',scope:'student',subject:'ملاحظات الإشراف الخاصة بالطالب',required:'الطالب'}
+      : desk === 'administration'
+        ? {tool:'admin.transactions',scope:'admin',subject:'عدادات معاملات الأكاديمية',required:'الإدارة'}
+        : undefined
+  if (!policy || staffOwnerOfTool(policy.tool)?.desk !== desk ||
+      CAMPUS_CARD_READER_SCOPES[policy.tool] !== policy.scope || staffCardAllowsCandidate(policy.tool,role)) return
+  return 'لم أقرأ أي سجل. إذا كان سؤالك عن ' + policy.subject + '، فعرض هذه المعلومات هنا يتطلب دور ' +
+    policy.required + '. هل تقصد هذه المعلومات أم تريد شرحًا عامًا أو خدمة أخرى؟'
 }
 
 export async function POST(request: NextRequest) {
@@ -171,7 +188,10 @@ export async function POST(request: NextRequest) {
     if(aiUnderstandingEnabled&&sharedUnderstanding?.clauseDecisions.length&&!proposedServices.length&&!proposedActions.length){
       const clarify=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify')
       const denied=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
-      const generic='حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
+      const guidance=clarify && sharedUnderstanding.clauseDecisions.length===1 &&
+        !sharedUnderstanding.clauseDecisions[0].clarification && !sharedUnderstanding.clauseDecisions[0].counterScopeUnavailable
+        ? deskPolicyClarification(query.desk,sessionRole) : undefined
+      const generic=guidance??'حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
       const deniedAnswer='لا أستطيع عرض بيانات شخص آخر أو تنفيذ إجراء خارج صلاحيات حسابك.'
       const typed=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&(decision.clarification||decision.counterScopeUnavailable))
       // Excluding a refused operation and denying a foreign-owner request
