@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Response, type Locator } from '@playwright/test'
+import { test, expect, type Page, type Response, type Locator, type Frame } from '@playwright/test'
 import { PrismaClient } from '@prisma/client'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -174,12 +174,27 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
     }
     const open = async () => {
       await expect(link).toHaveAttribute('href', '/dashboard?tab=payments&invoice=' + number)
+      const openedAt = Date.now()
+      const frameEvents: { event: string; elapsedMs: number; targetUrl: boolean }[] = []
+      const recordFrameEvent = (event: string, frame: Frame) => {
+        if (frame !== page.mainFrame() && frameEvents.length < 20) {
+          frameEvents.push({ event, elapsedMs: Date.now() - openedAt, targetUrl: frame.url() === frameURL })
+        }
+      }
+      const onAttached = (frame: Frame) => recordFrameEvent('attached', frame)
+      const onNavigated = (frame: Frame) => recordFrameEvent('navigated', frame)
+      const onDetached = (frame: Frame) => recordFrameEvent('detached', frame)
+      page.on('frameattached', onAttached)
+      page.on('framenavigated', onNavigated)
+      page.on('framedetached', onDetached)
       const read = page.waitForResponse(api('/api/payments'))
       if (mode === 'acknowledged' && !info.project.use.hasTouch) await link.press('Enter')
       else await press(link)
       await expect(modal).toHaveCount(1)
       await expect(modal.locator('iframe')).toHaveAttribute('src', frameURL.slice(origin.length))
-      const record = await readLedger(await read)
+      const ledgerResponse = await read
+      const responseFrame = ledgerResponse.frame()
+      const record = await readLedger(ledgerResponse)
       const ledgerReadyAt = Date.now()
       try {
         await expect(panel).toBeInViewport()
@@ -200,11 +215,36 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
             viewport: [window.innerWidth, window.innerHeight],
           }
         }, number).catch(() => null)
+        // Diagnostic only: do not replace, retry, scroll or extend the assertion.
+        // Compare the exact response frame with the current dialog's iframe.
+        const frameHandles = await modal.locator('iframe').elementHandles().catch(() => [])
+        const dialogFrames = await Promise.all(frameHandles.map(handle => handle.contentFrame().catch(() => null)))
+        const nestedCount = await panel.count().catch(() => null)
+        const directCount = await responseFrame.locator('[data-waiver-invoice="'+number+'"] [data-proof-panel]').count().catch(() => null)
+        const outer = await modal.locator('iframe').evaluateAll(frames => frames.map(frame => {
+          const rect = frame.getBoundingClientRect()
+          const clipped = {
+            left: Math.max(0, rect.left), top: Math.max(0, rect.top),
+            right: Math.min(window.innerWidth, rect.right), bottom: Math.min(window.innerHeight, rect.bottom),
+          }
+          return { rect: [rect.x, rect.y, rect.width, rect.height], clipped, viewport: [window.innerWidth, window.innerHeight] }
+        })).catch(() => null)
         console.log('finance-presentation-failure', JSON.stringify({
           elapsedMs: Date.now() - ledgerReadyAt,
           childFound: Boolean(child), frameCount: page.frames().length, presentation,
+          ledgerElapsedMs: ledgerReadyAt - openedAt, frameEvents,
+          responseFrameMatchesUrl: responseFrame.url() === frameURL,
+          responseFrameDetached: responseFrame.isDetached(),
+          childIsResponseFrame: child === responseFrame,
+          dialogFrameCount: dialogFrames.length,
+          dialogIncludesResponseFrame: dialogFrames.includes(responseFrame),
+          nestedCount, directCount, outer,
         }))
         throw failure
+      } finally {
+        page.off('frameattached', onAttached)
+        page.off('framenavigated', onNavigated)
+        page.off('framedetached', onDetached)
       }
       await expect(row).toContainText(target.row.description)
       await expect(frame.locator('[data-waiver-invoice="' + other.row.invoiceNo + '"]')).toHaveCount(0)
