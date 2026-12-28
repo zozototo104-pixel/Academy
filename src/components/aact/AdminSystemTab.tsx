@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { AdminAiQuotaIdentity } from './AdminAiQuotaIdentity'
 import { api } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -1535,6 +1536,7 @@ export function AdminSystemTab() {
               </div>
               <Switch checked={form.AI_AUTO_MODE_ENABLED === '1' || form.AI_AUTO_MODE_ENABLED === 'true'} onCheckedChange={(v) => set('AI_AUTO_MODE_ENABLED', v ? '1' : '0')} />
             </div>
+            <AdminAiQuotaIdentity />
             <div className="rounded-xl border border-indigo-100 bg-white px-4 py-3 sm:col-span-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>

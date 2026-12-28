@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'crypto'
+import { AI_QUOTA_IDENTITY_SETTING, parseQuotaRegistry, quotaCredential, quotaIdentitySecret, quotaPoolCooldownKey, quotaRegistryRevision, parseQuotaPoolCooldown, scopedQuotaFailure, stoppedByQuotaPool, type QuotaGroup } from './ai-quota-identity'
 import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { evaluateProbeResponse } from './ai-capability-probes'
 import { parseRetryAfterMs } from './ai-retry'
@@ -1425,7 +1426,7 @@ async function readSettings(keys: string[], preserveDbError = false, strictOpenR
 async function settings(preserveDbError = false, strictOpenRouterPriceRead = false) {
   const rows = await readSettings([
     'AI_TEXT_PROVIDER', 'AI_ROUTER_POLICY', 'AI_ROUTER_POLICY_SOURCE', 'AI_POLICY_RANK_BY', 'AI_FAMILY_QUALITY_ORDER', 'AI_FAMILY_COST_ORDER', 'AI_PROVIDER_TIERS', 'AI_PAID_FIRST', 'AI_ROUTER_ALLOW_PUBLIC_GATEWAYS', 'AI_ACADEMIC_ALLOWLIST', 'AI_ACADEMIC_ALLOWLIST_STRICT', 'AI_VERIFIER_PREFERRED', 'AI_VERIFIER_STRICT', 'AI_STICKY_ON_SUCCESS', 'AI_ROUTER_COOLDOWN_MINUTES', 'AI_PROVIDER_FALLBACK_ORDER', 'AI_PROVIDER_FALLBACK_ORDER_ENABLED',
-    AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
+    AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, AI_QUOTA_IDENTITY_SETTING, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
     'AI_PAID_USAGE_MODE', 'AI_PAID_MODELS', 'AI_PAID_DAILY_LIMIT_USD', 'AI_PAID_MONTHLY_LIMIT_USD', 'AI_PROVIDER_TIER_OPENAI_COMPAT', CUSTOM_AI_PROVIDERS_SETTING,
     'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_TEXT_MODEL',
     'OPENAI_API_KEY', 'OPENAI_API_KEYS', 'OPENAI_TEXT_MODEL', 'OPENAI_BASE_URL',
@@ -1466,6 +1467,8 @@ async function settings(preserveDbError = false, strictOpenRouterPriceRead = fal
     provider,
     customProviders,
     customProviderKeys,
+    quotaRegistryRaw: rows[AI_QUOTA_IDENTITY_SETTING] || '',
+    quotaRegistry: quotaIdentitySecret() ? parseQuotaRegistry(rows[AI_QUOTA_IDENTITY_SETTING] || '') : {version:1 as const,groups:[] as QuotaGroup[]},
     policy,
     policySource: normalizePolicySource(rows.AI_ROUTER_POLICY_SOURCE || env('AI_ROUTER_POLICY_SOURCE') || 'legacy'),
     policyRankBy: normalizePolicyRankBy(rows.AI_POLICY_RANK_BY || env('AI_POLICY_RANK_BY') || 'provider'),
@@ -1653,6 +1656,28 @@ export async function textAiAutoConfiguredProviders(): Promise<string[]> {
   const s = await settings()
   return [...ROUTER_STATE_PROVIDERS, ...s.customProviders.filter((entry) => entry.enabled).map((entry) => entry.id)]
     .filter((provider) => providerKeys(s, provider).length > 0)
+}
+
+// Admin receives opaque credential identifiers only, never key material.
+export async function textAiQuotaIdentitySnapshot() {
+  if (!quotaIdentitySecret()) throw Error('QUOTA_IDENTITY_SECRET_UNAVAILABLE')
+  const s = await settings(true)
+  const providers = [...ROUTER_STATE_PROVIDERS, ...s.customProviders.filter(p=>p.enabled).map(p=>p.id)]
+  const credentials = providers.flatMap(provider => providerKeys(s,provider).map((key,index)=>quotaCredential(provider,baseFor(s,provider),key,index+1)))
+  return { credentials, registry: s.quotaRegistry, revision: quotaRegistryRevision(s.quotaRegistryRaw) }
+}
+
+async function saveQuotaPoolCooldown(group: QuotaGroup, until: number, errorCode: string) {
+  const store = settingStore(), key = quotaPoolCooldownKey(group)
+  // Monotonic CAS, so a concurrent shorter cooldown cannot erase longer evidence.
+  if (!store.compareAndSet) return
+  try {
+    for (let i=0;i<3;i++) {
+      const raw = (await store.read([key]))[key] || ''
+      if (parseQuotaPoolCooldown(raw, Date.now()) >= until) return
+      if (await store.compareAndSet(key,raw,JSON.stringify({until,errorCode,provenance:'declared-pool+typed-upstream'}))) return
+    }
+  } catch { /* Current request still stops the proven pool. Do not retry provider. */ }
 }
 
 type ClearTextAiRouterStateInput = {
@@ -5719,6 +5744,18 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     : null
   const spentSlots = new Map<ConcreteProvider, number>()
   const stoppedProvidersThisRequest = new Set<ConcreteProvider>()
+  const stoppedPoolsThisRequest: QuotaGroup[] = []
+  const persistentPoolCooldowns = new Map<string, number>()
+  let poolCooldownReadFailed = false
+  if (autoResolution.autoOverride && s.quotaRegistry.groups.length) {
+    try {
+      const values = await settingStore().read(s.quotaRegistry.groups.map(quotaPoolCooldownKey))
+      for (const g of s.quotaRegistry.groups) {
+        const until = parseQuotaPoolCooldown(values[quotaPoolCooldownKey(g)] || '', Date.now())
+        if (until) persistentPoolCooldowns.set(g.id,until)
+      }
+    } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); poolCooldownReadFailed = true }
+  }
   // Count dispatch slots including the existing single JSON repair. A
   // bounded CHAT request cannot burn the catalog in one rapid failure run.
   // Other task-specific/manual policies stay unchanged.
@@ -5822,6 +5859,30 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       for (const key of candidateKeys(provider, s)) {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
+        const identity = autoResolution.autoOverride && s.quotaRegistry.groups.length ? quotaCredential(provider,baseFor(s,provider),currentKey,keyIndex) : undefined
+        if (identity) {
+          // A known pool's active cooldown also prevents assuming UNKNOWN
+          // siblings are independent during that window. Never persist an
+          // invented membership for unknown credentials.
+          if (poolCooldownReadFailed && s.quotaRegistry.groups.some(g=>g.provider===provider)) {
+            noteSkip(provider,model,'QUOTA_POOL_STATE_UNAVAILABLE')
+            continue
+          }
+          const durableWait = Math.max(0, ...s.quotaRegistry.groups.filter(g=>(persistentPoolCooldowns.get(g.id)||0)>Date.now() && stoppedByQuotaPool(s.quotaRegistry,identity,[g],model)).map(g=>persistentPoolCooldowns.get(g.id)||0))
+          if (durableWait > Date.now()) {
+            localLimit = true
+            noteSkip(provider,model,'COOLDOWN_DECLARED_POOL')
+            notePreflightWait(durableWait,429)
+            rememberCooldown({until:durableWait,status:429,reason:'QUOTA_EXHAUSTED'})
+            skippedCooldownUntil = skippedCooldownUntil == null ? durableWait : Math.min(skippedCooldownUntil,durableWait)
+            continue
+          }
+          if (stoppedByQuotaPool(s.quotaRegistry,identity,stoppedPoolsThisRequest,model)) {
+            localLimit = true
+            noteSkip(provider,model,'UPSTREAM_DECLARED_POOL_STOP_THIS_REQUEST')
+            continue
+          }
+        }
         const persistedKeyCooldown = persistentKeyCooldown(persistentCooldowns, provider, keyIndex, currentKey)
         const autoKeyModel = (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) && providerKeys(s, provider).length > 1
           ? `auto-subscription:${keyHashForRateLimit(currentKey)}:${model}` : undefined
@@ -6006,10 +6067,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             nativeOpenAi: provider === 'OPENAI' && /^https:\/\/api\.openai\.com(?:\/|$)/i.test(s.openaiBaseUrl),
             quotaScope: isQuotaLike(e) ? classifyRateLimitScope(model, msg, status, true) : undefined,
           } : undefined)
+          const quotaPool = autoResolution.autoOverride && identity && e?.providerShouldRetry !== false && autoFailure.stopProviderForRequest ? scopedQuotaFailure(autoFailure.errorCode,identity,baseFor(s,provider),s.quotaRegistry) : undefined
           const classifiedQuota = autoResolution.autoOverride && (autoFailure.stopProviderForRequest || autoFailure.failureKind === 'QUOTA_EXHAUSTED')
           lastResult = { provider, model, ok: false, error: msg, at }
           const attempt = { provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at,
-            ...(classifiedQuota ? { failureKind: autoFailure.failureKind, cooldownScope: autoFailure.cooldownScope, errorCode: autoFailure.errorCode } : {}) }
+            ...(classifiedQuota ? { failureKind: autoFailure.failureKind, cooldownScope: quotaPool ? 'DECLARED_POOL' as const : autoFailure.cooldownScope, errorCode: autoFailure.errorCode } : {}) }
           attempts.push(attempt)
           recordAttempt(attempt)
           errors.push(`${provider}/${model}/key#${keyIndex}: ${msg}`)
@@ -6046,8 +6108,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 purpose: effectiveOpts.purpose || 'CHAT',
                 taskType: effectiveOpts.taskType || null,
                 failureKind: autoFailure.failureKind,
-                cooldownScope: autoFailure.stopProviderForRequest ? autoFailure.cooldownScope : autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
-                detail: { status: status || null, errorCode: autoFailure.errorCode },
+                cooldownScope: quotaPool ? 'DECLARED_POOL' : autoFailure.stopProviderForRequest ? autoFailure.cooldownScope : autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
+                detail: { status: status || null, errorCode: autoFailure.errorCode, ...(quotaPool?{scope:quotaPool.scope,provenance:'declared-pool+typed-upstream'}:{}) },
               } }).catch(() => {})
             } catch { /* optional telemetry must never block failover */ }
           }
@@ -6059,6 +6121,24 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               const minutes = providerHeaderCooldownMinutes(e, true) ?? 24 * 60
               markCooldown(provider, currentKey, autoFailure.errorCode, minutes, status)
               await markPersistentCooldown(provider, keyIndex, undefined, autoFailure.errorCode, status, minutes, currentKey)
+            }
+            const pool = quotaPool
+            if (pool) {
+              // Known explicit native project/org cap + deliberate admin group.
+              // Unmapped siblings cannot act as independent pools in this request.
+              const minutes = providerHeaderCooldownMinutes(e,true) ?? 24*60
+              const until = Date.now() + minutes*60_000
+              persistentPoolCooldowns.set(pool.id,until)
+              if (!stoppedPoolsThisRequest.some(g=>g.id===pool.id)) stoppedPoolsThisRequest.push(pool)
+              await saveQuotaPoolCooldown(pool,until,autoFailure.errorCode)
+              noteSkip(provider,model,'UPSTREAM_DECLARED_POOL_STOP_THIS_REQUEST')
+              // Local scope wait never poisons the provider/model readiness.
+              localLimit = true
+              notePreflightWait(until,status)
+              rememberCooldown({until,status,reason:'QUOTA_EXHAUSTED'})
+              skippedCooldownUntil = skippedCooldownUntil == null ? until : Math.min(skippedCooldownUntil,until)
+              // Only a separately declared identity at this same scope can try.
+              continue
             }
             stoppedProvidersThisRequest.add(provider)
             noteSkip(provider, model, autoFailure.errorCode)

@@ -2,6 +2,7 @@
 import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { quotaCredential, AI_QUOTA_IDENTITY_SETTING, quotaPoolCooldownKey, type QuotaGroup } from '../../src/lib/ai-quota-identity'
 import { NextRequest } from 'next/server'
 
 // Step 9 — protection guards (plan §(c) step 9 + §(g) risk 7):
@@ -21,6 +22,7 @@ const originalEnv: Record<string, string | undefined> = {
   OPENAI_API_KEY: process.env.OPENAI_API_KEY,
   ALBORIHI_API_KEY: process.env.ALBORIHI_API_KEY,
   CRON_SECRET: process.env.CRON_SECRET,
+  AUTH_SECRET: process.env.AUTH_SECRET,
 }
 
 const db: any = {
@@ -55,6 +57,7 @@ function makeStore(backing: Map<string, string>) {
   return {
     async read(keys: string[]) { return Object.fromEntries(keys.map((key) => [key, backing.get(key) || ''])) },
     async write(key: string, value: string) { backing.set(key, value) },
+    async compareAndSet(key: string, expected: string, value: string) { if ((backing.get(key)||'')!==expected)return false;backing.set(key,value);return true },
     async delete(key: string) { backing.delete(key) },
     async scan(prefix: string) { return Object.fromEntries([...backing.entries()].filter(([key]) => key.startsWith(prefix))) },
     async increment(key: string, amount: number) {
@@ -591,4 +594,52 @@ test('B1 v2 19 failed model attempts then invalid JSON at dispatch 20 never send
   expect(sent).toHaveLength(20)
   expect(new Set(sent).size).toBe(20)
   expect([...values.keys()].filter(k=>k.includes(models[19].model)&&k.startsWith('AI_COOLDOWN:'))).toHaveLength(0)
+})
+
+function setupScopedB2() {
+  process.env.AUTH_SECRET='fixture-only-hmac-secret-1234567890'
+  const keys=['sk-fixture-p1-a','sk-fixture-p1-b','sk-fixture-unknown','sk-fixture-p2']
+  values.set('OPENAI_API_KEYS',keys.join(','))
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  const model='gpt-4o-mini'
+  setRanking('CHAT',[{provider:'OPENAI',model}])
+  values.set('AI_AUTO_READINESS:OPENAI:'+model,readyFixture(...keys))
+  const credentials=keys.map((key,i)=>quotaCredential('OPENAI','https://api.openai.com/v1',key,i+1))
+  const group=(id:string,scope:QuotaGroup['scope'],credentialIds:string[]):QuotaGroup=>({id,provider:'OPENAI',scope,label:'fixture',provenance:'declared',credentialIds})
+  const p1=group('00000000-0000-4000-8000-000000000001','project',[credentials[0].id,credentials[1].id]),p2=group('00000000-0000-4000-8000-000000000002','project',[credentials[3].id]),org=group('00000000-0000-4000-8000-000000000003','organization',[credentials[0].id,credentials[1].id,credentials[3].id])
+  values.set(AI_QUOTA_IDENTITY_SETTING,JSON.stringify({version:1,groups:[p1,p2,org]}))
+  return {keys,p1,p2,org,request:{system:'fixture',history:[{role:'user' as const,text:'synthetic'}],purpose:'CHAT' as const,deadlineMs:Date.now()+80_000}}
+}
+test('B2 native project cap uses explicitly independent project, skips sibling and unknown, persists only scoped pool', async()=>{
+  const {keys,p1,p2,org,request}=setupScopedB2()
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if(!String(url).endsWith('/responses'))throw Error('unexpected fixture call')
+    const key=new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'';sent.push(key)
+    if(key===keys[0])return new Response(JSON.stringify({error:{message:'Project spend limit exceeded',code:'project_spend_limit_exceeded'}}),{status:429,headers:{'Content-Type':'application/json','retry-after':'600'}})
+    if(key!==keys[3])throw Error('wrong quota identity')
+    return jsonResponse({output_text:'{"ok":true}'})
+  }) as any
+  expect(await textAi.textAiCompleteJson(request)).toBe('{"ok":true}')
+  expect(sent).toEqual([keys[0],keys[3]])
+  expect(JSON.parse(values.get(quotaPoolCooldownKey(p1))||'{}').until-Date.now()).toBeGreaterThan(590_000)
+  expect(values.has(quotaPoolCooldownKey(p2))).toBe(false);expect(values.has(quotaPoolCooldownKey(org))).toBe(false)
+  expect(failoverEvents[0]).toMatchObject({provider:'OPENAI',cooldownScope:'DECLARED_POOL',detail:{errorCode:'PROJECT_SPEND_LIMIT_EXCEEDED',scope:'project',provenance:'declared-pool+typed-upstream'}})
+  // Across requests an unknown route is still not proven independent; only
+  // a different declared project may continue while the pool cooldown lives.
+  textAi.__resetTextAiStateForTests();sent.length=0
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');const key=new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'';sent.push(key);return jsonResponse({output_text:'{"ok":true}'})}) as any
+  expect(await textAi.textAiCompleteJson(request)).toBe('{"ok":true}');expect(sent).toEqual([keys[3]])
+})
+test('B2 organization cap prevents rotation into another declared project of the same organization',async()=>{
+  const {keys,p1,org,request}=setupScopedB2();const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return jsonResponse({error:{message:'Organization spend limit exceeded',code:'organization_spend_limit_exceeded'}},429)}) as any
+  await expect(textAi.textAiCompleteJson(request)).rejects.toThrow();expect(sent).toEqual([keys[0]]);expect(values.has(quotaPoolCooldownKey(org))).toBe(true);expect(values.has(quotaPoolCooldownKey(p1))).toBe(false);expect(JSON.parse(values.get('AI_AUTO_READINESS:OPENAI:gpt-4o-mini')!).state).toBe('READY')
+})
+test('B2 missing scope remains B1 provider-stop, even when groups exist',async()=>{
+  const {keys,p1,request}=setupScopedB2();const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return jsonResponse({error:{message:'Insufficient quota',code:'insufficient_quota'}},429)}) as any
+  await expect(textAi.textAiCompleteJson(request)).rejects.toThrow();expect(sent).toEqual([keys[0]]);expect(values.has(quotaPoolCooldownKey(p1))).toBe(false)
 })

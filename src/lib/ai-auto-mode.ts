@@ -1450,7 +1450,7 @@ export type AutoFailureKind =
   | 'QUOTA_EXHAUSTED' | 'DEAD_KEY' | 'PROVIDER_DOWN' | 'UNSUPPORTED_CAPABILITY'
   | 'TIMEOUT' | 'OUTPUT_QUALITY' | 'AUTH' | 'NO_BALANCE' | 'SCHEMA'
 
-export type AutoCooldownScope = 'MODEL' | 'KEY' | 'PROVIDER' | 'NONE'
+export type AutoCooldownScope = 'MODEL' | 'KEY' | 'PROVIDER' | 'DECLARED_POOL' | 'NONE'
 
 export interface AutoFailureClassification {
   failureKind: AutoFailureKind
