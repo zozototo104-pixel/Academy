@@ -13,6 +13,7 @@ import {registerCampusSourceGuard,blockedCampusSourcePositions,type CampusSource
 import {campusStudentReviewTarget} from '@/lib/campus-review-target'
 import {registerCampusLibraryGuard,blockedCampusLibraryPositions,type CampusLibraryGuard,type CampusLibraryBlock} from '@/lib/campus-library-guards'
 import {supervisorCountLabels,campusSupervisorCountFields} from '@/lib/campus-supervisor-fields'
+import { campusCalendarDay } from '@/lib/campus-calendar-day'
 import {adminCountLabels,campusAdminCountFields,campusAdminSelectedFields} from '@/lib/campus-admin-fields'
 import {planCampusOrderedRequest} from '@/lib/campus-ordered-request'
 import {executeCampusClauseReads} from '@/lib/campus-clause-executor'
@@ -662,7 +663,7 @@ export async function POST(request: NextRequest) {
     // Opening a public form is an official action, not a generated reply.
     // Keep it available without a provider for an explicit local plan only.
     const standaloneRequest = officeAiDisabled ? campusRequestPlan(query.question) : null
-    const procedureActions = standaloneRequest?.complete
+    const procedureActions: import('@/lib/campus-dialogue-contract').CampusReplyAction[] = standaloneRequest?.complete
       ? officialProcedureActions(
           standaloneRequest.clauses.some(clause => clause.operation === 'access-guidance'),
           standaloneRequest.clauses.some(clause => clause.operation === 'application-guidance'),
@@ -675,6 +676,7 @@ export async function POST(request: NextRequest) {
     // receives its own question, target metadata and action accumulator; a
     // compound request must never mutate a sibling's question or actions.
     type OfficialReadEffects = {
+      calendarDay?: ReturnType<typeof campusCalendarDay>
       agendaReadFailed:boolean
       financeAccessDenied:boolean
       displayedExams:typeof displayedExams
@@ -1082,7 +1084,10 @@ export async function POST(request: NextRequest) {
               if(ids.length>1)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'clarify' as const,value:'يظهر أكثر من طلب قبول في النطاق. حدّد طلب القبول المقصود حتى لا أخلط الخطط.'}]
               const planRecord=await getAdmissionTuitionPlan(ids[0],{scope:boundScope,email:user.email.trim().toLowerCase()})
               if(!planRecord||planRecord.admissionId!==ids[0])return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّر التحقق من خطة الرسوم المحددة الآن.'}]
-              procedureActions.push({label:'فتح خطة الرسوم المحددة داخل المقر',href:'/dashboard?tab=payments&plan='+encodeURIComponent(planRecord.admissionId)})
+              const linked = readBinding?.admissions.filter(row=>row.admissionId===ids[0])
+              const planProgram = boundScope.kind==='programme' ? boundScope.programId : linked?.length===1 ? linked[0].programId : undefined
+              if(planProgram) procedureActions.push({label:'فتح خطة الرسوم المحددة داخل المقر',
+                href:'/dashboard?tab=payments&plan='+encodeURIComponent(planRecord.admissionId),programId:planProgram})
               return [{type:'tuition_plan',source:'official-tuition-plan',value:'خطة رسوم «'+planRecord.program+'»: '+
                 (planPaid?'المسدّد أو المعفى '+planRecord.paidTuition+' من '+planRecord.totalTuition:'المتبقي '+planRecord.remainingTuition)+' دولار.'}]
             })().catch(()=>[{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّرت قراءة خطة الرسوم الآن.'}])
@@ -1126,11 +1131,16 @@ export async function POST(request: NextRequest) {
             return supervisionFactsToTypedFacts(read, plan)
           })
         : []
+      if (plan.strictSource && (wantsLectures || wantsMeetings)) {
+        effects.calendarDay = campusCalendarDay(query.question, startedAt)
+      }
       const lectureFacts = wantsLectures
         ? await readCampusFactSection('lectures', async () => {
             const read = await import('@/lib/campus-lecture-facts')
               .then(m => m.readCampusLectureFacts(query.programId,boundScope))
             if (read.status === 'ok') effects.lectureSnapshot = JSON.stringify(read.sessions)
+            if (read.status === 'ok' && effects.calendarDay)
+              return effects.calendarDay.lectures(read, scoped => lectureFactsToTypedFacts(scoped, plan))
             return lectureFactsToTypedFacts(read, plan)
           })
         : []
@@ -1149,6 +1159,8 @@ export async function POST(request: NextRequest) {
                 advisor: read.advisor?.appointments ?? null,
               })
             }
+            if (read.status === 'ok' && effects.calendarDay)
+              return effects.calendarDay.meetings(read, scoped => meetingFactsToTypedFacts(scoped, plan))
             return meetingFactsToTypedFacts(read, plan)
           })
         : []
@@ -1698,18 +1710,20 @@ export async function POST(request: NextRequest) {
             })
           }
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='lectures.schedule'&&localEffects.lectureSnapshot){
+        if((exactOutcome==='answer'||(localEffects.calendarDay&&exactOutcome==='empty'))&&invocation.tool.name==='lectures.schedule'&&localEffects.lectureSnapshot){
           const snapshot=localEffects.lectureSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-lecture-facts')
-            return typeof mod.verifyCampusLectureFacts==='function'?mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope):'unavailable'
+            const result = typeof mod.verifyCampusLectureFacts==='function'?await mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope):'unavailable'
+            return result === 'ok' && localEffects.calendarDay && !localEffects.calendarDay.current() ? 'changed' : result
           },{denied:'لم تعد صلاحية جدول المحاضرات متاحة.',changed:'تغيّر موعد المحاضرات بعد قراءته؛ أعد السؤال لأقرأ الجدول المحدث.',unavailable:'تعذّر التحقق من جدول المحاضرات الآن؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='meetings.schedule'&&localEffects.meetingSnapshot){
+        if((exactOutcome==='answer'||(localEffects.calendarDay&&exactOutcome==='empty'))&&invocation.tool.name==='meetings.schedule'&&localEffects.meetingSnapshot){
           const snapshot=localEffects.meetingSnapshot,kind=localEffects.meetingKind??'all'
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-meeting-facts')
-            return typeof mod.verifyCampusMeetingFacts==='function'?mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope):'unavailable'
+            const result = typeof mod.verifyCampusMeetingFacts==='function'?await mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope):'unavailable'
+            return result === 'ok' && localEffects.calendarDay && !localEffects.calendarDay.current() ? 'changed' : result
           },{denied:'لم تعد صلاحية جدول المواعيد متاحة.',changed:'تغيّر الموعد بعد قراءته؛ أعد السؤال لأقرأ الموعد المحدث.',unavailable:'تعذّر التحقق من جدول المواعيد الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='admissions.status'&&localEffects.admissionSnapshot){

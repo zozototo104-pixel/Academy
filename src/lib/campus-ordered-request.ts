@@ -7,7 +7,7 @@ import {
   resolveCampusActionScope,
   type CampusActionRequest,
 } from './campus-dialogue-actions'
-import type { CampusCatalogParameters } from './campus-dialogue-catalog-parameters'
+import { supportsPublicDuration, type CampusCatalogParameters } from './campus-dialogue-catalog-parameters'
 import {
   isCampusFinanceParameterService,
   resolveCampusFinanceScope,
@@ -455,7 +455,10 @@ export function planCampusOrderedRequest(
         return { index, state: 'clarify', operations: [] }
       }
       const catalogParameters = semantic?.indexToolCatalogParameters?.get(sourceIndex + ':' + tool.name)
-      if (semantic?.indexToolCatalogParameters && tool.name === 'programs.catalog' && !catalogParameters) {
+      if (semantic?.indexToolCatalogParameters && tool.name === 'programs.catalog' && (
+        !catalogParameters || (catalogParameters.aspect === 'duration' &&
+          !supportsPublicDuration(text.original, named.map(p => p.title)))
+      )) {
         immediate.set(index, 'clarify')
         return { index, state: 'clarify', operations: [] }
       }

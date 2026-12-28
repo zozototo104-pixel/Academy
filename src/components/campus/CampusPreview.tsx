@@ -1552,9 +1552,9 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
           </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
             openStop(room,walk,false,program?.id);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
-          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary} verifyReplyAction={(href, proceed, denied) => {
+          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary} verifyReplyAction={(href, proceed, denied, programId) => {
               account.verifyArrival(fresh => {
-                if (campusReplyActionScopeUnchanged(href, data, fresh)) proceed(); else denied();
+                if (campusReplyActionScopeUnchanged(href, data, fresh, programId)) proceed(); else denied();
               });
             }}
             interest={interestCard?.title} remember={remember} prior={prior} onInterest={chooseInterest} initialQuestion={topic?.question ?? forwarded} shortcutQuestion={shortcutQuestion} onShortcutConsumed={consumeShortcut} questions={talkingTo.topics.map(t => t.question)} move={move} canWalk={status === "ready"} />}

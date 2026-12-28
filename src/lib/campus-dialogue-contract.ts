@@ -12,7 +12,11 @@ export const CAMPUS_SAFE_FAILURE_REASONS = [
   'scope_changed', 'temporarily_unavailable',
 ] as const
 export type CampusSafeFailureReason = typeof CAMPUS_SAFE_FAILURE_REASONS[number]
-export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; recordFallback?:true; reason?:CampusSafeFailureReason; actions?:{href:string;label:string}[] }
+export type CampusReplyAction = {href:string;label:string;programId?:string}
+export function isCampusPlanHref(href:string) {
+  return /^\/dashboard\?tab=payments&plan=[a-zA-Z0-9_-]+$/.test(href)
+}
+export type CampusReplyPart = { outcome: CampusReplyOutcome; answer: string; index?:number; recordFallback?:true; reason?:CampusSafeFailureReason; actions?:CampusReplyAction[] }
 // The maximum number of authorized reads in one plan is also the upper
 // bound of independently reported parts, not a separate browser limit.
 export const CAMPUS_REPLY_PARTS_LIMIT = 12
@@ -20,13 +24,14 @@ export const CAMPUS_REPLY_PARTS_LIMIT = 12
 export function isCampusReplyOutcome(value: unknown): value is CampusReplyOutcome {
   return (CAMPUS_REPLY_OUTCOMES as readonly unknown[]).includes(value)
 }
-export function isCampusReplyActionShape(action: unknown): action is {href:string;label:string} {
+export function isCampusReplyActionShape(action: unknown): action is CampusReplyAction {
   if(!action||typeof action!=='object'||Array.isArray(action))return false
   const a=action as Record<string,unknown>
-  return !Object.keys(a).some(k=>k!=='href'&&k!=='label')&&typeof a.href==='string'&&typeof a.label==='string'&&
+  return !Object.keys(a).some(k=>k!=='href'&&k!=='label'&&k!=='programId')&&typeof a.href==='string'&&typeof a.label==='string'&&
+    (!('programId' in a)||isCampusPlanHref(a.href)&&typeof a.programId==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(a.programId))&&
     !!a.label.trim()&&a.label.length<=160&&a.href.length<=512
 }
-export function isCampusInternalReplyAction(action: unknown): action is {href:string;label:string} {
+export function isCampusInternalReplyAction(action: unknown): action is CampusReplyAction {
   if(!isCampusReplyActionShape(action)||!action.href.startsWith('/')||action.href.startsWith('//')||/[\\\u0000-\u001f\u007f\s]/u.test(action.href))return false
   try{return new URL(action.href,'https://campus.invalid').origin==='https://campus.invalid'}catch{return false}
 }

@@ -1,3 +1,5 @@
+import { projectCampusLanguage } from './campus-semantic-language'
+
 export type CampusCatalogCategory = 'DIPLOMA' | 'MASTERS' | 'DOCTORATE' | 'INTL_CERT'
 export type CampusCatalogAspect = 'overview' | 'fees' | 'duration' | 'requirements' | 'comparison'
 export type CampusCatalogParameters = Readonly<{
@@ -79,4 +81,31 @@ export function parseCampusCatalogParameters(scope: unknown, value: unknown): Ca
     ...(parsedCategories ? { categories: parsedCategories } : {}),
     ...(parsedTitles ? { searchTitles: parsedTitles } : {}),
   }
+}
+
+// A resolved title identifies the offering, not the requested quantity.
+// Only veto a proposed duration read; never pick a service or infer a unit.
+export function supportsPublicDuration(clause: string, titles: readonly string[]): boolean {
+  const normalize = (s: string) => s.normalize('NFKC').replace(/[ً-ْـٰ\p{Cf}]/gu, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  let subject = ' ' + normalize(clause) + ' '
+  for (const title of titles.map(normalize).filter(Boolean).sort((a,b) => b.length-a.length)) {
+    subject = subject.split(' ' + title + ' ').join(' ')
+  }
+  const symbols = projectCampusLanguage(subject).parts.flatMap(part => part.symbols)
+  if (symbols.includes('REMAINING') || symbols.includes('TIME_END')) return false
+
+  // An enrolment window or a personal countdown cannot be established
+  // from the public profile. A bare mention of registration can be context.
+  const words = subject.trim().split(/ +/)
+  if (words.some(word => /^(?:و|ف)?(?:ب|ل)?(?:ال)?(?:تسجيلي|تسجيلنا|اشتراك|اشتراكي|اشتراكنا|صلاحيه|انتهاء|انقضاء|تجديد|تنتهي|ينتهي|متبقيه|باقيلي|ضايللي)$/u.test(word))) return false
+  if (/ (?:ال)?(?:مده|فتره|زمن|مهله) (?:ال)?(?:تسجيل|قبول|التحاق) /u.test(subject)) return false
+
+  if (/ (?:يوم|ايام|اسبوع|اسابيع|شهر|اشهر|ساعه|ساعات) ل(?:ل)?(?:تسجيل|قبول|التحاق) /u.test(subject)) return false
+
+  if (symbols.includes('DURATION')) return true
+  if (/ (?:تستمر|يستمر|تستغرق|يستغرق|بتستغرق|بيستغرق|تدوم|يدوم|تمتد|يمتد) /u.test(subject)) return true
+  if (/ (?:بتاخد|بياخد|تاخذ|ياخذ) /u.test(subject) && / وقت /u.test(subject)) return true
+  if (/ (?:كم|قديش) عاما? /u.test(subject)) return true
+  return words.some(word => !/^[وف]?اليوم$/u.test(word) && /^(?:و|ف)?(?:ب|ل)?(?:ال)?(?:ساعه|ساعات|ساعتين|يوما?|ايام|اسبوعا?|اسابيع|شهرا?|اشهر|شهور|شهرين|سنه|سنوات|سنين|اعوام)$/u.test(word))
 }

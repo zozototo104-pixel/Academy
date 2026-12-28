@@ -309,8 +309,9 @@ export function resolveCampusActionScope(
   return { kind: 'account' }
 }
 
+import type { CampusReplyAction } from './campus-dialogue-contract'
 export type CampusActionResolution =
-  | { status: 'confirmation_required'; action: { href: string; label: string }; message: string }
+  | { status: 'confirmation_required'; action: CampusReplyAction; message: string }
   | { status: 'clarify' | 'denied'; message: string }
 
 const confirmNote = ' هذا يفتح الخدمة الرسمية داخل المقر فقط؛ لن يُنفَّذ أي إرسال أو تعديل أو دفع أو بدء امتحان إلا بعد تأكيدك الصريح داخلها.'
@@ -331,6 +332,7 @@ export function resolveCampusOfficialAction(
   }
 
   let href: string | undefined
+  let planProgramId: string | undefined
   let label = actionLabels[action.kind]
 
   switch (action.kind) {
@@ -365,6 +367,8 @@ export function resolveCampusOfficialAction(
           return { status: 'clarify', message: 'يظهر أكثر من طلب قبول لهذا البرنامج؛ حدّد الطلب أو افتح المالية لعرضها.' }
         }
         if (scope.admissionIds.length === 1) {
+          if (!scope.programId) return { status: 'clarify', message: 'حدّد البرنامج المطلوب لمراجعة خطته.' }
+          planProgramId = scope.programId
           href = '/dashboard?tab=payments&plan=' + encodeURIComponent(scope.admissionIds[0])
         } else if (scope.enrollmentIds.length === 1 && context.programs.length <= 1) {
           href = '/dashboard?tab=payments'
@@ -482,7 +486,7 @@ export function resolveCampusOfficialAction(
   }
   return {
     status: 'confirmation_required',
-    action: { href, label },
+    action: { href, label, ...(planProgramId ? {programId: planProgramId} : {}) },
     message: 'لإكمال طلبك، افتح «' + label + '».' + confirmNote,
   }
 }

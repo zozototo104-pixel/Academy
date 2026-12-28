@@ -227,7 +227,7 @@ function MessageDraft({ program, office, question, meeting }: {
   </details>;
 }
 
-type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; contextAmbiguous?: boolean; recordStatus?: "not-read"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
+type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; contextAmbiguous?: boolean; recordStatus?: "not-read"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: import("../../lib/campus-dialogue-contract").CampusReplyAction[] };
 type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason" | "recordStatus">;
 function ReplySource({ reply, hasAction = false }: { reply: ReplyText; hasAction?: boolean }) {
   if (reply.recordStatus === "not-read") return <p className="mb-1 text-xs text-teal-200">حوار عام · لم تُقرأ سجلات الحساب</p>;
@@ -241,13 +241,13 @@ function ReplySource({ reply, hasAction = false }: { reply: ReplyText; hasAction
   const failure = { provider_error: "المزوّد رفض أو لم يرد", provider_timeout: "مهلة المزوّد", provider_rate_limited: "حد معدل المزوّد", provider_quota: "نفاد حصة المزوّد", provider_unavailable: "تعطل المزوّد", token_rejected: "رفض رموز الحقائق", invention_rejected: "رفض صياغة غير موثقة", campus_deadline: "انتهت مهلة المقر" }[reply.failureReason || ""];
   return reply.source ? <div className="mb-1 text-xs text-amber-200">{reply.source === "ai" ? "بمساعدة ذكاء المنصة" : "تعذّر صياغة الذكاء الآن" + (failure ? " — " + failure : "")}</div> : null;
 }
-function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (href: string, label: string) => ReactNode }) {
+function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (href: string, label: string, programId?: string) => ReactNode }) {
   const parts = campusPartPresentation(reply.parts, Boolean(renderAction));
   const labels = { answer: "الجواب", clarify: "بحاجة لتوضيح", denied: "غير متاح لحسابك", empty: "لا يظهر في السجل", unavailable: "تعذّر هذا الجزء", confirmation_required: "بانتظار تأكيدك في الخدمة الرسمية" };
   if (parts.length) return <ol aria-label="نتائج أجزاء السؤال" className="list-decimal space-y-2 ps-5">{parts.map(part => {
     const actions = renderAction ? part.actions
       .filter(({href}) => canOpenService(href) || href === "/campus" || href === "/campus#review")
-      .map(({href,label}) => renderAction(href,label)).filter(Boolean) : [];
+      .map(({href,label,programId}) => renderAction(href,label,programId)).filter(Boolean) : [];
     const label = part.outcome === "confirmation_required" && !actions.length ? "النتيجة" : labels[part.outcome];
     return <li key={part.index} value={part.index}>
       <strong>{label}: </strong>{part.answer}
@@ -263,9 +263,10 @@ function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (
 function answerActions(reply: Reply) {
   // Buttons come from the student's actual record cards only; no fixed
   // per-intent fallback buttons (e.g. researcher portal for a graduate).
-  const actions = new Map<string, string>();
-  for (const { href, label } of reply.actions ?? []) {
-    if (href === "/campus" || href === "/campus#review" || canOpenService(href)) actions.set(href, label);
+  const actions = new Map<string, {label:string;programId?:string}>();
+  for (const { href, label, programId } of reply.actions ?? []) {
+    if (reply.actions?.some(other => other.href === href && other.programId !== programId)) continue;
+    if (href === "/campus" || href === "/campus#review" || canOpenService(href)) actions.set(href, {label, programId});
   }
   return Array.from(actions);
 }
@@ -284,7 +285,7 @@ type Props = {
   openHall?: (hall:typeof halls[number],walk:boolean) => void;
   openLibrary?: (shelf: Shelf) => void;
   openService?: (service: Service) => void;
-  verifyReplyAction?: (href: string, proceed: () => void, denied: () => void) => void;
+  verifyReplyAction?: (href: string, proceed: () => void, denied: () => void, programId?: string) => void;
   move: (id: string, walk: boolean, question?: string) => void; canWalk: boolean;
 };
 export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,remember,onInterest,desk, data, program, initialQuestion = "", checkingService = false, shortcutQuestion, onShortcutConsumed, questions = [], openHall, openService, openLibrary, verifyReplyAction, move, canWalk }: Props) {
@@ -294,7 +295,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
   const choices = offers.filter(card => normalize(card.title).includes(normalize(filter)));
 
   const [actionNotice, setActionNotice] = useState("");
-  const action = (href: string, label: string, fromReply = false) => {
+  const action = (href: string, label: string, fromReply = false, programId?: string) => {
     // Public visitor actions keep their existing route contract. Authenticated
     // reply actions, unlike the separate options menu, recheck the same viewer.
     const withoutViewer = data.role === "GUEST" || data.role === "UNVERIFIED";
@@ -306,7 +307,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         setActionNotice("هذه الخدمة تحتاج تسجيل الدخول بحساب موثّق.");
         return;
       }
-      if (checked) verifyReplyAction!(href, open, () => setActionNotice("تغيّرت إتاحة الخدمة في حسابك. اسأل الموظف مرة أخرى."));
+      if (checked) verifyReplyAction!(href, open, () => setActionNotice("تغيّرت إتاحة الخدمة في حسابك. اسأل الموظف مرة أخرى."), programId);
       else open();
     };
     if (href === "/campus#review") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
@@ -340,8 +341,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         }
       }} className="inline-block rounded-lg bg-teal-700 px-3 py-2">{label}{inline ? "" : " ↗"}</a>;
   };
-  const replyAction = (href: string, label: string) =>
-    campusReplyActionVisible(href, data) ? action(href, label, true) : null;
+  const replyAction = (href: string, label: string, programId?: string) =>
+    campusReplyActionVisible(href, data, programId) ? action(href, label, true, programId) : null;
   const [question, setQuestion] = useState(initialQuestion);
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
@@ -543,7 +544,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
   const canOfferVoice = !!data.name && data.role!=="VISITOR" && data.role!=="UNVERIFIED" && data.role!=="DISABLED" &&
     (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && (profile?.voice!==false || data.admin);
   const legacyActions = reply && campusLegacyActionArea(reply.parts) && !reply.schedule?.length
-    ? answerActions(reply).map(([href, label]) => replyAction(href, label)).filter(Boolean) : [];
+    ? answerActions(reply).map(([href, {label, programId}]) => replyAction(href, label, programId)).filter(Boolean) : [];
   const outgoing = "ms-auto w-fit max-w-[92%] whitespace-pre-line break-words rounded-2xl rounded-ee-sm bg-teal-800 px-3.5 py-2.5 text-sm leading-6 text-white [overflow-wrap:anywhere]";
   const incoming = "me-auto w-fit max-w-[94%] whitespace-pre-line break-words rounded-2xl rounded-es-sm border border-sky-200/15 bg-[#182941] px-3.5 py-2.5 text-sm leading-6 text-slate-100 [overflow-wrap:anywhere]";
   if (checkingService && data.role === "GUEST") return <p role="status">جارٍ التحقق من الحساب…</p>;

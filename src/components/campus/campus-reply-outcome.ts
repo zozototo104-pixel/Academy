@@ -4,7 +4,7 @@ export { campusReplyParts }
 export type ReplyOutcome = CampusReplyOutcome
 export type ReplyPart = CampusReplyPart
 type PresentedPart = ReplyPart & { index?: unknown; actions?: unknown }
-type PartAction = { href: string; label: string }
+type PartAction = import('../../lib/campus-dialogue-contract').CampusReplyAction
 
 /** The wire validator stays strict. For presentation only, a correctly shaped
  * but unsafe URL may be discarded without hiding the other readable clauses.
@@ -40,6 +40,7 @@ export function campusPartPresentation(wire: unknown, current: boolean) {
     lastIndex = index
     return true
   })
+  const offered = parts.flatMap(part => part.actions ?? [])
   return parts.map((part, position) => {
     const actions = new Map<string, PartAction>()
     // A reader can still supply an official link when only its phrasing
@@ -49,7 +50,8 @@ export function campusPartPresentation(wire: unknown, current: boolean) {
       for (const item of part.actions.slice(0, 8)) {
         if (!item || typeof item.href !== 'string' || typeof item.label !== 'string' ||
             !item.href || !item.label.trim() || item.href.length > 512 || item.label.length > 160) continue
-        if (!actions.has(item.href)) actions.set(item.href, {href:item.href, label:item.label.trim()})
+        if (offered.some(other => other.href === item.href && other.programId !== item.programId)) continue
+        if (!actions.has(item.href)) actions.set(item.href, {...item, label:item.label.trim()})
       }
     }
     return {index:indexed ? part.index as number : position + 1, outcome:part.outcome, answer:part.answer, actions:[...actions.values()]}

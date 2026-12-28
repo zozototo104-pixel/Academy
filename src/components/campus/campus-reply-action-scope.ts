@@ -1,3 +1,4 @@
+import { isCampusPlanHref } from '../../lib/campus-dialogue-contract'
 import type { CampusContext } from '../../lib/campus-context'
 import { isAllowedCampusServiceHref } from '../../lib/campus-dialogue-actions'
 
@@ -7,7 +8,7 @@ const STUDENT_ONLY_PATH = /^\/(?:dashboard(?:\/program\/|$)|campus\/(?:work|lect
 // time, reject a previously offered academic link if its route is unapproved,
 // mismatched with the viewer's role, or if its known programme evidence
 // disappeared or changed in the refreshed viewer's context.
-export function campusReplyActionScopeUnchanged(href: string, before: CampusContext, fresh: CampusContext): boolean {
+export function campusReplyActionScopeUnchanged(href: string, before: CampusContext, fresh: CampusContext, planProgramId?: string): boolean {
   const role = fresh.role ?? ''
   if (before.role !== fresh.role || role === 'DISABLED') return false
   if (!href.startsWith('/') || href.startsWith('//')) return false
@@ -18,6 +19,14 @@ export function campusReplyActionScopeUnchanged(href: string, before: CampusCont
   if ((url.pathname === '/supervisor' || url.pathname === '/campus/counter/supervisor') && role !== 'SUPERVISOR') return false
   if (url.pathname === '/apply' && url.searchParams.has('program') && ['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(role)) return false
   if (STUDENT_ONLY_PATH.test(url.pathname) && role !== 'STUDENT') return false
+  if (planProgramId !== undefined && !isCampusPlanHref(href)) return false
+  if (isCampusPlanHref(href)) {
+    const linked = before.cards.filter(card => card.href === href && card.programId)
+    const target = planProgramId ?? linked[0]?.programId
+    if (!target || linked.some(card => card.programId !== target)) return false
+    if (fresh.cards.some(card => card.href === href && card.programId && card.programId !== target)) return false
+    if (!before.programs.some(p => p.id === target) || !fresh.programs.some(p => p.id === target)) return false
+  }
   const pathId = /^\/(?:dashboard\/program|campus\/work|campus\/lectures)\/([a-zA-Z0-9_-]+)(?:\/|$)/.exec(url.pathname)?.[1]
   const queryId =
     (url.pathname === '/dashboard' && url.searchParams.get('tab') === 'transcript') ||
@@ -51,7 +60,7 @@ export function campusPublicReplyAction(href: string): boolean {
 }
 
 // Presentation only. Clicking still requires the existing fresh viewer check.
-export function campusReplyActionVisible(href: string, data: CampusContext): boolean {
+export function campusReplyActionVisible(href: string, data: CampusContext, planProgramId?: string): boolean {
   if (!data.role || data.role === 'GUEST' || data.role === 'UNVERIFIED') return campusPublicReplyAction(href)
-  return campusReplyActionScopeUnchanged(href, data, data)
+  return campusReplyActionScopeUnchanged(href, data, data, planProgramId)
 }
