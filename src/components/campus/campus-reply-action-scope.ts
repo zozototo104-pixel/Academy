@@ -1,15 +1,31 @@
 import type { CampusContext } from '../../lib/campus-context'
+import { isAllowedCampusServiceHref } from '../../lib/campus-dialogue-actions'
+
+const STUDENT_ONLY_PATH = /^\/(?:dashboard(?:\/program\/|$)|campus\/(?:work|lectures)\/|campus\/counter\/(?:payments|certs|cohorts|researcher|thesis)(?:\/|$)|exam\/|unit\/)/
 
 // The server and each official destination remain the authority. At click
-// time, reject a previously offered academic link if its known programme
-// evidence disappeared or changed in the refreshed viewer's context.
+// time, reject a previously offered academic link if its route is unapproved,
+// mismatched with the viewer's role, or if its known programme evidence
+// disappeared or changed in the refreshed viewer's context.
 export function campusReplyActionScopeUnchanged(href: string, before: CampusContext, fresh: CampusContext): boolean {
-  if (before.role !== fresh.role) return false
+  const role = fresh.role ?? ''
+  if (before.role !== fresh.role || role === 'DISABLED') return false
+  if (!href.startsWith('/') || href.startsWith('//')) return false
+  if (href !== '/campus' && href !== '/campus#review' && !isAllowedCampusServiceHref(href)) return false
   const url = new URL(href, 'https://campus.invalid')
   if (url.origin !== 'https://campus.invalid') return false
+  if ((url.pathname === '/admin' || url.pathname === '/campus/counter/admin') && role !== 'ADMIN') return false
+  if ((url.pathname === '/supervisor' || url.pathname === '/campus/counter/supervisor') && role !== 'SUPERVISOR') return false
+  if (url.pathname === '/apply' && url.searchParams.has('program') && ['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(role)) return false
+  if (STUDENT_ONLY_PATH.test(url.pathname) && role !== 'STUDENT') return false
   const pathId = /^\/(?:dashboard\/program|campus\/work|campus\/lectures)\/([a-zA-Z0-9_-]+)(?:\/|$)/.exec(url.pathname)?.[1]
-  const transcriptId = url.pathname === '/dashboard' && url.searchParams.get('tab') === 'transcript' ? url.searchParams.get('programId') : null
-  const programId = pathId ?? transcriptId
+  const queryId =
+    (url.pathname === '/dashboard' && url.searchParams.get('tab') === 'transcript') ||
+    url.pathname === '/campus/counter/cohorts' ||
+    url.pathname === '/campus/counter/thesis'
+      ? url.searchParams.get('programId')
+      : null
+  const programId = pathId ?? queryId
   if (programId && before.role === 'STUDENT') {
     const old = before.programs.find(p => p.id === programId)
     const next = fresh.programs.find(p => p.id === programId)
@@ -22,7 +38,10 @@ export function campusReplyActionScopeUnchanged(href: string, before: CampusCont
   // account-level and opaque record identifiers not present in the card list.
   const oldCards = before.cards.filter(card => card.href === href && card.programId)
   if (oldCards.length && !fresh.cards.some(card => card.href === href && oldCards.some(old => old.programId === card.programId))) return false
-  if (url.pathname === '/campus/director' && fresh.role === 'SUPERVISOR' && fresh.supervisorDirectorAccess !== true) return false
+  if (url.pathname === '/campus/director') {
+    if (!['STUDENT', 'VISITOR', 'SUPERVISOR'].includes(role)) return false
+    if (role === 'SUPERVISOR' && fresh.supervisorDirectorAccess !== true) return false
+  }
   return true
 }
 
