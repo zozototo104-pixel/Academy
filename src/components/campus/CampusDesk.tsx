@@ -61,6 +61,7 @@ export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, on
   const [checkingService, setCheckingService] = useState(false);
   const [dialogueGeneration, invalidateDialogue] = useState(0);
   const viewer = useRef<string | null | undefined>(undefined);
+  const viewerRole = useRef<string | undefined>(undefined);
   const onVerified = useRef<((fresh: VisitData) => void) | null>(null);
   const pending = useRef<AbortController | null>(null);
 
@@ -69,6 +70,7 @@ export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, on
       onVerified.current = null;
       onRevoke();
       viewer.current = undefined;
+      viewerRole.current = undefined;
       invalidateDialogue(n => n + 1);
       setData(undefined);
     };
@@ -100,7 +102,8 @@ export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, on
           return navigator.onLine !== false;
         }
         const prior = viewer.current;
-        if (prior !== undefined && (prior !== before || before === null)) revoke();
+        const priorRole = viewerRole.current;
+        if (prior !== undefined && (prior !== before || (before === null && priorRole !== "GUEST"))) revoke();
         try {
           const response = await fetch("/api/campus/context", { cache: "no-store", signal });
           if (signal.aborted) return true;
@@ -113,17 +116,24 @@ export function useVisitData(surface: React.RefObject<HTMLDivElement | null>, on
           const after = await campusViewer(signal);
           if (signal.aborted) return true;
           const restricted = next?.role === "DISABLED" || next?.role === "GUEST";
-          const owner = canonicalCampusViewerHeader(response.headers.get("X-Campus-Viewer"));
+          const rawViewerHeader = response.headers.get("X-Campus-Viewer");
+          const owner = canonicalCampusViewerHeader(rawViewerHeader);
           if (before !== after || !Array.isArray(next?.cards) || !Array.isArray(next?.programs)
-              || (!before && !restricted) || (before && restricted)
-              || (!restricted && owner !== before)) {
+              || (!before && (!restricted || rawViewerHeader !== null || next.programs.length > 0))
+              || (before && restricted)
+              || (!restricted && owner !== before)
+              || (next.role === "GUEST" && Boolean(next.name))) {
             fail();
             return true;
           }
-          if (prior && (restricted || next.role === "UNVERIFIED")) revoke();
+          if ((prior && (restricted || next.role === "UNVERIFIED"))
+              || (priorRole !== undefined && priorRole !== next.role)) {
+            revoke();
+          }
           const proceed = prior && prior === before ? onVerified.current : null;
           onVerified.current = null;
           viewer.current = before;
+          viewerRole.current = next.role;
           setData(next);
           proceed?.(next);
           setCheckingService(false);

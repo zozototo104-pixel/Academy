@@ -45,7 +45,7 @@ import type { CampusNeutralTurn } from './campus-dialogue-context'
 import { completeCampusDialogueTurn } from './campus-dialogue-no-read-review'
 import { safeCampusNoReadTurn, type CampusNoReadTurn } from './campus-dialogue-turn'
 import { CAMPUS_TOOL_NAMES, type CampusToolName } from './campus-agent'
-import { campusAdminCountFields, mentionsCampusRequests, adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
+import { campusAdminPeriod, campusAdminCountFields, mentionsCampusRequests, adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
 import { supervisorCountLabels, type CampusSupervisorField } from './campus-supervisor-fields'
 import {
   campusAdminCounterScopes, campusCounterScopeGuard, campusCounterScopeOf,
@@ -557,7 +557,7 @@ export async function selectCampusSharedUnderstanding(
       return d.service===clarificationHint.forService&&d.field===selected
     return d.service===selected
   }
-  function counterVerdict(d:Decision,text:string) {
+  function counterVerdict(d:Decision,text:string,evidence?:string) {
     if (d.service!=='admin.transactions' && d.service!=='supervisor.students' || !d.field) return undefined
     const exact=campusCounterScopeOf(d.service,d.field)
     if(!exact && d.service==='supervisor.students')return undefined
@@ -582,10 +582,36 @@ export async function selectCampusSharedUnderstanding(
         })
       : []
     const matchingReport=matchingOptions.length===1&&matchingOptions[0]===d.field
-    if(offered&&(ordinal!==undefined&&clarificationHint!.options[ordinal]===d.field||matchingReport)){
+    const resolvedOffer=offered&&(ordinal!==undefined&&clarificationHint!.options[ordinal]===d.field||matchingReport)
+    if(resolvedOffer){
       for(const dim of dims)if(requested[dim]===null)requested[dim]=exact![dim]
     }
-    return campusCounterScopeGuard(d.service,d.field,requested)
+    const verdict=campusCounterScopeGuard(d.service,d.field,requested)
+    if(!verdict.ok)return verdict
+    // A self-consistent model report is not proof of a requested day.
+    // Only a validated choice or a bare continuation of this same daily
+    // counter can carry an omitted date. Never borrow a sibling's date.
+    if(evidence && d.service==='admin.transactions'){
+      const period=campusAdminPeriod(evidence)
+      const fields=campusAdminSelectedFields(d.field)??[]
+      const daily=fields.some(f=>campusAdminCounterScopes[f].period==='today')
+      const quantity=projectCampusLanguage(evidence).parts.some(p=>p.symbols.includes('QUANTITY'))
+      const bare=!period && /^(?:طيب\s+)?و?(?:كم|قديش)(?:\s+عددها)?[؟?!.\s]*$/u.test(evidence.trim())
+      const previous=bare && qualifierPrevious ? campusAdminCountFields(qualifierPrevious) : []
+      const inherited=previous.length===1 && previous[0]===d.field && qualifierPrevious &&
+        qualifierPrevious.split(/[؟?!؛;\n]+/).filter(part=>part.trim()).length===1
+      // A qualitative work-queue overview can still report labelled
+      // projections. A requested number needs evidence of its own period.
+      const missingDay=daily && period!=='today' && !resolvedOffer && !inherited &&
+        (!!exact || quantity || campusStaffCountIntent(evidence))
+      const wrongDay=period==='today' && !daily && (quantity || !agendaIntent(evidence))
+      if(period==='unsupported' || wrongDay || missingDay || (daily && period==='current') ||
+          (previous.length>0 && !inherited)){
+        return {ok:false as const,dimension:'period' as const,options:[],reason:'period_evidence',
+          ...(period==='unsupported'?{scopeUnavailable:true as const}:{})}
+      }
+    }
+    return verdict
   }
   const qualifierPrevious = context?.referenceContextAmbiguous
     ? undefined
@@ -737,7 +763,7 @@ export async function selectCampusSharedUnderstanding(
       'reviews.status: status مع target unique؛ list/count مع family؛ state اختياري فقط للمجموعة، semester any أو فصل صحيح (3 شامل فقط، null تمديد البرنامج مع programme). programmeRef فقط في programme. ordinal/ordinals لامتحان سبق عرضه فقط في exams.attempts/exams.appeal_eligibility. الإجراءات open_appeals للدرجات، open_reopen_exam_appeal أو open_reopen_assignment_appeal للفائت، open_extension_request للتمديد.',
       'برنامج الدراسة ووحداته وخطة التدريب والسجل الأكاديمي حسب parameters؛ training.plan برنامج فقط.'
     ]:[]),
-    ...(role==='ADMIN'?['admin.transactions: field عداد واحد أو مجموعة عمل واحدة. Today بتوقيت غزة: received ما ورد، completed ما حُسم، queue حالي. الوحدات طلبات/حسابات/فواتير لا أشخاص بالضرورة. لا تستعمل today.tasks لإحصاء عمل الإدارة. طابق موضوع العداد مع عبارة السائل. طلبات المقر = campus_ticket، وقسمها open_admin_campus مع section=requests. عدادات المؤسسة من admin.transactions فقط؛ لا تستعمل قارئ تذاكر حساب السائل لعداد مؤسسي.']:[]),
+    ...(role==='ADMIN'?['admin.transactions: field عداد واحد أو مجموعة عمل واحدة. هسا أو حتى الآن ليست اليوم. لا تستخدم Today دون فترة صريحة في نفس البند أو متابعة مرتبطة. Today بتوقيت غزة: received ما ورد، completed ما حُسم، queue حالي. الوحدات طلبات/حسابات/فواتير لا أشخاص بالضرورة. لا تستعمل today.tasks لإحصاء عمل الإدارة. طابق موضوع العداد مع عبارة السائل. طلبات المقر = campus_ticket، وقسمها open_admin_campus مع section=requests. عدادات المؤسسة من admin.transactions فقط؛ لا تستعمل قارئ تذاكر حساب السائل لعداد مؤسسي.']:[]),
     ...((role==='ADMIN'||role==='SUPERVISOR')?['مع كل عداد أرسل counterScope:{topic,state,period} يصف ما حدّده السائل فعلًا ككائن بمفاتيح topic وstate وperiod. مصفوفات counterScopes دليل بالترتيب نفسه فقط. ضع null لما لم يحدّده. افهم المتابعة من سياق السؤال المأذون أو الخيار المعروض؛ لا تملأ null من المكتب أو العداد المختار، فالمكتب لا يزوّد حالة أو فترة أو موضوعًا. state=any وperiod=all فقط عند طلب الكل صراحة. بعد حسمه تلميح استيضاح صالح يُعدّ محددًا. إن تناقض المحدد مع عداد أو بقي بعد مميز غير محدد فالخادم يستوضح نوعيًا قبل القراءة، فلا تخمن قيمة لتجاوز ذلك.']:[]),
     ...(role==='SUPERVISOR'?['طلاب المشرف المعيّنون ضمن نطاقه self؛ الاسم لا يمنح الصلاحية. supervisor.students: عداد المرحلة المطلوبة أو openStudentRecord أو openStudentAppeals لملف محدد فقط، لا أسماء من عداد.']:[]),
     'library.search/explain: kind وprogrammeFilter (فلتر نشر لا تسجيل)، topic قصير مطلوب للشرح؛ الخادم يتحقق من حق القراءة وقفل الامتحان. programs.catalog عام: aspect وcategories/searchTitles اختياريان حسب القائمة. account.context اختر focus المطلوب لا كامل الحساب.',
@@ -1088,7 +1114,8 @@ export async function selectCampusSharedUnderstanding(
       block('clarify')
       continue
     }
-    const verdict=counterVerdict(decision,text)
+    const verdict=counterVerdict(decision,text,service==='admin.transactions'
+      ?adminEvidence(decision,text,request.operationText):undefined)
     if(verdict?.ok===false){
       const descriptor=verdict.options.length>=2
         ? validateCampusClarificationHint({dimension:verdict.dimension,forService:service,options:verdict.options},role)

@@ -78,6 +78,7 @@ export async function readCampusAdminFields(requested:readonly CampusAdminField[
       paymentProofsReceivedToday:()=>db.paymentProof.count({where:{createdAt:today}}),
       refundRequestsReceivedToday:()=>db.learningCohortRefundRequest.count({where:{createdAt:today}}),
       installmentAppealsReceivedToday:()=>db.tuitionInstallmentAppeal.count({where:{createdAt:today}}),
+      paidTransactions:()=>db.payment.count({where:{status:'PAID',refundClaim:null}}),
       paymentsSettledToday:()=>db.payment.count({where:{status:'PAID',paidAt:today}}),
       paymentProofsReviewedToday:()=>db.paymentProof.count({where:{status:{in:['ACCEPTED','REJECTED']},reviewedAt:today}}),
       installmentAppealsDecidedToday:()=>db.tuitionInstallmentAppeal.count({where:{status:{in:['APPROVED','REJECTED']},decidedAt:today}}),

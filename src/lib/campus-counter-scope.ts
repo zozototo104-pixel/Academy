@@ -58,6 +58,7 @@ export const campusAdminCounterScopes = {
   paymentProofsReceivedToday: s('payment_proof', 'any', 'today'),
   refundRequestsReceivedToday: s('refund_request', 'any', 'today'),
   installmentAppealsReceivedToday: s('installment_appeal', 'any', 'today'),
+  paidTransactions: s('payment', 'settled'),
   paymentsSettledToday: s('payment', 'settled', 'today'),
   paymentProofsReviewedToday: s('payment_proof', 'reviewed', 'today'),
   installmentAppealsDecidedToday: s('installment_appeal', 'decided', 'today'),

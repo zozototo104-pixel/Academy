@@ -43,6 +43,7 @@ export const dailyAdminCountLabels={
  * deliberately excluded from the overview, so neither old field is
  * silently broadened nor different states are summed under one label. */
 export const exactAdminCountLabels={
+  paidTransactions:'عملية مدفوعة دون طلب استرداد (إجمالي السجل)',
   thesisFinalStageQueue:'ملف بحث تخرج في مرحلة التسليم النهائي أو تعديل البحث النهائي أو جدولة المناقشة',
   thesisSubmissionsNotResultApproved:'تسليم بحث تخرج لم تُعتمد نتيجته بعد (كل الحالات عدا اعتماد النتيجة)',
   pendingPublicationResearchSubmissions:'تسليم بحث علمي لمسار النشر بانتظار المعالجة (مسلّم)',
@@ -128,6 +129,17 @@ export function mentionsCampusRequests(text:string):boolean{
   return /(?:طلب(?:ات)?|بلاغ(?:ات)?|تذكره|تذاكر)\s+(?:ال)?مقر(?!\p{L})/u.test(normalize(text))
 }
 
+export function campusAdminPeriod(question:string){
+  const q=normalize(question)
+  const today=/(?:^|\s)(?:اليوم|اليووم|هاليوم|باليوم|بهاليوم|واليوم)(?=\s|[؟?,،.!]|$)/.test(q)
+  const anotherPeriod=/(?:^|\s)(?:امس|امبارح|البارح|غدا|بكره|الشهر|الاسبوع|السنه|العام)(?=\s|[؟?,،.!]|$)|من (?:اول|بداي[هة]|[٠-٩0-9])|(?:منذ|خلال|بين)\s|[٠-٩0-9]{1,2}[-/][٠-٩0-9]{1,2}/.test(q)
+  // "Until today" and partial-day ranges do not mean the whole civil day.
+  const narrowTime=/(?:^|\s)(?:لليوم|لهاليوم|حت[ىي] اليوم|لحد اليوم|لغايه اليوم|لحد هلا|من الصبح|الصبح|الصباح|المساء|الليل|صباح|صباحا|مساء|مساءا|الظهر|بعد الظهر|قبل الظهر|العصر|الفجر|الساع[هة])(?=\s|[؟?,،.!]|$)|اليوم\s+(?:بعد|قبل|من|لحد)\s+(?!سداد|دفع|تسويه|اعتماد)|(?:^|\s)اخر\s+(?:[٠-٩0-9]+\s+)?(?:دقيق|ساع|يوم|اسبوع|شهر)/.test(q)
+  if(anotherPeriod||narrowTime)return 'unsupported'
+  if(today)return 'today'
+  return /(?:^|\s)(?:الان|حاليا|هسا|هلا|اجمالي|بالمجمل)(?=\s|[؟?,،.!]|$)/.test(q)?'current':undefined
+}
+
 export function campusAdminCountFields(question:string):CampusAdminField[]{
   const q=normalize(question)
   const fields:CampusAdminField[]=[]
@@ -137,11 +149,13 @@ export function campusAdminCountFields(question:string):CampusAdminField[]{
   // Today means the civil day in Gaza, not the present queue. Dates other
   // than today (or an unsupported intersection) must not fall through to
   // an all-time count. Return exactly one typed daily field per clause.
-  const today=/(?:^|\s)(?:اليوم|هاليوم|باليوم|بهاليوم)(?=\s|[؟?,،.!]|$)/.test(q)
-  const anotherPeriod=/(?:^|\s)(?:امس|امبارح|البارح|غدا|بكره|الشهر|الاسبوع|السنه|العام)(?=\s|[؟?,،.!]|$)|من (?:اول|بداي[هة]|[٠-٩0-9])|(?:منذ|خلال|بين)\s|[٠-٩0-9]{1,2}[-/][٠-٩0-9]{1,2}/.test(q)
-  // "Until today" and partial-day ranges do not mean the whole civil day.
-  const narrowTime=/(?:^|\s)(?:لليوم|لهاليوم|حت[ىي] اليوم|لحد اليوم|لغايه اليوم|لحد هلا|من الصبح|الصبح|الصباح|المساء|الليل|صباح|صباحا|مساء|مساءا|الظهر|بعد الظهر|قبل الظهر|العصر|الفجر|الساع[هة])(?=\s|[؟?,،.!]|$)|اليوم\s+(?:بعد|قبل|من|لحد)\s+(?!سداد|دفع|تسويه|اعتماد)|(?:^|\s)اخر\s+(?:[٠-٩0-9]+\s+)?(?:دقيق|ساع|يوم|اسبوع|شهر)/.test(q)
-  if(anotherPeriod||narrowTime)return fields
+  const period=campusAdminPeriod(q)
+  if(period==='unsupported')return fields
+  const today=period==='today'
+  if(/(?:عملي(?:ه|ات)|دفع(?:ه|ات))\s+(?:(?:ال)?دفع\s+)?(?:ال)?(?:مدفوع|مسدد)/.test(q)){
+    fields.push(today?'paymentsSettledToday':'paidTransactions')
+    if(today)return fields
+  }
   // These counters are platform-wide; do not silently answer a program-
   // or country-scoped admission count with the platform total.
   const afterAdmissionSubject=q.match(/(?:طلب(?:ات)?|التحاق|قبول|تسجيل)(?:\s|$)([\s\S]*)/)?.[1]??''
