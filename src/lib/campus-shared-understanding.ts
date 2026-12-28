@@ -365,6 +365,26 @@ export function campusQualitativeClarification(c: CampusQualitativeClarification
   }[c.dimension]
   return lead + ': تقصد ' + choices + '؟'
 }
+// Excluded output columns are neither requested details nor additional
+// counter subjects. Only a closed, trailing list after an independently
+// recognizable count qualifies. Keep the original text for all other guards.
+const detailNoun = /(?:ال)?(?:اسماء|تفاصيل|نصوص|معرفات|ارقام|محتويات)/
+const recordNoun = /(?:ال)?(?:طلاب|طلبه|مشرفين|برامج|ملفات|طلبات|فواتير|سجلات|تذاكر|خطط)/
+const requestedColumn = new RegExp('(?:^|\\s)و?' + detailNoun.source + '(?=\\s|[؟?,،.!]|$)', 'u')
+const column = detailNoun.source + '(?:\\s+' + recordNoun.source + ')?'
+const excludedColumns = new RegExp(
+  '(?:^|\\s)(?:بلا|بدون)\\s+' + column + '(?:\\s+(?:او\\s+|و\\s*)' + column + ')*[؟?,،.!\\s]*$', 'u',
+)
+function adminCountSubject(text:string){
+  const normalized=text.normalize('NFKC').replace(/[أإآٱ]/g,'ا').replace(/[ً-ْـٰ]/g,'').replace(/ة/g,'ه')
+  const suffix=excludedColumns.exec(normalized)
+  if(!suffix)return normalized
+  // Normalize the definite article on a negated adjective for the
+  // existing count lexicon. The negation itself stays in the evidence.
+  const subject=normalized.slice(0,suffix.index).trim().replace(/(^|\s)غير ال(?=\p{L})/gu,'$1غير ')
+  return campusAdminCountFields(subject).length===1 ? subject : normalized
+}
+
 /** Fail closed on explicit conflicts with the selected source's closed
  * projection. These signals only veto a wrong selection; they never select
  * a competing service, infer a role, or provide an answer. Unknown wording
@@ -398,7 +418,8 @@ function projectionConflict(
   // quantity of records cannot satisfy a request to see their names, text,
   // identifiers or details. Keep these evidence categories separate even
   // when an attributive noun appears between the detail and the record.
-  const requestsDetail = /(?:^|\s)(?:ال)?(?:اسماء|تفاصيل|نصوص|معرفات|ارقام|محتويات)(?=\s|[؟?,،.!]|$)/u.test(normalized) &&
+  const detailEvidence = tool==='admin.transactions' ? adminCountSubject(normalized) : normalized
+  const requestsDetail = requestedColumn.test(detailEvidence) &&
     (has('ACTION_READ','ACTION_EXPLAIN','WANT','WHAT') || /(?:^|\s)(?:ارني|هات|اعط|قدم|ارسل)(?=\s|[؟?,،.!]|$)/u.test(normalized)) &&
     (has('STUDENT_ROLE','APPLICATION','DOCUMENT','SUPPORT','INVOICE','APPEAL','SUPERVISION') ||
       /(?:^|\s)(?:ال)?(?:سجلات|ملفات|طلبات|طلاب|تذاكر|فواتير|اعتراضات|التماسات)(?=\s|[؟?,،.!]|$)/u.test(normalized)) &&
@@ -960,10 +981,14 @@ export async function selectCampusSharedUnderstanding(
   function adminEvidence(decision: Decision, text: string, operation: string) {
     const span = normalizeDecisionText(text)
     // Retain delimiters: a sibling may include its terminal punctuation.
-    const sentences = operation.split(/(?<=[؟?!؛;\n])/).map(normalizeDecisionText).filter(s => s.includes(span))
-    if (sentences.length !== 1 || decisions.some(other => other !== decision &&
-        other.index === decision.index && other.text && sentences[0].includes(normalizeDecisionText(other.text)))) return text
-    return sentences[0]
+    const sentences = (value:string) => value.split(/(?<=[؟?!؛;\n])/).map(normalizeDecisionText)
+    const matches = sentences(operation).filter(s => s.includes(span))
+    // A multi-sentence sibling may leave its final privacy modifier in
+    // this sentence. Never expand the evidence across that boundary.
+    if (matches.length !== 1 || decisions.some(other => other !== decision &&
+        other.index === decision.index && other.text &&
+        sentences(other.text).some(part => part && matches[0].includes(part)))) return text
+    return matches[0]
   }
   const seenDecisionKeys = new Map<string, number>()
   for (const decision of decisions) {
@@ -1084,7 +1109,7 @@ export async function selectCampusSharedUnderstanding(
       // Compare the literal clause against the independent staff lexicon.
       // This evidence can veto a proposal, never authorize or replace a read.
       const selected = campusAdminSelectedFields(decision.field)
-      const evidence = adminEvidence(decision, text, request.operationText)
+      const evidence = adminCountSubject(adminEvidence(decision, text, request.operationText))
       const tickets = mentionsCampusRequests(evidence)
       // Generic "requests today" cannot identify applications when the
       // speaker explicitly named campus requests.
