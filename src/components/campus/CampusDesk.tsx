@@ -479,7 +479,9 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         const detail = typeof result?.error === "string" ? result.error.trim() : "";
         const answer = res.status === 401 ? "يتطلب هذا الطلب تسجيل الدخول. تحقّق من جلستك."
           : res.status === 403 ? detail || "هذا الطلب غير مسموح في جلستك الحالية."
-          : res.status === 503 ? "خدمة الحوار غير متاحة مؤقتًا. يمكنك إعادة المحاولة لاحقًا."
+          // Keep the API's explicitly public, actionable message; never echo arbitrary gateway text.
+          : res.status === 503 ? detail === "تعذّر قراءة بيانات المقر حاليًا. أعد المحاولة أو افتح الخدمة مباشرة."
+            ? detail : "تعذّر الوصول مؤقتًا. خدمة الحوار غير متاحة الآن؛ يمكنك إعادة المحاولة لاحقًا."
           : res.ok ? "تعذّرت قراءة ردّ الخدمة. يمكنك إعادة إرسال السؤال."
           : detail || "تعذّر الحصول على ردّ من خدمة الحوار. يمكنك إعادة المحاولة.";
         setReply({ desk, answer });
