@@ -933,7 +933,8 @@ export async function selectCampusSharedUnderstanding(
   // sentence only when unique and not shared with another decision.
   function adminEvidence(decision: Decision, text: string, operation: string) {
     const span = normalizeDecisionText(text)
-    const sentences = normalizeDecisionText(operation).split(/[؟?!؛;\n]+/).filter(s => s.includes(span))
+    // Retain delimiters: a sibling may include its terminal punctuation.
+    const sentences = operation.split(/(?<=[؟?!؛;\n])/).map(normalizeDecisionText).filter(s => s.includes(span))
     if (sentences.length !== 1 || decisions.some(other => other !== decision &&
         other.index === decision.index && other.text && sentences[0].includes(normalizeDecisionText(other.text)))) return text
     return sentences[0]

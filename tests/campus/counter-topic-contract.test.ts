@@ -125,3 +125,23 @@ test('POST checks reader identity independently of the value and isolates confir
  if(child.exitCode!==0)console.error(child.stderr.toString())
  expect(child.exitCode).toBe(0)
 })
+
+test('daily admission verbs identify the subject independently of the proposed field',async()=>{
+ const daily='قديش طلب التحق هاليوم؟'
+ for(const field of ['submittedAdmissionsToday','submittedApplicationsToday','submittedServicesToday'] as const){
+  const r=await understand('ADMIN',{service:'admin.transactions',field,counterScope:campusAdminCounterScopes[field]},{action},[daily,nav])
+  if(field==='submittedAdmissionsToday')expect(r.clauseDecisions[0].field).toBe(field)
+  else expect(r.clauseDecisions[0].blocked).toBe('clarify')
+ }
+})
+test('terminal punctuation on a sibling cannot merge distinct counter subjects',async()=>{
+ const fields=['unpaidInvoices','submittedLearningPlans'] as const
+ const [a,b]=fields.map(field=>({service:'admin.transactions',field,counterScope:campusAdminCounterScopes[field]}))
+ for(const mark of ['؟','?','!','؛']){
+  const parts=['كم فاتورة غير مسددة','كم خطة تعلم مقدمة'+mark]
+  const r=await understand('ADMIN',a,b,parts)
+  expect(r.clauseDecisions.map(d=>d.field)).toEqual([...fields])
+  const swapped=await understand('ADMIN',b,a,parts)
+  expect(swapped.clauseDecisions.map(d=>d.blocked)).toEqual(['clarify','clarify'])
+ }
+})

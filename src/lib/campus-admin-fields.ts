@@ -161,8 +161,10 @@ export function campusAdminCountFields(question:string):CampusAdminField[]{
     // No mapping from a dated pending/processed/rejected/paid count to
     // submitted-today unless the dedicated lifecycle source supports it.
     if(pending.test(q)||admissionDecisionVerb.test(q)||/رسم|رسوم|مدفوع|مسدد|سداد|دفع|منح|اعفا|خصم|بدون|بلا|مقبول|مرفوض|ملغي|تم اعتماد|تمت مراجع|جاهز|ناقص|استبدال/.test(q))return fields
-    if(/خدم/.test(q))return /التحاق|قبول|تسجيل/.test(q)?['submittedApplicationsToday']:['submittedServicesToday']
-    if(/التحاق|قبول|تسجيل/.test(q))return ['submittedAdmissionsToday']
+    // Both noun and verb identify admissions. Do not match التحقق.
+    const admission=/التحاق|التحق(?!\p{L})|قبول|تسجيل/u.test(q)
+    if(/خدم/.test(q))return admission?['submittedApplicationsToday']:['submittedServicesToday']
+    if(admission)return ['submittedAdmissionsToday']
     return ['submittedApplicationsToday']
   }
   const add=(field:CampusAdminField,subject:RegExp,state:RegExp)=>{if(subject.test(q)&&state.test(q))fields.push(field)}
