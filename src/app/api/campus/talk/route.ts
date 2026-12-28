@@ -1462,12 +1462,16 @@ export async function POST(request: NextRequest) {
         .then(m => m.readCampusExamFacts(query.programId!,scopeForExam))
         .catch(() => ({status:'unavailable' as const}))
       if(scopeForExam){
+        // Preserve the distinction between no active registration and
+        // an authorized registration with no published exams.
+        if(read.status==='empty')effects.examSnapshot='empty'
         if(read.status!=='ok'){
           const outcome=read.status==='not_accessible'?'denied':read.status==='clarify'?'clarify':read.status==='empty'?'empty':'unavailable'
           return [...nonExam,{type:'exam_status',source:'official-exam-record',outcome,value:outcome==='denied'?'سجل الامتحانات غير متاح ضمن صلاحيات حسابك.':outcome==='clarify'?'يظهر أكثر من تسجيل للبرنامج؛ حدّد التسجيل المقصود بالامتحان.':outcome==='empty'?'لا يظهر تسجيل نشط متاح للامتحان في النطاق المحدد.':'تعذّرت قراءة سجل الامتحانات الآن.'}]
         }
+        effects.examSnapshot=JSON.stringify(read.facts)
         if(!read.facts.length)return [...nonExam,{type:'exam_status',source:'official-exam-record',outcome:'empty',value:'لا يظهر امتحان منشور في السجل المتاح لهذا البرنامج.'}]
-        effects.examSnapshot=JSON.stringify(read.facts);effects.examScope=scopeForExam
+        effects.examScope=scopeForExam
       }
       if (read.status === 'unavailable') {
         // A failure in the official exam reader must not erase facts
@@ -1675,8 +1679,8 @@ export async function POST(request: NextRequest) {
             if(fresh.status!=='approved'||!startsAt||fresh.startsAt!==startsAt)return {outcome:'unavailable',reason:'تغيّر موعد الدفعة أو تعذّر التحقق منه؛ أعد السؤال.'}
           })
         }
-        if(exactOutcome==='answer'&&invocation.tool.name.startsWith('exams.')&&scope.programId){
-          if(localEffects.displayedExams){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name.startsWith('exams.')&&scope.programId){
+          if(exactOutcome==='answer'&&localEffects.displayedExams){
             for(const clause of orderedPlan.clauses.filter(c=>c.operations.some(o=>JSON.stringify(o)===JSON.stringify(operation)))){
               const entries=examDisplays.get(clause.index)??[]
               entries.push(localEffects.displayedExams);examDisplays.set(clause.index,entries)
@@ -1686,10 +1690,11 @@ export async function POST(request: NextRequest) {
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
             const fresh=await import('@/lib/campus-context').then(m=>m.readCampusExamFacts(scope.programId!,scope))
             if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية سجل الامتحان متاحة.'}
+            if(fresh.status==='empty'&&snapshot==='empty')return
             if(fresh.status!=='ok'||!snapshot||JSON.stringify(fresh.facts)!==snapshot)
               return {outcome:'unavailable',reason:'تغيّر سجل الامتحان أو تعذّر التحقق منه؛ أعد السؤال.'}
           })
-          actions.push({href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?section=exams',label:'فتح امتحانات البرنامج داخل المقر'})
+          if(exactOutcome==='answer')actions.push({href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?section=exams',label:'فتح امتحانات البرنامج داخل المقر'})
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='training.plan'&&scope.programId){
           const snapshot=localEffects.trainingSnapshot
@@ -1720,9 +1725,9 @@ export async function POST(request: NextRequest) {
             return import('@/lib/campus-academic-record-reader').then(m=>m.verifyBoundAcademicRecordRead(scope,request.url,snapshot,focus))
           },{denied:'لم تعد صلاحية السجل الأكاديمي متاحة.',changed:'تغيّر السجل الأكاديمي بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من السجل الأكاديمي الحالي؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='reviews.status'){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='reviews.status'){
           const target=invocation.reviewTarget??(modelDirected?undefined:campusStudentReviewTarget(invocation.operationText))
-          if(target){
+          if(target&&(exactOutcome==='answer'||['reopen','unit-grade','final-grade'].includes(target.family))){
             const snapshot=JSON.stringify(available.map(f=>f.value))
             registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
               const fresh=await import('@/lib/campus-review-facts').then(m=>m.readCampusStudentReviewTarget(target,scope))
@@ -1803,7 +1808,7 @@ export async function POST(request: NextRequest) {
             return typeof mod.verifyCampusStudyFacts==='function'?mod.verifyCampusStudyFacts(snapshot,localQuery.programId,includeUnits,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل الدراسة متاحة في هذه الجلسة.',changed:'تغيّرت حالة الانتساب أو التقدم الدراسي بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل الدراسة الآن؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='assignments.list'&&localEffects.assignmentSnapshot){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='assignments.list'&&localEffects.assignmentSnapshot){
           const snapshot=localEffects.assignmentSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-assignment-facts')
