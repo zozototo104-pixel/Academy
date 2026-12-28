@@ -28,7 +28,7 @@ export default async function Counter({params,searchParams}:{
       }
       return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><SupervisorView key={target.admissionId} target={target}/></main>
     }
-    return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><SupervisorView/></main>
+    return <main dir="rtl" className="bg-slate-50 p-3 text-slate-900"><SupervisorView initialSection={typeof section==="string"?section:undefined}/></main>
   }
   if(desk==='admin'){
     if(user.role!=='ADMIN') return <p dir="rtl">إدارة المقر مخصصة للإدارة. ارجع إلى الاستقبال لخدمات حسابك.</p>

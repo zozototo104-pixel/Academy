@@ -538,13 +538,15 @@ export function AdminView() {
   ]), [directorAccess])
   const requestedTab = searchParams?.get('tab')
   const activeTab = requestedTab && allowedAdminTabs.has(requestedTab) ? requestedTab : 'admissions'
-  const setActiveTab = useCallback((tab: string) => {
+  const setActiveTab = useCallback((tab: string, section?: string) => {
     if (!allowedAdminTabs.has(tab)) return
     const url = new URL(window.location.href)
-    if (url.searchParams.get('tab') === tab) return
+    const nextSection = tab === 'campus' && section ? section : null
+    if (url.searchParams.get('tab') === tab && (!nextSection || url.searchParams.get('section') === nextSection)) return
     invalidateAdmissionResults()
     url.searchParams.set('tab', tab)
-    url.searchParams.delete('section')
+    if (nextSection) url.searchParams.set('section', nextSection)
+    else url.searchParams.delete('section')
     window.history.pushState({ aact: true }, '', url.pathname + url.search + url.hash)
   }, [allowedAdminTabs, invalidateAdmissionResults])
   const scrollToAdminSection = useCallback((section?: string | null) => {
@@ -669,7 +671,7 @@ export function AdminView() {
         setActiveTab(detail)
         return
       }
-      if (detail.tab) setActiveTab(detail.tab)
+      if (detail.tab) setActiveTab(detail.tab, typeof detail.section === 'string' ? detail.section : undefined)
       if (typeof detail.section === 'string') {
         scrollToAdminSection(detail.section)
       }

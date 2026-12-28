@@ -5,6 +5,7 @@ import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
 
 import { writtenScoreLabel } from '@/lib/thesis-meeting'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { api } from '@/lib/store'
 import { supervisorTargetQuery, type SupervisorServiceTarget } from '@/lib/supervisor-service-target'
 import { ThesisFileReport } from '@/components/aact/ThesisFileReport'
@@ -174,32 +175,61 @@ function fileBlobToBase64(blob: Blob): Promise<{ data: string; mime: string }> {
   })
 }
 
-export function SupervisorView({target}: {target?:SupervisorServiceTarget} = {}) {
+type SupervisorMainSection = 'students' | 'lectures' | 'content' | 'review' | 'learning-plans'
+const SUPERVISOR_SECTIONS = new Set<SupervisorMainSection>(['students', 'lectures', 'content', 'review', 'learning-plans'])
+
+export function resolveSupervisorSection(value?: string | null, targeted = false): SupervisorMainSection {
+  if (value && SUPERVISOR_SECTIONS.has(value as SupervisorMainSection)) {
+    if (!targeted || value === 'students' || value === 'review') {
+      return value as SupervisorMainSection
+    }
+  }
+  return 'students'
+}
+
+export function SupervisorView({ target, initialSection }: { target?: SupervisorServiceTarget; initialSection?: string } = {}) {
   const { toast } = useToast()
+  const searchParams = useSearchParams()
+  const requestedSection =
+    initialSection ??
+    searchParams?.get('section') ??
+    (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('section') : null) ??
+    undefined
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({})
   const [reviewBusy, setReviewBusy] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review' | 'learning-plans'>('students')
+  const [mainSection, setMainSection] = useState<SupervisorMainSection>(() =>
+    resolveSupervisorSection(requestedSection, Boolean(target)),
+  )
+  const lastRequestedSection = useRef<string | undefined>(requestedSection)
   useEffect(() => {
-    // Direct URL and the in-app notification bell open the requested supervisor section.
-    const validSections = new Set(['students', 'lectures', 'content', 'review', 'learning-plans'])
-    const initialSection = new URLSearchParams(window.location.search).get('section')
-    const timer = initialSection && validSections.has(initialSection)
-      ? window.setTimeout(() => setMainSection(initialSection as 'students' | 'lectures' | 'content' | 'review' | 'learning-plans'), 0)
-      : null
+    if (lastRequestedSection.current === requestedSection) return
+    lastRequestedSection.current = requestedSection
+    setMainSection(resolveSupervisorSection(requestedSection, Boolean(target)))
+  }, [requestedSection, target])
+  useEffect(() => {
+    // In-app notification bell opens the requested supervisor section.
     const onNotification = (event: Event) => {
-      if(target) return
+      if (target) return
       const next = (event as CustomEvent<{ section?: string }>).detail?.section
-      if (next && validSections.has(next)) {
-        setMainSection(next as 'students' | 'lectures' | 'content' | 'review' | 'learning-plans')
+      if (next && SUPERVISOR_SECTIONS.has(next as SupervisorMainSection)) {
+        lastRequestedSection.current = next
+        setMainSection(next as SupervisorMainSection)
       }
     }
-    window.addEventListener('aact-supervisor-section', onNotification)
-    return () => {
-      if (timer !== null) window.clearTimeout(timer)
-      window.removeEventListener('aact-supervisor-section', onNotification)
+    const onPopState = () => {
+      if (initialSection !== undefined) return
+      const next = new URLSearchParams(window.location.search).get('section') ?? undefined
+      lastRequestedSection.current = next
+      setMainSection(resolveSupervisorSection(next, Boolean(target)))
     }
-  }, [target])
+    window.addEventListener('aact-supervisor-section', onNotification)
+    window.addEventListener('popstate', onPopState)
+    return () => {
+      window.removeEventListener('aact-supervisor-section', onNotification)
+      window.removeEventListener('popstate', onPopState)
+    }
+  }, [target, initialSection])
   const [reviewFocus, setReviewFocus] = useState<{ type: 'PROGRAM' | 'UNIT'; id: string; nonce: number } | null>(null)
   const openAttemptReview = (type: 'PROGRAM' | 'UNIT', attemptId: string) => {
     setReviewFocus({ type, id: attemptId, nonce: Date.now() })
@@ -548,6 +578,7 @@ export function SupervisorView({target}: {target?:SupervisorServiceTarget} = {})
           <button
             key={s.key}
             type="button"
+            aria-pressed={mainSection === s.key}
             onClick={() => setMainSection(s.key)}
             className={`rounded-2xl px-4 py-2 text-xs font-black transition ${mainSection === s.key ? 'bg-[#0f2b46] text-[#e0b83a] shadow' : 'border border-slate-200 bg-white text-slate-600 hover:border-[#c9a227]/60'}`}
           >
