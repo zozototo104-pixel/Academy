@@ -5,7 +5,7 @@ import type { CampusSupportTarget } from './campus-support-target'
 /** A model requests a narrow READ; it does not supply an actor, a record ID,
  * a programme ID, a URL, or an action. The registry and existing official
  * reader remain the authorization boundary. All values here are untrusted. */
-export type CampusQualifiedService = 'support.status' | 'director.case' | 'meetings.schedule'
+export type CampusQualifiedService = 'support.status' | 'director.case' | 'meetings.schedule' | 'certificates.status'
 export type CampusQualifierScope = 'account' | 'programme' | 'public'
 type Category = 'complaints' | 'requests'
 type Day = 'today' | 'yesterday'
@@ -18,6 +18,7 @@ export type CampusServiceQualifier =
   | { kind: 'specific'; reference: CampusSupportReferenceChoice; day?: Day; category?: Category }
   | { kind: CampusDirectorInquiry }
   | { kind: CampusMeetingKind }
+  | { kind: 'ceremony' }
 
 type TicketEvidence = Readonly<{
   current: readonly string[]
@@ -52,6 +53,7 @@ export type CampusResolvedServiceQualifier =
   | { service: 'support.status'; kind: 'specific'; target: Extract<CampusSupportTarget, {kind:'specific'}> }
   | { service: 'director.case'; kind: CampusDirectorInquiry }
   | { service: 'meetings.schedule'; kind: CampusMeetingKind }
+  | { service: 'certificates.status'; kind: 'ceremony' }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) &&
@@ -81,6 +83,11 @@ export function resolveCampusServiceQualifier(
   evidence?: TicketEvidence,
 ): CampusResolvedServiceQualifier | undefined {
   if (!isRecord(value)) return undefined
+  if (service === 'certificates.status') {
+    if (!closedKeys(value, ['kind']) || value.kind !== 'ceremony' ||
+        (scope !== 'programme' && scope !== 'account')) return undefined
+    return { service, kind: 'ceremony' }
+  }
   if (service === 'director.case') {
     if (!closedKeys(value, ['kind']) || !isDirectorKind(value.kind)) return undefined
     if (value.kind === 'procedure' ? scope !== 'public' : scope !== 'account' && scope !== 'programme') return undefined
@@ -147,6 +154,8 @@ export const CAMPUS_SERVICE_QUALIFIER_GUIDE = {
   },
   'director.case': { kind: ['procedure','case','booking','recommendation'],
     scope:'public for procedure; account or programme for own case, booking or recommendation' },
+  'certificates.status': {kind:['ceremony'], optional:true,
+    scope:'فقط لموعد حفل تخرج الطالب نفسه أو حالته. احذف qualifier لسؤال الشهادة العادي. programme للبرنامج المحدد.'},
   'meetings.schedule': {kind:['all','personal','advisor'],
     scope:'account for all or personal; account or programme for advisor'},
 } as const

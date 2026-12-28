@@ -127,6 +127,8 @@ function publicForRole(tool: CampusToolName, role: string) {
 }
 const isQualified = (tool: CampusToolName): tool is CampusQualifiedService =>
   Object.hasOwn(CAMPUS_SERVICE_QUALIFIER_GUIDE, tool)
+const needsQualifier = (tool: CampusToolName, value: unknown) =>
+  isQualified(tool) && (tool !== 'certificates.status' || value !== undefined)
 const isParameterizedService = (tool: CampusToolName) =>
   tool === 'reviews.status' ||
   isCampusFinanceParameterService(tool) ||
@@ -203,7 +205,7 @@ function intentContract(tool: CampusToolName, role: string): string {
     'thesis.status':'حالة بحث التخرج والمناقشة المسجلة',
     'supervisor.notes':'الإشراف المعيّن للطالب وملاحظاته',
     'lectures.schedule':'محاضرات البرنامج ومواعيدها', 'meetings.schedule':'لقاءات صاحب الحساب ومواعيدها',
-    'certificates.status':'حالة الشهادات ووثائق التخرج',
+    'certificates.status':'حالة الشهادات ووثائق التخرج وموعد حفل التخرج',
     'reviews.status':'حالة الالتماسات والاعتراضات والمراجعات أو عددها حسب النوع',
     'director.case':'procedure عام؛ case/booking/recommendation سجل شخصي مأذون',
     'admin.transactions':'عدادات الإدارة الرسمية الراهنة أو اليومية فقط، لا أسماء وتفاصيل',
@@ -393,6 +395,22 @@ function projectionConflict(
   tool: CampusToolName, role: string, text: string, d: Decision,
   qualifier: CampusResolvedServiceQualifier | undefined, previous?: string,
 ): boolean {
+  if (tool === 'certificates.status') {
+    // A mention alone never selects a private projection. Veto a model
+    // proposal that would substitute a different certificate read.
+    const clause = text.normalize('NFKC').replace(/[ً-ْـٰ]/g, '').replace(/[أإآٱ]/g, 'ا')
+    const event = /حفل|احتفال|مراسم|ceremony/iu
+    // A locally negated event cannot authorize a ceremony read. Retain
+    // an ordinary certificate request only if it stands on its own.
+    const exclusion = /(?:^|[\s،,؟])و?(?:مش|مو|ليس|بدون|بلا|من دون|ما بدي|لا اريد|لا تذكر)\s+(?:(?:موعد|تفاصيل|حال[هة]|ذكر)\s+)?(?:ال)?(?:حفل|احتفال|مراسم)/u.exec(clause)
+    if (exclusion) {
+      const subject = clause.slice(0, exclusion.index)
+      const rest = clause.slice(exclusion.index + exclusion[0].length)
+      return !!qualifier || !/شهاد/u.test(subject) || event.test(subject) || campusIsRefusal(subject) ||
+        !/^(?:ي)?(?:\s+(?:ال)?تخرج(?:ي)?)?[؟?!.،,\s]*$/u.test(rest)
+    }
+    if (event.test(clause) !== (qualifier?.service === tool)) return true
+  }
   if (!['today.tasks', 'admin.transactions', 'supervisor.students', 'support.status'].includes(tool)) return false
   const staff = role === 'ADMIN' || role === 'SUPERVISOR'
   const symbols = projectCampusLanguage(text).parts.flatMap(p => p.symbols)
@@ -739,7 +757,7 @@ export async function selectCampusSharedUnderstanding(
       if (!allowed.has(tool) || !staffOwnerOfTool(tool) || !d.scope || !supportedScopes(tool, role).includes(d.scope)) return reject('service_scope')
       if (publicDecision(tool, d) !== (d.owner === 'public')) return reject('owner_scope')
       const clause = exactText || turn.decisions.length === 1 ? request.operationText : d.text ?? request.operationText
-      if (isQualified(tool) ? !resolvedQualifier(d, clause, tool) : d.qualifier !== undefined) return reject('qualifier')
+      if (needsQualifier(tool,d.qualifier) ? !resolvedQualifier(d, clause, tool) : d.qualifier !== undefined) return reject('qualifier')
       if (tool === 'reviews.status') {
         if (!parseCampusReviewParameters(role, d.scope, d.parameters)) return reject('parameters')
       } else if (isCampusFinanceParameterService(tool)) {
@@ -1134,7 +1152,7 @@ export async function selectCampusSharedUnderstanding(
       field = decision.field as CampusSupervisorField | CampusSupervisorNavigationField
     }
     const qualifier = resolvedQualifier(decision, text, service)
-    if ((isQualified(service) ? !qualifier : decision.qualifier !== undefined) ||
+    if ((needsQualifier(service,decision.qualifier) ? !qualifier : decision.qualifier !== undefined) ||
       projectionConflict(service, role, text, decision, qualifier, qualifierPrevious)) {
       block('clarify')
       continue

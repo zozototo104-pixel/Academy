@@ -667,6 +667,7 @@ export async function POST(request: NextRequest) {
       examSnapshot?:string
       examScope?:CampusBoundScope
       admissionSnapshot?:string
+      ceremonySnapshot?:string
       certificateSnapshot?:string
       certificateSerials?:string[]
       lectureSnapshot?:string
@@ -953,6 +954,20 @@ export async function POST(request: NextRequest) {
         ? await readCampusFactSection('certificates', async () => {
             const { extractExplicitCertificateReferences } = await import('@/lib/campus-explicit-references')
             const serials = extractExplicitCertificateReferences(query.question)
+            if (serviceQualifier?.service === 'certificates.status') {
+              const fact = (value:string,outcome:CampusTypedFact['outcome']='answer'):CampusTypedFact =>
+                ({type:'certificate_status',source:'official-certificate-record',value,outcome})
+              if (!boundScope || serials.length) return [fact('حدّد البرنامج المطلوب لمراجعة موعد الحفل.','clarify')]
+              const read = await import('@/lib/campus-graduation-ceremony-facts')
+                .then(m => m.readCampusGraduationCeremonyFacts(boundScope,query.programId))
+              if (read.status === 'unavailable') throw Error('CAMPUS_CEREMONY_UNAVAILABLE')
+              if (read.status === 'not_accessible') return [fact('سجل الحفل غير متاح لهذه الجلسة.','denied')]
+              if (read.truncated || read.ceremonies.length > 1)
+                return [fact('حدّد البرنامج المطلوب للتحقق من حفل التخرج.','clarify')]
+              if (!read.ceremonies.length) return [fact('لا يظهر موعد حفل مؤهل في السجل المحدد.','empty')]
+              effects.ceremonySnapshot = JSON.stringify(read.ceremonies)
+              return [fact(read.ceremonies[0].appointment)]
+            }
             const read = await import('@/lib/campus-certificate-facts')
               .then(m => serials.length ? m.readCampusCertificateFacts(query.programId, boundScope, serials) : m.readCampusCertificateFacts(query.programId, boundScope))
             if (read.status === 'ok') {
@@ -1513,6 +1528,9 @@ export async function POST(request: NextRequest) {
           return {outcome:'answer' as const,facts:[{type:'supervisor_students',source:'official-supervision-record',value:target.fact}]}
         }
         const qualifier=invocation.qualifier
+        if(qualifier?.service==='certificates.status' &&
+          (scope.kind==='public'||scope.role!=='STUDENT'||(query.programId && scope.kind!=='programme')))
+          return {outcome:'clarify',facts:[]}
         if(modelDirected&&['support.status','director.case','meetings.schedule'].includes(invocation.tool.name)&&qualifier?.service!==invocation.tool.name)return {outcome:'clarify',facts:[]}
         if(modelDirected&&invocation.tool.name==='reviews.status'&&!invocation.reviewTarget)return {outcome:'clarify',facts:[]}
         if(modelDirected&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&!invocation.libraryParameters)return {outcome:'clarify',facts:[]}
@@ -1681,6 +1699,13 @@ export async function POST(request: NextRequest) {
             const mod=await import('@/lib/campus-thesis-facts')
             return typeof mod.verifyCampusThesisFacts==='function'?mod.verifyCampusThesisFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل بحث التخرج متاحة.',changed:'تغيّرت حالة بحث التخرج بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة بحث التخرج الآن؛ أعد السؤال.'}))
+        }
+        if(exactOutcome==='answer'&&invocation.tool.name==='certificates.status'&&localEffects.ceremonySnapshot){
+          const snapshot=localEffects.ceremonySnapshot
+          registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
+            const mod=await import('@/lib/campus-graduation-ceremony-facts')
+            return mod.verifyCampusGraduationCeremonyFacts(snapshot,scope,localQuery.programId)
+          },{denied:'لم تعد صلاحية سجل الحفل متاحة.',changed:'تغيّر سجل الحفل، أعد السؤال.',unavailable:'تعذّر التحقق من الحفل الآن.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='certificates.status'&&localEffects.certificateSnapshot){
           const snapshot=localEffects.certificateSnapshot,serials=localEffects.certificateSerials
