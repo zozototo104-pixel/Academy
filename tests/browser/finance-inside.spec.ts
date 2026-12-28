@@ -19,6 +19,59 @@ const snap = async (page: Page, name: string) => {
   console.log('finance-stage', JSON.stringify({ name, project: test.info().project.name, at: Date.now() }))
   if (process.env.FINANCE_INSIDE_CAPTURE_STEPS === '1') await page.screenshot({ path: test.info().outputPath(name + '.png') })
 }
+// Synthetic phone fixture only. Do not record DOM text, account identifiers or URLs.
+async function watchOwnerTab(page: Page) {
+  return page.evaluateHandle(() => {
+    const nodes = new WeakMap<Element, number>()
+    let next = 0
+    const id = (el: Element | null) => {
+      if (!el) return 0
+      if (!nodes.has(el)) nodes.set(el, ++next)
+      return nodes.get(el)
+    }
+    const rows: unknown[] = []
+    const options = () => document.querySelector('[data-campus-conversation] [data-tab="options"]')
+    const label = (el: Element | null) => {
+      const tab = el?.closest('[data-tab]')
+      return tab ? (tab.matches('[data-tab="options"]') ? 'options' : 'other-tab') : el?.tagName
+    }
+    let previous = ''
+    function record(kind: string, event?: Event) {
+      const tab = options()
+      const rect = tab?.getBoundingClientRect()
+      const state = {
+        tab: id(tab), list: id(tab?.parentElement ?? null), selected: tab?.getAttribute('aria-selected'),
+        box: rect && [rect.x, rect.y, rect.width, rect.height].map(Math.round),
+        tasks: !!document.querySelector('[data-campus-conversation] [aria-label="مهامك هنا"]'),
+      }
+      const signature = JSON.stringify(state)
+      if (kind === 'layout' && previous === signature) return
+      previous = signature
+      const el = event?.target instanceof Element ? event.target : null
+      const point = event instanceof MouseEvent ? event : undefined
+      const hit = point && document.elementFromPoint(point.clientX, point.clientY)
+      if (rows.length >= 100) rows.shift()
+      rows.push({ at: Date.now(), kind, ...state, target: label(el), targetId: id(el),
+        x: point?.clientX, y: point?.clientY, hit: label(hit ?? null), trusted: event?.isTrusted })
+    }
+    const listener = (event: Event) => record(event.type, event)
+    const types = ['pointerdown', 'pointerup', 'pointercancel', 'click', 'visibilitychange']
+    for (const type of types) document.addEventListener(type, listener, true)
+    let frame = 0
+    function sample() {
+      record('layout')
+      frame = requestAnimationFrame(sample)
+    }
+    sample()
+    return () => {
+      cancelAnimationFrame(frame)
+      for (const type of types) document.removeEventListener(type, listener, true)
+      record('end')
+      return rows
+    }
+  })
+}
+
 // Valid, synthetic PNG receipt. It exercises the same native multipart upload,
 // signature, byte-for-byte storage and checksum assertions without a GPU capture.
 const syntheticReceipt = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAaklEQVR4nGP8//8/Ay0BE01NZ2BgYIFQ4v4pVDf65cY5DPTzAbKdlAPk8KC5D0YtGLWAcsCCVZS8jI01Gw2QD6iVpRmGQyQP+lREMLZGU9EIsIDkVERq9IymIoIAxQe0aN/R3AeMQ751DQDHvRy3Xzv88wAAAABJRU5ErkJggg==', 'base64')
@@ -374,18 +427,28 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
     await checkSaved(await open())
     await snap(page, '06-reopened')
     // Replace the session while the private invoice is still embedded.
-    await next.login(page)
-    const changed = page.waitForResponse(api('/api/campus/context'))
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-    const newContext = await changed
-    expect(JSON.parse(newContext.headers()['x-campus-viewer'])).toEqual([next.user.id, 'STUDENT'])
-    const text = await newContext.text()
-    expect(text).not.toContain(number)
-    expect(text).not.toContain(sibling.row.invoiceNo)
-    await expect(modal).toHaveCount(0)
-    await press(page.getByRole('button', { name: /^مسؤولة الدفع والمنح/ }))
-    await press(options)
-    await expect(card(other.row.invoiceNo)).toBeVisible()
+    const observer = info.project.name === 'chromium-phone' && mode === 'close-before-ack'
+      ? await watchOwnerTab(page) : null
+    try {
+      await next.login(page)
+      const changed = page.waitForResponse(api('/api/campus/context'))
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      const newContext = await changed
+      expect(JSON.parse(newContext.headers()['x-campus-viewer'])).toEqual([next.user.id, 'STUDENT'])
+      const text = await newContext.text()
+      expect(text).not.toContain(number)
+      expect(text).not.toContain(sibling.row.invoiceNo)
+      await expect(modal).toHaveCount(0)
+      await press(page.getByRole('button', { name: /^مسؤولة الدفع والمنح/ }))
+      await press(options)
+      await expect(card(other.row.invoiceNo)).toBeVisible()
+    } finally {
+      if (observer) {
+        const rows = await observer.evaluate(stop => stop()).catch(() => null)
+        console.log('finance-owner-tab', JSON.stringify({ repeat: info.repeatEachIndex, rows }))
+        await observer.dispose().catch(() => {})
+      }
+    }
     await Promise.all([
       expect(page.locator('body')).not.toContainText(number),
       expect(page.locator('body')).not.toContainText(file.name),

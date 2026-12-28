@@ -49,3 +49,9 @@ export function campusReplyActionScopeUnchanged(href: string, before: CampusCont
 export function campusPublicReplyAction(href: string): boolean {
   return ['/apply','/apply?tab=track','/contact','/login','/forgot-password','/verify','/campus','/campus#review','/directory','/agent'].includes(href) || /^\/apply\?program=[^&#\s]+$/.test(href)
 }
+
+// Presentation only. Clicking still requires the existing fresh viewer check.
+export function campusReplyActionVisible(href: string, data: CampusContext): boolean {
+  if (!data.role || data.role === 'GUEST' || data.role === 'UNVERIFIED') return campusPublicReplyAction(href)
+  return campusReplyActionScopeUnchanged(href, data, data)
+}

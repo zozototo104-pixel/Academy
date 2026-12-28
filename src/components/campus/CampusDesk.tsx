@@ -19,7 +19,7 @@ import {Review} from "./CampusHub";
 import type {Profile} from "../../lib/campus-hub";
 import CampusCall from "./CampusCall";
 import { retryReadOnReconnect } from "./lecture-return-retry";
-import { campusPublicReplyAction } from "./campus-reply-action-scope";
+import { campusPublicReplyAction, campusReplyActionVisible } from "./campus-reply-action-scope";
 import { CAMPUS_REPLY_CLIENT_TIMEOUT_MS } from "../../lib/campus-reply-timeout";
 
 export type Program = import('../../lib/campus-context').CampusProgram;
@@ -229,10 +229,11 @@ function MessageDraft({ program, office, question, meeting }: {
 
 type Reply = { publicAccessCondition?: string; schedule?:ReturnType<typeof studentSchedule>; hallId?:string; source?: "ai" | "records"; outcome?: ReplyOutcome; parts?: ReplyPart[]; contextAmbiguous?: boolean; recordStatus?: "not-read"; failureReason?: string; answer: string; desk: string; intent?: string; researcher?: boolean; actions?: { label: string; href: string }[] };
 type ReplyText = Pick<Reply, "answer" | "source" | "intent" | "outcome" | "parts" | "failureReason" | "recordStatus">;
-function ReplySource({ reply }: { reply: ReplyText }) {
+function ReplySource({ reply, hasAction = false }: { reply: ReplyText; hasAction?: boolean }) {
   if (reply.recordStatus === "not-read") return <p className="mb-1 text-xs text-teal-200">حوار عام · لم تُقرأ سجلات الحساب</p>;
   if (campusPresentationParts(reply.parts).length) return null;
   const { outcome, retry } = campusTurnDisposition(200, reply);
+  if (outcome === "confirmation_required" && !hasAction) return null;
   if (outcome === "confirmation_required") return <p role="status" className="mb-1 text-xs text-teal-200">الإجراء بانتظار تأكيدك داخل الخدمة الرسمية.</p>;
   if (outcome === "unavailable" && reply.outcome === "unavailable") return <p role="status" className="mb-1 text-xs text-amber-200">تعذّر إكمال الطلب الآن</p>;
   if (outcome !== "answer" && !retry) return null;
@@ -244,12 +245,13 @@ function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (
   const parts = campusPartPresentation(reply.parts, Boolean(renderAction));
   const labels = { answer: "الجواب", clarify: "بحاجة لتوضيح", denied: "غير متاح لحسابك", empty: "لا يظهر في السجل", unavailable: "تعذّر هذا الجزء", confirmation_required: "بانتظار تأكيدك في الخدمة الرسمية" };
   if (parts.length) return <ol aria-label="نتائج أجزاء السؤال" className="list-decimal space-y-2 ps-5">{parts.map(part => {
-    const actions = renderAction ? part.actions.filter(({href}) => canOpenService(href) || href === "/campus" || href === "/campus#review") : [];
+    const actions = renderAction ? part.actions
+      .filter(({href}) => canOpenService(href) || href === "/campus" || href === "/campus#review")
+      .map(({href,label}) => renderAction(href,label)).filter(Boolean) : [];
+    const label = part.outcome === "confirmation_required" && !actions.length ? "النتيجة" : labels[part.outcome];
     return <li key={part.index} value={part.index}>
-      <strong>{labels[part.outcome]}: </strong>{part.answer}
-      {renderAction && actions.length > 0 && <div className="mt-2 flex flex-wrap gap-2">
-        {actions.map(({href,label}) => renderAction(href,label))}
-      </div>}
+      <strong>{label}: </strong>{part.answer}
+      {actions.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{actions}</div>}
     </li>;
   })}</ol>;
   if (reply.source !== "ai") return <p>{reply.answer}</p>;
@@ -338,7 +340,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         }
       }} className="inline-block rounded-lg bg-teal-700 px-3 py-2">{label}{inline ? "" : " ↗"}</a>;
   };
-  const replyAction = (href: string, label: string) => action(href, label, true);
+  const replyAction = (href: string, label: string) =>
+    campusReplyActionVisible(href, data) ? action(href, label, true) : null;
   const [question, setQuestion] = useState(initialQuestion);
   const [submitted, setSubmitted] = useState("");
   const [reply, setReply] = useState<Reply>();
@@ -424,6 +427,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     setFilter("");
     setReply(undefined);
     setActionNotice("");
+    // Connectivity is only a hint. A failed fetch cannot establish non-delivery.
+    const offlineAtStart = navigator.onLine === false;
     const timer = window.setTimeout(() => controller.abort(), CAMPUS_REPLY_CLIENT_TIMEOUT_MS);
     try {
       const dialogue = reference.current ??= createDialogueReference();
@@ -438,9 +443,10 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
         method: "POST", cache: "no-store", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...dialogue.fields(), desk, voice, question: asked, programId: program?.id ?? (data.programs.length === 1 ? data.programs[0].id : undefined), ...campusFollowUpFields(followUp.current), ...(neutralTurns.length?{neutralDialogue:neutralTurns}:{}) }), signal: controller.signal,
       });
-      const result = await res.json();
+      // Preserve the HTTP decision even when a gateway returns HTML.
+      const result = res.ok ? await res.json() : await res.json().catch(() => null);
       if (request.current !== controller) return;
-      if (res.ok && typeof result?.answer === "string") {
+      if (res.ok && typeof result?.answer === "string" && result.answer.trim()) {
         dialogue.accept(result);
         setReply(result);
         const disposition = campusTurnDisposition(res.status, result);
@@ -469,13 +475,24 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
       }
       else {
         followUp.current = nextCampusFollowUp(followUp.current, res.status, undefined, asked);
-        if (res.status !== 401 && res.status !== 403) setRetryQuestion(asked);
-        setReply({ desk, answer: typeof result?.error === "string" ? result.error : "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+        if (campusTurnDisposition(res.status, undefined).retry) setRetryQuestion(asked);
+        const detail = typeof result?.error === "string" ? result.error.trim() : "";
+        const answer = res.status === 401 ? "يتطلب هذا الطلب تسجيل الدخول. تحقّق من جلستك."
+          : res.status === 403 ? detail || "هذا الطلب غير مسموح في جلستك الحالية."
+          : res.status === 503 ? "خدمة الحوار غير متاحة مؤقتًا. يمكنك إعادة المحاولة لاحقًا."
+          : res.ok ? "تعذّرت قراءة ردّ الخدمة. يمكنك إعادة إرسال السؤال."
+          : detail || "تعذّر الحصول على ردّ من خدمة الحوار. يمكنك إعادة المحاولة.";
+        setReply({ desk, answer });
       }
-    } catch {
+    } catch (error) {
       if (request.current === controller) {
         setRetryQuestion(asked);
-        setReply({ desk, answer: "تعذّر التحقق من بيانات الأكاديمية الآن. جرّب مرة ثانية." });
+        const answer = controller.signal.aborted
+          ? "انتهت مهلة انتظار الرد. قد يكون سؤالك وصل إلى الخدمة."
+          : error instanceof SyntaxError ? "تعذّرت قراءة ردّ الخدمة. يمكنك إعادة إرسال السؤال."
+          : offlineAtStart ? "أشار المتصفح إلى انقطاع الاتصال عند الإرسال. تعذّر تأكيد وصول سؤالك."
+          : "تعذّر استلام الرد. قد يكون سؤالك وصل إلى الخدمة. تحقّق من اتصالك.";
+        setReply({ desk, answer });
       }
     } finally {
       window.clearTimeout(timer);
@@ -523,6 +540,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     : null;
   const canOfferVoice = !!data.name && data.role!=="VISITOR" && data.role!=="UNVERIFIED" && data.role!=="DISABLED" &&
     (!data.programs.length || data.programs.some(p=>p.state!=="EXPIRED")) && (profile?.voice!==false || data.admin);
+  const legacyActions = reply && campusLegacyActionArea(reply.parts) && !reply.schedule?.length
+    ? answerActions(reply).map(([href, label]) => replyAction(href, label)).filter(Boolean) : [];
   const outgoing = "ms-auto w-fit max-w-[92%] whitespace-pre-line break-words rounded-2xl rounded-ee-sm bg-teal-800 px-3.5 py-2.5 text-sm leading-6 text-white [overflow-wrap:anywhere]";
   const incoming = "me-auto w-fit max-w-[94%] whitespace-pre-line break-words rounded-2xl rounded-es-sm border border-sky-200/15 bg-[#182941] px-3.5 py-2.5 text-sm leading-6 text-slate-100 [overflow-wrap:anywhere]";
   if (checkingService && data.role === "GUEST") return <p role="status">جارٍ التحقق من الحساب…</p>;
@@ -558,7 +577,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
     </div>}
     {reply && <div className={incoming+" my-2"}>
       <span className="sr-only">الموظف: </span>
-      <ReplySource reply={reply}/>
+      <ReplySource reply={reply} hasAction={legacyActions.length > 0}/>
       {retryQuestion && <button type="button" disabled={pending}
         className="mb-2 block min-h-11 rounded-lg border border-amber-300/60 px-3 py-2 text-amber-100"
         onClick={() => void ask(retryQuestion)}>أعد محاولة نفس السؤال</button>}
@@ -592,9 +611,7 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
           <p>{reply.publicAccessCondition}</p>
         </aside>
       )}
-      <div className="mt-2 flex flex-wrap gap-2">
-        {!reply.schedule?.length && answerActions(reply).map(([href, label]) => replyAction(href, label))}
-      </div>
+      {legacyActions.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{legacyActions}</div>}
       {reply.intent === "register" && offers.length > 0 && <div className="my-3 rounded-xl bg-black/20 p-3">
         <label className="block font-bold">تقديم الطلب من المكتب
           <input type="search" value={filter} onChange={e => setFilter(e.target.value)} placeholder="ابحث باسم البرنامج أو التخصص"
