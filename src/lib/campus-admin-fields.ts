@@ -122,6 +122,12 @@ function dailyDocumentEvent(q:string):'resubmitted'|'ambiguous'|'none'{
   return 'ambiguous'
 }
 
+// Specific campus subject shared by the counter and the requests tab.
+// A bare "طلب" or "تذكرة" cannot identify a navigation destination.
+export function mentionsCampusRequests(text:string):boolean{
+  return /(?:طلب(?:ات)?|بلاغ(?:ات)?|تذكره|تذاكر)\s+(?:ال)?مقر(?!\p{L})/u.test(normalize(text))
+}
+
 export function campusAdminCountFields(question:string):CampusAdminField[]{
   const q=normalize(question)
   const fields:CampusAdminField[]=[]

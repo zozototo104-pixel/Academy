@@ -45,7 +45,7 @@ import type { CampusNeutralTurn } from './campus-dialogue-context'
 import { completeCampusDialogueTurn } from './campus-dialogue-no-read-review'
 import { safeCampusNoReadTurn, type CampusNoReadTurn } from './campus-dialogue-turn'
 import { CAMPUS_TOOL_NAMES, type CampusToolName } from './campus-agent'
-import { adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
+import { campusAdminCountFields, mentionsCampusRequests, adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
 import { supervisorCountLabels, type CampusSupervisorField } from './campus-supervisor-fields'
 import {
   campusAdminCounterScopes, campusCounterScopeGuard, campusCounterScopeOf,
@@ -737,7 +737,7 @@ export async function selectCampusSharedUnderstanding(
       'reviews.status: status مع target unique؛ list/count مع family؛ state اختياري فقط للمجموعة، semester any أو فصل صحيح (3 شامل فقط، null تمديد البرنامج مع programme). programmeRef فقط في programme. ordinal/ordinals لامتحان سبق عرضه فقط في exams.attempts/exams.appeal_eligibility. الإجراءات open_appeals للدرجات، open_reopen_exam_appeal أو open_reopen_assignment_appeal للفائت، open_extension_request للتمديد.',
       'برنامج الدراسة ووحداته وخطة التدريب والسجل الأكاديمي حسب parameters؛ training.plan برنامج فقط.'
     ]:[]),
-    ...(role==='ADMIN'?['admin.transactions: field عداد واحد أو مجموعة عمل واحدة. Today بتوقيت غزة: received ما ورد، completed ما حُسم، queue حالي. الوحدات طلبات/حسابات/فواتير لا أشخاص بالضرورة. لا تستعمل today.tasks لإحصاء عمل الإدارة. عدادات المؤسسة من admin.transactions فقط؛ لا تستعمل قارئ تذاكر حساب السائل لعداد مؤسسي.']:[]),
+    ...(role==='ADMIN'?['admin.transactions: field عداد واحد أو مجموعة عمل واحدة. Today بتوقيت غزة: received ما ورد، completed ما حُسم، queue حالي. الوحدات طلبات/حسابات/فواتير لا أشخاص بالضرورة. لا تستعمل today.tasks لإحصاء عمل الإدارة. طابق موضوع العداد مع عبارة السائل. طلبات المقر = campus_ticket، وقسمها open_admin_campus مع section=requests. عدادات المؤسسة من admin.transactions فقط؛ لا تستعمل قارئ تذاكر حساب السائل لعداد مؤسسي.']:[]),
     ...((role==='ADMIN'||role==='SUPERVISOR')?['مع كل عداد أرسل counterScope:{topic,state,period} يصف ما حدّده السائل فعلًا ككائن بمفاتيح topic وstate وperiod. مصفوفات counterScopes دليل بالترتيب نفسه فقط. ضع null لما لم يحدّده. افهم المتابعة من سياق السؤال المأذون أو الخيار المعروض؛ لا تملأ null من المكتب أو العداد المختار، فالمكتب لا يزوّد حالة أو فترة أو موضوعًا. state=any وperiod=all فقط عند طلب الكل صراحة. بعد حسمه تلميح استيضاح صالح يُعدّ محددًا. إن تناقض المحدد مع عداد أو بقي بعد مميز غير محدد فالخادم يستوضح نوعيًا قبل القراءة، فلا تخمن قيمة لتجاوز ذلك.']:[]),
     ...(role==='SUPERVISOR'?['طلاب المشرف المعيّنون ضمن نطاقه self؛ الاسم لا يمنح الصلاحية. supervisor.students: عداد المرحلة المطلوبة أو openStudentRecord أو openStudentAppeals لملف محدد فقط، لا أسماء من عداد.']:[]),
     'library.search/explain: kind وprogrammeFilter (فلتر نشر لا تسجيل)، topic قصير مطلوب للشرح؛ الخادم يتحقق من حق القراءة وقفل الامتحان. programs.catalog عام: aspect وcategories/searchTitles اختياريان حسب القائمة. account.context اختر focus المطلوب لا كامل الحساب.',
@@ -929,6 +929,15 @@ export async function selectCampusSharedUnderstanding(
       // conflicts. Never erase a valid sibling or substitute an empty record.
     }
   }
+  // A literal substring may omit the subject. Recover the containing
+  // sentence only when unique and not shared with another decision.
+  function adminEvidence(decision: Decision, text: string, operation: string) {
+    const span = normalizeDecisionText(text)
+    const sentences = normalizeDecisionText(operation).split(/[؟?!؛;\n]+/).filter(s => s.includes(span))
+    if (sentences.length !== 1 || decisions.some(other => other !== decision &&
+        other.index === decision.index && other.text && sentences[0].includes(normalizeDecisionText(other.text)))) return text
+    return sentences[0]
+  }
   const seenDecisionKeys = new Map<string, number>()
   for (const decision of decisions) {
     const request = prepared.find(item => item.index === decision?.index)
@@ -997,7 +1006,9 @@ export async function selectCampusSharedUnderstanding(
         continue
       }
       const parsedAction = parseCampusActionRequest(role, decision.scope, decision.action)
-      if (!parsedAction || isCampusPublicAction(parsedAction.kind) !== (decision.owner === 'public')) {
+      if (!parsedAction || isCampusPublicAction(parsedAction.kind) !== (decision.owner === 'public') ||
+          (role === 'ADMIN' && mentionsCampusRequests(adminEvidence(decision, text, request.operationText)) &&
+            (parsedAction.kind !== 'open_admin_campus' || parsedAction.section !== 'requests'))) {
         block('clarify')
         continue
       }
@@ -1043,7 +1054,18 @@ export async function selectCampusSharedUnderstanding(
     }
     let field: CampusAdminSelection | CampusSupervisorField | CampusSupervisorNavigationField | undefined
     if (service === 'admin.transactions') {
-      if (!campusAdminSelectedFields(decision.field)) {
+      // Compare the literal clause against the independent staff lexicon.
+      // This evidence can veto a proposal, never authorize or replace a read.
+      const selected = campusAdminSelectedFields(decision.field)
+      const evidence = adminEvidence(decision, text, request.operationText)
+      const tickets = mentionsCampusRequests(evidence)
+      // Generic "requests today" cannot identify applications when the
+      // speaker explicitly named campus requests.
+      const matches = campusAdminCountFields(evidence).filter(f => !tickets || f !== 'submittedApplicationsToday')
+      const topics = new Set(matches.map(f => campusAdminCounterScopes[f].topic))
+      if (tickets) topics.add(campusAdminCounterScopes.openCampusTickets.topic)
+      if (!selected || (topics.size > 0 && (selected.some(f => !topics.has(campusAdminCounterScopes[f].topic)) ||
+          topics.size > 1 && selected.length === 1))) {
         block('clarify')
         continue
       }
