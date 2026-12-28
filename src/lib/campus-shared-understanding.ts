@@ -10,6 +10,7 @@ import {
   isCampusPublicAction,
   parseCampusActionRequest,
   type CampusActionRequest,
+  type CampusOfficialActionKind,
 } from './campus-dialogue-actions'
 import {
   CAMPUS_CATALOG_PARAMETER_GUIDE,
@@ -58,6 +59,18 @@ import { projectCampusLanguage } from './campus-semantic-language'
 import { campusSupportAggregateKind, campusSupportTarget } from './campus-support-target'
 import { campusIsRefusal, campusRequestPlan } from './campus-request-plan'
 import { agendaIntent } from './campus-today-dialogue'
+import {
+  analyzeCampusCompoundSpans,
+  hasCampusClauseRefusal,
+  hasCampusExplicitForeignOwner,
+  hasCampusUnresolvedCondition,
+  isCleanRoleForbiddenAction,
+  isCleanRoleForbiddenService,
+  isPublicActionOrService,
+  verifyCampusActionClauseCompatibility,
+  verifyCampusServiceClauseCompatibility,
+  type CampusCompoundClarifyReason,
+} from './campus-compound-contract'
 
 export type CampusSharedRequest = { index: number; operationText: string; desk?: string }
 export type CampusSharedContext = {
@@ -110,7 +123,8 @@ export type CampusSharedUnderstanding = {
     catalogParameters?: CampusCatalogParameters
     academicParameters?: CampusAcademicParameters
     blocked?: 'excluded' | 'clarify'
-    excludedReason?: 'foreign_owner' | 'refusal'
+    excludedReason?: 'foreign_owner' | 'refusal' | 'role_forbidden'
+    clarifyReason?: CampusCompoundClarifyReason
     clarification?: CampusQualitativeClarification
     counterScopeUnavailable?: true
   }[]
@@ -719,11 +733,14 @@ export async function selectCampusSharedUnderstanding(
     'action_shape'|'action_scope'|'service_scope'|'owner_scope'|'qualifier'|'parameters'|'ordinal'|'field'|'clarify_shape'|'clarification_choice'|'counter_scope'
   let lastRejected: RejectReason | undefined
   const reject = (reason: RejectReason): false => { lastRejected=reason;return false }
+  const allToolsSet = new Set<string>(CAMPUS_TOOL_NAMES)
   const validateTurn = (turn: ReturnType<typeof parseTurn>, requestPool = prepared, exactText = false) => {
     if (!turn) return reject('turn_shape')
     if ('reply' in turn) return !exactText || reject('turn_shape')
     if (!turn.decisions.length) return reject('empty_decisions')
-    return turn.decisions.every(d => {
+    let validCount = 0
+    let firstRecoverableReason: RejectReason | undefined
+    for (const d of turn.decisions) {
       if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('non_object_decision')
       if (Object.keys(d).some(k => !allowedDecisionKeys.has(k))) return reject('unexpected_decision_keys')
       if (
@@ -741,8 +758,11 @@ export async function selectCampusSharedUnderstanding(
       const request = requestPool.find(r => r.index === d.index)!
       if (exactText && (typeof d.text !== 'string' || normalizeDecisionText(d.text) !== normalizeDecisionText(request.operationText))) return reject('clause_text')
       if (parseQualitativeClarification(d, role) === 'invalid') return reject('clarify_shape')
-      if (d.polarity !== 'positive' || d.owner === 'other' || d.owner === 'unknown') return true
-      if (!matchesExplicitClarificationChoice(d,request.operationText)) return reject('clarification_choice')
+      if (d.polarity !== 'positive' || d.owner === 'other' || d.owner === 'unknown') {
+        // Explicit negative/other/unknown decisions are valid structured clauses
+        continue
+      }
+      if (!matchesExplicitClarificationChoice(d, request.operationText)) return reject('clarification_choice')
       if (d.action !== undefined) {
         if (
           d.service !== undefined || d.field !== undefined || d.ordinal !== undefined ||
@@ -750,42 +770,108 @@ export async function selectCampusSharedUnderstanding(
           d.counterScope !== undefined
         ) return reject('action_shape')
         const parsedAction = parseCampusActionRequest(role, d.scope, d.action)
-        if (!parsedAction) return reject('action_scope')
-        return isCampusPublicAction(parsedAction.kind) === (d.owner === 'public') || reject('owner_scope')
+        if (!parsedAction) {
+          if (!exactText && turn.decisions.length > 1 && isCleanRoleForbiddenAction(role, d.scope, d.action)) {
+            const kind = (d.action as { kind: CampusOfficialActionKind }).kind
+            if (isCampusPublicAction(kind) !== (d.owner === 'public')) return reject('owner_scope')
+            firstRecoverableReason ??= 'action_scope'
+            continue
+          }
+          return reject('action_scope')
+        }
+        if (isCampusPublicAction(parsedAction.kind) !== (d.owner === 'public')) {
+          if (!exactText && turn.decisions.length > 1) {
+            firstRecoverableReason ??= 'owner_scope'
+            continue
+          }
+          return reject('owner_scope')
+        }
+        validCount++
+        continue
       }
       const tool = d.service as CampusToolName
-      if (!allowed.has(tool) || !staffOwnerOfTool(tool) || !d.scope || !supportedScopes(tool, role).includes(d.scope)) return reject('service_scope')
-      if (publicDecision(tool, d) !== (d.owner === 'public')) return reject('owner_scope')
       const clause = exactText || turn.decisions.length === 1 ? request.operationText : d.text ?? request.operationText
-      if (needsQualifier(tool,d.qualifier) ? !resolvedQualifier(d, clause, tool) : d.qualifier !== undefined) return reject('qualifier')
-      if (tool === 'reviews.status') {
-        if (!parseCampusReviewParameters(role, d.scope, d.parameters)) return reject('parameters')
-      } else if (isCampusFinanceParameterService(tool)) {
-        if (!parseCampusFinanceParameters(tool, d.scope, d.parameters)) return reject('parameters')
-      } else if (isCampusLibraryParameterService(tool)) {
-        if (!parseCampusLibraryParameters(tool, d.scope, d.parameters)) return reject('parameters')
-      } else if (tool === 'programs.catalog') {
-        if (!parseCampusCatalogParameters(d.scope, d.parameters)) return reject('parameters')
-      } else if (isCampusAcademicParameterService(tool)) {
-        if (!parseCampusAcademicParameters(role, tool, d.scope, d.parameters)) return reject('parameters')
-      } else if (d.parameters !== undefined) return reject('parameters')
-      if (!validOrdinals(d, tool)) return reject('ordinal')
-      const validField = tool === 'admin.transactions'
-        ? !!campusAdminSelectedFields(d.field)
-        : tool === 'supervisor.students'
-          ? typeof d.field === 'string' && (Object.hasOwn(supervisorCountLabels, d.field) || Object.hasOwn(supervisorNavigationFields, d.field))
-          : d.field === undefined
-      if (!validField) return reject('field')
-      // Counter scope is a semantic report of what the asker specified,
-      // only beside an official counter field. Absent is allowed here;
-      // the pre-read guard treats every dimension as unspecified.
-      if (d.counterScope !== undefined) {
-        if (tool !== 'admin.transactions' && tool !== 'supervisor.students') return reject('counter_scope')
-        if (tool === 'supervisor.students' && !Object.hasOwn(supervisorCountLabels, d.field ?? '')) return reject('counter_scope')
-        if (parseCampusRequestedCounterScope(d.counterScope, tool) === 'invalid') return reject('counter_scope')
+      const checkServicePayload = (evalRole: string, evalScope: typeof d.scope): RejectReason | undefined => {
+        if (!evalScope || !supportedScopes(tool, evalRole).includes(evalScope)) return 'service_scope'
+        if (publicDecision(tool, d) !== (d.owner === 'public')) return 'owner_scope'
+        if (needsQualifier(tool, d.qualifier) ? !resolvedQualifier(d, clause, tool) : d.qualifier !== undefined) return 'qualifier'
+        if (tool === 'reviews.status') {
+          if (!parseCampusReviewParameters(evalRole, evalScope, d.parameters)) return 'parameters'
+        } else if (isCampusFinanceParameterService(tool)) {
+          if (!parseCampusFinanceParameters(tool, evalScope, d.parameters)) return 'parameters'
+        } else if (isCampusLibraryParameterService(tool)) {
+          if (!parseCampusLibraryParameters(tool, evalScope, d.parameters)) return 'parameters'
+        } else if (tool === 'programs.catalog') {
+          if (!parseCampusCatalogParameters(evalScope, d.parameters)) return 'parameters'
+        } else if (isCampusAcademicParameterService(tool)) {
+          if (!parseCampusAcademicParameters(evalRole, tool, evalScope, d.parameters)) return 'parameters'
+        } else if (d.parameters !== undefined) return 'parameters'
+        if (!validOrdinals(d, tool)) return 'ordinal'
+        const validField = tool === 'admin.transactions'
+          ? !!campusAdminSelectedFields(d.field)
+          : tool === 'supervisor.students'
+            ? typeof d.field === 'string' && (Object.hasOwn(supervisorCountLabels, d.field) || Object.hasOwn(supervisorNavigationFields, d.field))
+            : d.field === undefined
+        if (!validField) return 'field'
+        if (d.counterScope !== undefined && tool === 'supervisor.students' && !Object.hasOwn(supervisorCountLabels, d.field ?? '')) {
+          return 'counter_scope'
+        }
+        return undefined
       }
-      return true
-    })
+      // Always reject malformed counterScope tuples structurally even on a forbidden/uncertain sibling
+      if (d.counterScope !== undefined) {
+        const counterTool = tool === 'admin.transactions' || tool === 'supervisor.students' ? tool : undefined
+        if (!counterTool || parseCampusRequestedCounterScope(d.counterScope, counterTool) === 'invalid') {
+          return reject('counter_scope')
+        }
+      }
+      if (isCleanRoleForbiddenService(role, d.service, allToolsSet, allowed)) {
+        const canonicalOwners = (['ADMIN', 'SUPERVISOR', 'STUDENT', 'GUEST'] as const).filter(
+          ownerRole => ownerRole !== role && allowedTools(ownerRole).includes(tool),
+        )
+        const ownerErrors = canonicalOwners.map(ownerRole => checkServicePayload(ownerRole, d.scope))
+        const structurallyClean = ownerErrors.some(err => err === undefined)
+        if (!structurallyClean) {
+          return reject(ownerErrors[0] ?? 'service_scope')
+        }
+        if (!exactText && turn.decisions.length > 1) {
+          firstRecoverableReason ??= 'service_scope'
+          continue
+        }
+        return reject('service_scope')
+      }
+      if (!allowed.has(tool) || !staffOwnerOfTool(tool) || !d.scope || !supportedScopes(tool, role).includes(d.scope)) {
+        if (!exactText && turn.decisions.length > 1 && allowed.has(tool) && staffOwnerOfTool(tool) &&
+            d.scope && ['account', 'programme', 'public'].includes(d.scope)) {
+          // Scope mismatch is only recoverable if the rest of the payload is structurally clean
+          const validField = tool === 'admin.transactions'
+            ? !!campusAdminSelectedFields(d.field)
+            : tool === 'supervisor.students'
+              ? typeof d.field === 'string' && (Object.hasOwn(supervisorCountLabels, d.field) || Object.hasOwn(supervisorNavigationFields, d.field))
+              : d.field === undefined
+          if (!validField) return reject('field')
+          if (!validOrdinals(d, tool)) return reject('ordinal')
+          if (!needsQualifier(tool, d.qualifier) && d.qualifier !== undefined) return reject('qualifier')
+          const takesParams = tool === 'reviews.status' || isCampusFinanceParameterService(tool) ||
+            isCampusLibraryParameterService(tool) || tool === 'programs.catalog' || isCampusAcademicParameterService(tool)
+          if (!takesParams && d.parameters !== undefined) return reject('parameters')
+          firstRecoverableReason ??= 'service_scope'
+          continue
+        }
+        return reject('service_scope')
+      }
+      const payloadError = checkServicePayload(role, d.scope)
+      if (payloadError) {
+        if (!exactText && turn.decisions.length > 1 && (payloadError === 'owner_scope' || (payloadError === 'qualifier' && needsQualifier(tool, d.qualifier)))) {
+          firstRecoverableReason ??= payloadError
+          continue
+        }
+        return reject(payloadError)
+      }
+      validCount++
+    }
+    if (firstRecoverableReason && validCount === 0) return reject(firstRecoverableReason)
+    return true
   }
   const system = [
     'أنت عقل فهم واحد مشترك لكل موظفي مقر أكاديمية. افهم السؤال كاملًا بكل اللهجات، والسياق والنفي والضمائر والبنود المستقلة؛ لا تحصره بالمكتب الحالي.',
@@ -1008,55 +1094,80 @@ export async function selectCampusSharedUnderstanding(
         sentences(other.text).some(part => part && matches[0].includes(part)))) return text
     return matches[0]
   }
-  const seenDecisionKeys = new Map<string, number>()
-  for (const decision of decisions) {
+  const rawQuestion = context?.question ?? prepared.map(request => request.operationText).join(' ')
+  const preparedTexts = decisions.map(decision => {
+    const request = prepared.find(item => item.index === decision?.index)
+    if (!request) return ''
+    return decisions.length === 1
+      ? request.operationText
+      : typeof decision.text === 'string' && decision.text.trim()
+        ? decision.text.trim()
+        : request.operationText
+  })
+  const spanAnalyses = analyzeCampusCompoundSpans(rawQuestion, preparedTexts, decisions.map(d => d?.polarity))
+  const hasUnanchored = decisions.length > 1 && spanAnalyses.some(s => s.unanchored)
+  // Order anchored decisions by their actual position in the user's question so
+  // out-of-order model emissions stay aligned with user order and planner spans.
+  const orderedEntries = decisions
+    .map((decision, i) => ({ decision, text: preparedTexts[i], analysis: spanAnalyses[i], originalOrder: i }))
+    .sort((a, b) => {
+      if (a.analysis.span && b.analysis.span && a.analysis.span.start !== b.analysis.span.start) {
+        return a.analysis.span.start - b.analysis.span.start
+      }
+      return a.originalOrder - b.originalOrder
+    })
+  const seenActionSignatures = new Set<string>()
+  for (const { decision, text, analysis } of orderedEntries) {
     const request = prepared.find(item => item.index === decision?.index)
     if (!request) continue
-    const text =
-      decisions.length === 1
-        ? request.operationText
-        : typeof decision.text === 'string' && decision.text.trim()
-          ? decision.text.trim()
-          : request.operationText
-    const decisionKey = request.index + '\u0000' + text
-    const block = (state: 'excluded' | 'clarify',excludedReason?: 'foreign_owner' | 'refusal',
-      guardClarification?: CampusQualitativeClarification,counterScopeUnavailable?:true) => {
+    const block = (
+      state: 'excluded' | 'clarify',
+      excludedReason?: 'foreign_owner' | 'refusal' | 'role_forbidden',
+      guardClarification?: CampusQualitativeClarification,
+      counterScopeUnavailable?: true,
+      clarifyReason?: CampusCompoundClarifyReason,
+    ) => {
       if (!selections.has(request.index)) blocked.set(request.index, state)
       const clarification = guardClarification ?? (state === 'clarify' && decision && typeof decision === 'object'
         ? parseQualitativeClarification(decision, role) : undefined)
-      clauseDecisions.push({ index: request.index, text, blocked: state,
-        ...(state==='excluded'&&excludedReason?{excludedReason}:{}),
+      clauseDecisions.push({
+        index: request.index,
+        text,
+        blocked: state,
+        ...(state === 'excluded' && excludedReason ? { excludedReason } : {}),
+        ...(state === 'clarify' && clarifyReason ? { clarifyReason } : {}),
         ...(clarification && clarification !== 'invalid' ? { clarification } : {}),
-        ...(state==='clarify'&&counterScopeUnavailable?{counterScopeUnavailable:true}:{}) })
+        ...(state === 'clarify' && counterScopeUnavailable ? { counterScopeUnavailable: true } : {}),
+      })
     }
-    const occurrences = normalizeDecisionText(text) ? sourceText.split(normalizeDecisionText(text)).length - 1 : 0
-    const seenCount = seenDecisionKeys.get(decisionKey) ?? 0
-    if (!occurrences || seenCount >= occurrences) {
-      selections.delete(request.index)
-      fields.delete(request.index)
-      blocked.set(request.index, 'clarify')
-      for (let i = clauseDecisions.length - 1; i >= 0; i--) {
-        if (clauseDecisions[i].index === request.index && clauseDecisions[i].text === text) clauseDecisions.splice(i, 1)
-      }
-      clauseDecisions.push({ index: request.index, text, blocked: 'clarify' })
+    if (hasUnanchored || !analysis.span) {
+      block('clarify')
       continue
     }
-    seenDecisionKeys.set(decisionKey, seenCount + 1)
+    if (analysis.overlaps) {
+      block('clarify', undefined, undefined, undefined, 'overlapping_clauses')
+      continue
+    }
     if (!decision || typeof decision !== 'object' || Object.keys(decision).some(k => !allowedDecisionKeys.has(k))) {
       block('clarify')
       continue
     }
     if (decision.polarity !== 'positive') {
-      block(decision.polarity === 'negative' ? 'excluded' : 'clarify',decision.polarity==='negative'?'refusal':undefined)
+      block(decision.polarity === 'negative' ? 'excluded' : 'clarify', decision.polarity === 'negative' ? 'refusal' : undefined)
       continue
     }
     if (!['self', 'public'].includes(decision.owner)) {
-      block(decision.owner === 'other' ? 'excluded' : 'clarify',decision.owner==='other'?'foreign_owner':undefined)
+      block(decision.owner === 'other' ? 'excluded' : 'clarify', decision.owner === 'other' ? 'foreign_owner' : undefined)
       continue
     }
     if (decision.confidence !== undefined && (typeof decision.confidence !== 'number' || !Number.isFinite(decision.confidence) || decision.confidence < 0.55 || decision.confidence > 1)) {
       console.warn('[campus-reply] understanding_repair', { stage: 'canonical', reason: 'low_confidence' })
       block('clarify')
+      continue
+    }
+    // Independent negation/refusal guard (including sliced negation prefixes like "ولا " before "تفتحلي...").
+    if (hasCampusClauseRefusal(text, analysis.prefix)) {
+      block('excluded', 'refusal')
       continue
     }
     const wholeTurn =
@@ -1075,6 +1186,10 @@ export async function selectCampusSharedUnderstanding(
         block('clarify')
         continue
       }
+      if (isCleanRoleForbiddenAction(role, decision.scope, decision.action)) {
+        block('excluded', 'role_forbidden')
+        continue
+      }
       const parsedAction = parseCampusActionRequest(role, decision.scope, decision.action)
       if (!parsedAction || isCampusPublicAction(parsedAction.kind) !== (decision.owner === 'public') ||
           (role === 'ADMIN' && mentionsCampusRequests(adminEvidence(decision, text, request.operationText)) &&
@@ -1082,6 +1197,26 @@ export async function selectCampusSharedUnderstanding(
         block('clarify')
         continue
       }
+      const fullActionClause = `${analysis.prefix} ${text}`.trim()
+      if (hasCampusExplicitForeignOwner(fullActionClause, role, { isPublicAction: isCampusPublicAction(parsedAction.kind) })) {
+        block('excluded', 'foreign_owner')
+        continue
+      }
+      if (hasCampusUnresolvedCondition(text, analysis.prefix, 'action')) {
+        block('clarify', undefined, undefined, undefined, 'unresolved_condition')
+        continue
+      }
+      const actionVeto = verifyCampusActionClauseCompatibility(parsedAction, text, role)
+      if (actionVeto) {
+        block('clarify', undefined, undefined, undefined, actionVeto === 'empty_clause' ? undefined : actionVeto)
+        continue
+      }
+      const actionSig = JSON.stringify(parsedAction)
+      if (seenActionSignatures.has(actionSig)) {
+        block('clarify', undefined, undefined, undefined, 'duplicate_action')
+        continue
+      }
+      seenActionSignatures.add(actionSig)
       clauseDecisions.push({
         index: request.index,
         text,
@@ -1092,9 +1227,24 @@ export async function selectCampusSharedUnderstanding(
       blocked.delete(request.index)
       continue
     }
+    if (isCleanRoleForbiddenService(role, decision.service, allToolsSet, allowed)) {
+      block('excluded', 'role_forbidden')
+      continue
+    }
     const service = decision.service as CampusToolName | undefined
     if (!service || !allowed.has(service) || !staffOwnerOfTool(service)) {
       block('clarify')
+      continue
+    }
+    const fullServiceClause = `${analysis.prefix} ${text}`.trim()
+    if (hasCampusExplicitForeignOwner(fullServiceClause, role, {
+      isPublicService: isPublicActionOrService(service, undefined, t => publicDecision(t, decision)),
+    })) {
+      block('excluded', 'foreign_owner')
+      continue
+    }
+    if (hasCampusUnresolvedCondition(text, analysis.prefix, 'service')) {
+      block('clarify', undefined, undefined, undefined, 'unresolved_condition')
       continue
     }
     if (publicDecision(service, decision) && decision.owner !== 'public') {
@@ -1111,6 +1261,10 @@ export async function selectCampusSharedUnderstanding(
     }
     if (!supportedScopes(service, role).includes(decision.scope)) {
       block('clarify')
+      continue
+    }
+    if (decisions.length > 1 && verifyCampusServiceClauseCompatibility(service, text)) {
+      block('clarify', undefined, undefined, undefined, 'service_topic_mismatch')
       continue
     }
     const scope = decision.scope as 'account' | 'programme' | 'public'

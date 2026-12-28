@@ -295,7 +295,7 @@ test('actual talk route executes bound independent clauses in order, calls platf
   const scopedPlan=await ask('كم المتبقي من خطة الرسوم، وشو صار بقبولي في برنامج التدريب والقيادة')
   assert.deepEqual(scopedPlan.parts.map(p=>p.outcome),['answer','answer'])
   assert.match(scopedPlan.parts[0].answer,/375/)
-  assert.deepEqual(scopedPlan.parts[0].actions,[{label:'فتح خطة الرسوم المحددة داخل المقر',href:'/dashboard?tab=payments&plan=a-a'}])
+  assert.deepEqual(scopedPlan.parts[0].actions,[{label:'فتح خطة الرسوم المحددة داخل المقر',href:'/dashboard?tab=payments&plan=a-a',programId:'p-a'}])
   assert.equal(scopedPlan.parts[1].actions.length,0)
   assert.equal(calls,2)
   reads=[];user={...user,id:'another'}

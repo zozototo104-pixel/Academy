@@ -286,12 +286,12 @@ export function planCampusDialogueTools(
   const indexBlocked = new Map<number, 'excluded' | 'clarify'>()
   let cursor = 0
   for (const [i, decision] of decisions.entries()) {
+    const key = i + 1
     const needle = decisions.length === 1 ? question : normalized(decision.text)
     const span = needle ? locateDecisionSpan(question, needle, cursor) : undefined
     if (!span) return undefined
     const { start, end } = span
     cursor = end
-    const key = i + 1
     if (decision.action) {
       segments.push({ index: i, start, end, state: 'resolved', topic: 'action', operation: 'campus.action', evidence: ['model-turn'] })
       indexActions.set(key, decision.action)

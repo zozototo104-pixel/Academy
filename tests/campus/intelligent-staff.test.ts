@@ -1811,8 +1811,12 @@ for (const plannerDown of [true, false]) test('exam ordinals stay scoped when th
 
 test('same question differentiates admin student supervisor visitor guest graduate waiting suspended', () => {
   const result = Bun.spawnSync([process.execPath, '-e', `
-    import {mock} from 'bun:test'
+    import {mock,setSystemTime} from 'bun:test'
     import assert from 'node:assert/strict'
+    // The visitor's official fixture is a scheduled meeting on January 2.
+    // Pin the test clock to that Gaza calendar day rather than letting CI
+    // ask about a different day while expecting today's meeting.
+    setSystemTime(new Date('2027-01-02T09:00:00.000Z'))
     let current
     const sent=[]
     mock.module('next/server',()=>({NextResponse:Response,NextRequest:Request}))

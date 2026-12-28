@@ -9,6 +9,7 @@ import {parseCampusNeutralTurns} from '@/lib/campus-dialogue-context'
 import {issueCampusClarificationHint,verifyCampusClarificationHint} from '@/lib/campus-clarification-hint'
 import {CAMPUS_CARD_READER_SCOPES, staffCardAllowsCandidate, staffOwnerOfTool} from '@/lib/campus-staff-data-map'
 import {planCampusDialogueTools} from '@/lib/campus-dialogue-turn'
+import {campusCompoundClarifyMessage} from '@/lib/campus-compound-contract'
 import {registerCampusSourceGuard,blockedCampusSourcePositions,type CampusSourceGuard} from '@/lib/campus-source-guards'
 import {campusStudentReviewTarget} from '@/lib/campus-review-target'
 import {registerCampusLibraryGuard,blockedCampusLibraryPositions,type CampusLibraryGuard,type CampusLibraryBlock} from '@/lib/campus-library-guards'
@@ -177,9 +178,10 @@ export async function POST(request: NextRequest) {
     const renderNoReadClarification=(decision:NonNullable<typeof sharedUnderstanding>['clauseDecisions'][number], fallback:string)=>{
       const question=decision.clarification&&renderQualitativeClarification
         ?renderQualitativeClarification(decision.clarification):''
+      const reasonText=decision.clarifyReason?campusCompoundClarifyMessage(decision.clarifyReason):''
       return decision.counterScopeUnavailable
         ?counterScopeUnavailableAnswer+(question?' '+question:'')
-        :question||fallback
+        :question||reasonText||fallback
     }
     const proposedServices=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.service?[decision.service]:[])??[]
     const proposedActions=sharedUnderstanding?.clauseDecisions.flatMap(decision=>decision.action?[decision.action]:[])??[]
@@ -188,14 +190,18 @@ export async function POST(request: NextRequest) {
     // enter supervisorRecords/readCampusContext at all.
     if(aiUnderstandingEnabled&&sharedUnderstanding?.clauseDecisions.length&&!proposedServices.length&&!proposedActions.length){
       const clarify=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify')
-      const denied=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
+      const denied=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='excluded'&&(decision.excludedReason==='foreign_owner'||decision.excludedReason==='role_forbidden'))
+      const allOverlapping=sharedUnderstanding.clauseDecisions.length>1&&
+        sharedUnderstanding.clauseDecisions.every(decision=>decision.blocked==='clarify'&&decision.clarifyReason==='overlapping_clauses')
       const guidance=clarify && sharedUnderstanding.clauseDecisions.length===1 &&
-        !sharedUnderstanding.clauseDecisions[0].clarification && !sharedUnderstanding.clauseDecisions[0].counterScopeUnavailable
+        !sharedUnderstanding.clauseDecisions[0].clarification && !sharedUnderstanding.clauseDecisions[0].counterScopeUnavailable &&
+        !sharedUnderstanding.clauseDecisions[0].clarifyReason
         ? deskPolicyClarification(query.desk,sessionRole) : undefined
-      const generic=guidance??'حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.'
+      const generic=guidance??(allOverlapping?campusCompoundClarifyMessage('overlapping_clauses'):'حدّد الموضوع أو الخدمة التي تقصدها حتى أتحقق من المصدر الرسمي دون قراءة سجل غير مطلوب.')
       const deniedAnswer='لا أستطيع عرض بيانات شخص آخر أو تنفيذ إجراء خارج صلاحيات حسابك.'
-      const typed=sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&(decision.clarification||decision.counterScopeUnavailable))
-      // Excluding a refused operation and denying a foreign-owner request
+      const roleDeniedAnswer='هذه الخدمة غير متاحة ضمن صلاحية حسابك الحالي.'
+      const typed=!allOverlapping&&sharedUnderstanding.clauseDecisions.some(decision=>decision.blocked==='clarify'&&(decision.clarification||decision.counterScopeUnavailable||decision.clarifyReason))
+      // Excluding a refused operation and denying a foreign-owner or role-forbidden request
       // have the same no-read authority boundary but different meanings.
       // Keep independent denials visible without treating them as refusals.
       type NoReadPart={index:number;outcome:'clarify'|'denied';answer:string;actions:never[]}
@@ -203,6 +209,8 @@ export async function POST(request: NextRequest) {
         ?sharedUnderstanding.clauseDecisions.flatMap<NoReadPart>((decision,i)=>{
           if(decision.blocked==='excluded'&&decision.excludedReason==='foreign_owner')
             return [{index:i+1,outcome:'denied' as const,answer:deniedAnswer,actions:[]}]
+          if(decision.blocked==='excluded'&&decision.excludedReason==='role_forbidden')
+            return [{index:i+1,outcome:'denied' as const,answer:roleDeniedAnswer,actions:[]}]
           if(decision.blocked==='clarify')return [{index:i+1,outcome:'clarify' as const,
             answer:renderNoReadClarification(decision,generic),actions:[]}]
           return []
@@ -210,11 +218,15 @@ export async function POST(request: NextRequest) {
       const singleDescriptor=parts.length===1&&parts[0].outcome==='clarify'&&sharedUnderstanding.clauseDecisions.length===1
         ?sharedUnderstanding.clauseDecisions[0].clarification:undefined
       const hint=singleDescriptor?issueCampusClarificationHint(clarificationScope,singleDescriptor):undefined
+      const collapsedConflictParts =
+        !parts.length && clarify && sharedUnderstanding.clauseDecisions.length > 1
+          ? [{ index: 1, outcome: 'clarify' as const, answer: generic, actions: [] as never[] }]
+          : undefined
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',
         outcome:clarify?'clarify':denied?'denied':'answer',
         answer:parts.length?parts.map(part=>part.answer).join('\n'):clarify?generic
           :'تمام، لن أعرض المعلومات التي طلبت عدم عرضها.',
-        ...(parts.length>1?{parts}:{}),...(hint?{clarificationHint:hint}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
+        ...(parts.length>1?{parts}:collapsedConflictParts?{parts:collapsedConflictParts}:{}),...(hint?{clarificationHint:hint}:{}),actions:[],recordStatus:'not-read',contextAmbiguous:true},{headers})
     }
     let readBinding:CampusReadBinding|undefined
     let context: Awaited<ReturnType<typeof supervisorRecords>>['context']
@@ -1516,17 +1528,26 @@ export async function POST(request: NextRequest) {
       let freshPublicGrantContext:Promise<typeof context>|undefined
       const examDisplays=new Map<number,NonNullable<typeof displayedExams>[]>()
       const privatePositions=new Map(orderedPlan.clauses.flatMap(clause=>{
-        const scopes=clause.operations.map(operation=>orderedPlan.registry.verified(operation.scope))
-          .filter((scope):scope is CampusBoundScope=>!!scope&&scope.kind!=='public')
+        const scopes=clause.operations.map(operation=>({
+          scope:orderedPlan.registry.verified(operation.scope),
+          actionKind:orderedPlan.invocations.get(JSON.stringify(operation))?.actionRequest?.kind,
+        }))
+          .filter((entry):entry is {scope:CampusBoundScope;actionKind:typeof entry.actionKind}=>
+            !!entry.scope&&(entry.scope.kind!=='public'||entry.actionKind==='apply_program'))
+          .map(entry=>entry.scope)
         return scopes.length?[[clause.index,scopes] as const]:[]
       }))
       const results=await executeCampusClauseReads<CampusTypedFact>(orderedPlan.clauses,orderedPlan.allowed,orderedPlan.registry.verified,async(operation,scope)=>{
         const invocation=orderedPlan.invocations.get(JSON.stringify(operation))
         if(!invocation)return {outcome:'unavailable',facts:[]}
-        if(scope.kind!=='public'){
+        if(scope.kind!=='public'||invocation.actionRequest?.kind==='apply_program'){
           const {getSessionUserForStatus}=await import('@/lib/auth')
           const user=await getSessionUserForStatus({propagateLookupFailure:true})
-          if(!campusBoundActorMatches(scope,user))return {outcome:'denied',facts:[]}
+          if(scope.kind!=='public'){
+            if(!campusBoundActorMatches(scope,user))return {outcome:'denied',facts:[]}
+          }else if(user&&(user.status!=='ACTIVE'||['ADMIN','SUPERVISOR'].includes(user.role))){
+            return {outcome:'denied',facts:[]}
+          }
         }
         if(invocation.actionRequest){
           if(profileAiOff(profile))return {outcome:'unavailable',facts:[]}
@@ -1847,6 +1868,10 @@ export async function POST(request: NextRequest) {
           if(blockedDecision?.blocked==='excluded'&&blockedDecision.excludedReason==='foreign_owner')
             return [{index:result.index,question:work.text.original,outcome:'denied' as const,
               facts:[],actions:[],identityPrograms:[]}]
+          if(blockedDecision?.blocked==='excluded'&&blockedDecision.excludedReason==='role_forbidden')
+            return [{index:result.index,question:work.text.original,outcome:'denied' as const,
+              facts:[{type:'service_access',source:'campus-role-contract',outcome:'denied' as const,value:'هذه الخدمة غير متاحة ضمن صلاحية حسابك الحالي.'}],
+              actions:[],identityPrograms:[]}]
           return []
         }
         const immediate=orderedPlan.immediate.get(result.index)
@@ -1857,7 +1882,7 @@ export async function POST(request: NextRequest) {
         // context or substituted for a successful independent read.
         const clarificationDecision=sharedUnderstanding?.clauseDecisions[result.index-1]
         if(immediate==='clarify'&&!result.results.length&&clarificationDecision?.blocked==='clarify'&&
-          (clarificationDecision.clarification||clarificationDecision.counterScopeUnavailable)){
+          (clarificationDecision.clarification||clarificationDecision.counterScopeUnavailable||clarificationDecision.clarifyReason)){
           facts.push({type:'clarification_question',source:'campus-clarification-contract',outcome:'clarify',
             value:renderNoReadClarification(clarificationDecision,'حدّد المعلومة أو النطاق المقصود.')})
         }
@@ -1893,7 +1918,9 @@ export async function POST(request: NextRequest) {
           const {getSessionUserForStatus}=await import('@/lib/auth')
           const user=await getSessionUserForStatus({propagateLookupFailure:true})
           const scopes=[...privatePositions.values()].flat()
-          if(!scopes.every(scope=>campusBoundActorMatches(scope,user)))return 'denied'
+          if(!scopes.every(scope=>scope.kind==='public'
+            ? !(user&&(user.status!=='ACTIVE'||['ADMIN','SUPERVISOR'].includes(user.role)))
+            : campusBoundActorMatches(scope,user)))return 'denied'
           return 'allowed'
         }catch{return 'unavailable'}
       }
