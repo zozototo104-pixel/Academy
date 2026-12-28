@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { runQuotaLeaseMaintenance } from '@/lib/ai-quota-maintenance'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isAutoModeEnabled, parseAutoModeConfig } from '@/lib/ai-auto-mode'
 import {
@@ -37,6 +38,8 @@ export async function GET(request: NextRequest) {
   }
   const claimed = await claimAiAutoRefreshRun()
   if (!claimed) return NextResponse.json(redactDeep({ ok: true, skipped: true }))
+  // Local ledger housekeeping only, bounded independently of model probes.
+  const quotaMaintenance = await runQuotaLeaseMaintenance(db).catch(()=>({unavailable:true}))
   const store = {
     async read(keys: string[]) {
       const rows = await db.setting.findMany({ where: { key: { in: keys } } })
@@ -94,5 +97,5 @@ export async function GET(request: NextRequest) {
     },
     stageProfileModels,
   })
-  return NextResponse.json(redactDeep({ ok: true, lastRefreshKey: AI_AUTO_LAST_REFRESH_KEY, ...result }))
+  return NextResponse.json(redactDeep({ ok: true, lastRefreshKey: AI_AUTO_LAST_REFRESH_KEY, quotaMaintenance, ...result }))
 }

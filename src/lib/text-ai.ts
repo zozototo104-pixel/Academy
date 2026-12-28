@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'crypto'
-import { AI_QUOTA_IDENTITY_SETTING, parseQuotaRegistry, quotaCredential, quotaIdentitySecret, quotaPoolCooldownKey, quotaRegistryRevision, parseQuotaPoolCooldown, scopedQuotaFailure, stoppedByQuotaPool, type QuotaGroup } from './ai-quota-identity'
+import { createDeclaredQuotaDispatch, LocalQuotaAdmissionDenied, type QuotaDispatch } from './ai-quota-admission'
+import { createPostgresQuotaLeaseStore, type QuotaLeaseStore } from './ai-quota-lease'
+import { AI_QUOTA_IDENTITY_SETTING, parseQuotaRegistry, quotaCredential, quotaIdentitySecret, quotaRegistryMalformed, activeQuotaGroups, quotaPoolCooldownKey, quotaRegistryRevision, parseQuotaPoolCooldown, scopedQuotaFailure, stoppedByQuotaPool, type QuotaGroup } from './ai-quota-identity'
 import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { evaluateProbeResponse } from './ai-capability-probes'
 import { parseRetryAfterMs } from './ai-retry'
@@ -463,6 +465,8 @@ type TextAiSettingStore = {
 }
 
 let injectedStore: TextAiSettingStore | null = null
+let injectedQuotaStore: QuotaLeaseStore | null = null
+export function __setTextAiQuotaLeaseStoreForTests(store:QuotaLeaseStore|null) { injectedQuotaStore=store }
 let persistentCooldownCache: { at: number; values: Record<string, string> } | null = null
 let routerRequestSeq = 0
 type StickyModel = { provider: ConcreteProvider; model: string; key: string; at: number }
@@ -1043,11 +1047,12 @@ function remainingTimeoutMs(deadlineMs?: number, defaultTimeoutMs = aiProviderTi
 // inside its socket lookup; we validate every returned address there and pass
 // the validated address directly to the socket. Ordinary fetch would resolve
 // DNS again after a preflight check (DNS rebinding / SSRF).
-async function fetchCustomTextAiWithPinnedDns(provider: string, url: string, init: RequestInit, timeoutMs: number, deadlineMs?: number): Promise<Response> {
+async function fetchCustomTextAiWithPinnedDns(provider: string, url: string, init: RequestInit, timeoutMs: number, deadlineMs?: number, beforeTransport?:()=>void): Promise<Response> {
   normalizeCustomTextAiUrl(url) // HTTPS, public DNS name, no userinfo or nonstandard port.
   if (init.body != null && typeof init.body !== 'string') throw new Error('CUSTOM_PROVIDER_INVALID_BODY')
   const effectiveTimeoutMs = remainingTimeoutMs(deadlineMs, timeoutMs)
   return new Promise<Response>((resolve, reject) => {
+    beforeTransport?.()
     const request = httpsRequest(url, {
       method: init.method || 'GET',
       headers: { 'accept-encoding': 'identity', ...Object.fromEntries(new Headers(init.headers).entries()) },
@@ -1112,7 +1117,8 @@ async function fetchCustomTextAiWithPinnedDns(provider: string, url: string, ini
   })
 }
 
-export async function __testFetchWithTimeout(provider: string, url: string, init: RequestInit = {}, timeoutMs = aiProviderTimeoutMs(), deadlineMs?: number): Promise<Response> {
+export async function __testFetchWithTimeout(provider: string, url: string, init: RequestInit = {}, timeoutMs = aiProviderTimeoutMs(), deadlineMs?: number, beforeTransport?:()=>void): Promise<Response> {
+  if (beforeTransport && isCustomTextAiProviderId(provider)) return fetchCustomTextAiWithPinnedDns(provider,url,init,timeoutMs,deadlineMs,beforeTransport)
   if (isCustomTextAiProviderId(provider)) return fetchCustomTextAiWithPinnedDns(provider, url, init, timeoutMs, deadlineMs)
   const effectiveTimeoutMs = remainingTimeoutMs(deadlineMs, timeoutMs)
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -1122,6 +1128,7 @@ export async function __testFetchWithTimeout(provider: string, url: string, init
     : fallbackController.signal
   if (signal === fallbackController.signal) timer = setTimeout(() => fallbackController.abort(), effectiveTimeoutMs)
   try {
+    if(beforeTransport){beforeTransport();return await fetch(url,{...init,redirect:'error',signal})}
     return await fetch(url, { ...init, signal })
   } catch (e: any) {
     if (e?.name === 'AbortError' || e?.name === 'TimeoutError' || signal.aborted) {
@@ -1419,7 +1426,7 @@ async function readSettings(keys: string[], preserveDbError = false, strictOpenR
   } catch (error) {
     if (strictOpenRouterPriceRead) throw error
     rethrowDbConnectionIfPreserved(error, preserveDbError)
-    return Object.fromEntries(keys.map((k) => [k, '']))
+    return {...Object.fromEntries(keys.map((k) => [k, ''])),...(keys.includes(AI_QUOTA_IDENTITY_SETTING)?{_quotaRegistryReadFailed:'1'}:{})}
   }
 }
 
@@ -1468,6 +1475,9 @@ async function settings(preserveDbError = false, strictOpenRouterPriceRead = fal
     customProviders,
     customProviderKeys,
     quotaRegistryRaw: rows[AI_QUOTA_IDENTITY_SETTING] || '',
+    quotaRegistryReadFailed: rows._quotaRegistryReadFailed==='1',
+    quotaRegistryMalformed: quotaRegistryMalformed(rows[AI_QUOTA_IDENTITY_SETTING]||''),
+    quotaRegistryConfigured: parseQuotaRegistry(rows[AI_QUOTA_IDENTITY_SETTING] || ''),
     quotaRegistry: quotaIdentitySecret() ? parseQuotaRegistry(rows[AI_QUOTA_IDENTITY_SETTING] || '') : {version:1 as const,groups:[] as QuotaGroup[]},
     policy,
     policySource: normalizePolicySource(rows.AI_ROUTER_POLICY_SOURCE || env('AI_ROUTER_POLICY_SOURCE') || 'legacy'),
@@ -4378,8 +4388,8 @@ function toAnthropicMessages(opts: TextAiCallOpts): any[] {
   }]
 }
 
-async function parseResponse(response: Response): Promise<any> {
-  const text = await response.text().catch(() => '')
+async function parseResponse(response: Response, observe?: (status:number)=>void): Promise<any> {
+  const text = await response.text().then(body=>{observe?.(response.status);return body}).catch(() => '')
   try {
     return text ? JSON.parse(text) : {}
   } catch {
@@ -4580,7 +4590,7 @@ export async function reportGeminiLiveKeyFailure(keyIndex: number, error: unknow
   }
 }
 
-async function callGemini(key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callGemini(key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`
   const response = await fetchWithTimeout('Gemini', url, {
     method: 'POST',
@@ -4596,8 +4606,8 @@ async function callGemini(key: string, model: string, opts: TextAiCallOpts): Pro
           : {}),
       },
     }),
-  }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerAttemptTimeoutMs(opts), opts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp('Gemini', response.status, data, response)
   const text = (data?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || '').join('\n').trim()
   if (!text) throw new Error('GEMINI_EMPTY_RESPONSE')
@@ -4622,27 +4632,27 @@ export function __testOpenAiResponsesBodyForTests(model: string, opts: TextAiCal
   return openAiResponsesBody(model, opts)
 }
 
-async function callOpenAIResponses(s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callOpenAIResponses(s: Settings, key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const response = await fetchWithTimeout('OpenAI', `${s.openaiBaseUrl}/responses`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(openAiResponsesBody(model, opts)),
-  }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerAttemptTimeoutMs(opts), opts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp('OpenAI', response.status, data, response)
   const text = extractOpenAiText(data)
   if (!text) throw new Error('OPENAI_EMPTY_RESPONSE')
   return text
 }
 
-async function callAnthropic(key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callAnthropic(key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const messages = toAnthropicMessages(opts)
   const response = await fetchWithTimeout('Anthropic', 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, system: promptWithJsonInstruction(opts), messages, max_tokens: opts.maxOutputTokens ?? (opts.json ? 4096 : 2048) }),
-  }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerAttemptTimeoutMs(opts), opts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp('Anthropic', response.status, data, response)
   const text = (data?.content || []).map((p: any) => p?.text || '').join('\n').trim()
   if (!text) throw new Error('ANTHROPIC_EMPTY_RESPONSE')
@@ -4674,7 +4684,7 @@ export function __testChatCompletionVisibleTextForTests(message: any): string {
   return content.map((part: any) => typeof part === 'string' ? part : (part?.type === 'text' && typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n').trim()
 }
 
-async function callChatCompletions(provider: string, baseUrl: string, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callChatCompletions(provider: string, baseUrl: string, key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const providerOpts = withNvidiaNoThinkDirective(provider, baseUrl, model, opts)
   if (isCustomTextAiProviderId(provider)) await assertPublicCustomTextAiUrl(baseUrl)
   const response = await fetchWithTimeout(provider, `${baseUrl}/chat/completions`, {
@@ -4686,8 +4696,8 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
       ...(provider === 'OPENROUTER' ? { 'HTTP-Referer': env('NEXT_PUBLIC_APP_URL') || 'https://academy.local', 'X-Title': 'AACT Academy' } : {}),
     },
     body: JSON.stringify(openAiChatCompletionsBody(provider, baseUrl, model, providerOpts)),
-  }, providerRequestTimeoutMs(provider, providerOpts), providerOpts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerRequestTimeoutMs(provider, providerOpts), providerOpts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp(provider, response.status, data, response)
   await observeReportedPaid(provider, baseUrl, key, model, data, response)
   const choice = data?.choices?.[0] || {}
@@ -4710,16 +4720,16 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
   return text
 }
 
-async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paidReserved = false): Promise<string> {
+async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paidReserved = false, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   if (!paidReserved && await reportedPaidForKey(s, provider, key, model, opts.preserveDbSettingsConnectionError)) throw new ReportedPaidModelSkipped()
   // The reservation may have waited on a database lock. Check again
   // before entering any adapter, including SDK paths without fetch.
   if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
-  if (provider === 'GEMINI') return callGemini(key, model, opts)
-  if (provider === 'OPENAI') return callOpenAIResponses(s, key, model, opts)
-  if (provider === 'ANTHROPIC') return callAnthropic(key, model, opts)
+  if (provider === 'GEMINI') return callGemini(key, model, opts, observe,beforeTransport)
+  if (provider === 'OPENAI') return callOpenAIResponses(s, key, model, opts, observe,beforeTransport)
+  if (provider === 'ANTHROPIC') return callAnthropic(key, model, opts, observe,beforeTransport)
   if (provider === 'ZAI' && hasVisionAttachments(opts)) return callZaiVision(model, opts)
-  return callChatCompletions(provider, baseFor(s, provider), key, model, opts)
+  return callChatCompletions(provider, baseFor(s, provider), key, model, opts, observe,beforeTransport)
 }
 
 function tryRepairJsonText(raw: string): { ok: true; text: string } | { ok: false; reason: string } {
@@ -4798,9 +4808,9 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
 }
 
 class ChatAttemptLimitError extends Error {}
-async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, consumeAttempt?: () => void): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
-  consumeAttempt?.()
-  const first = await callWithBudget(provider, s, key, model, opts, paid)
+async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, consumeAttempt?: () => void, quotaDispatch?: QuotaDispatch): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
+  if(!quotaDispatch) consumeAttempt?.()
+  const first = await callWithBudget(provider, s, key, model, opts, paid, quotaDispatch, consumeAttempt)
   if (first === null) return null
   if (!opts.json) return { text: first }
   if (opts.geminiResponseJsonSchema) {
@@ -4818,7 +4828,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
   const repaired = tryRepairJsonText(first)
   if (repaired.ok) return { text: repaired.text, jsonOk: true }
 
-  consumeAttempt?.()
+  if(!quotaDispatch) consumeAttempt?.()
   const retry = await callWithBudget(provider, s, key, model, {
     ...opts,
     ...(provider === 'APINEX' && opts.taskType === 'BOOK_ENRICH' ? { apinexPromptOnlyJson: true } : {}),
@@ -4828,7 +4838,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
       { role: 'model', text: first.slice(0, 2000) },
       { role: 'user', text: 'أعد نفس المطلوب بصيغة JSON صالحة فقط، بدون أي نص خارج JSON.' },
     ],
-  }, paid)
+  }, paid, quotaDispatch, consumeAttempt)
   if (retry === null) return null
   const repairedRetry = tryRepairJsonText(retry)
   if (repairedRetry.ok) return { text: repairedRetry.text, jsonOk: true, retriedJson: true }
@@ -5219,19 +5229,28 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
   }
 }
 
-async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
+async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, quotaDispatch?:QuotaDispatch,consumeAttempt?:()=>void) {
   // JSON repair re-enters here without another iteration of the router.
   if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
-  if (!paid) return callProvider(provider, s, key, model, opts)
+  // Budget the adapter-effective system prompt and output ceiling, not
+  // just caller input (NVIDIA adds an instruction/minimum output; native
+  // OpenAI Responses also clamps output).
+  const quotaInput=()=>{
+    const actual = provider==='GEMINI'||provider==='ANTHROPIC'||provider==='OPENAI' ? opts : withNvidiaNoThinkDirective(provider,baseFor(s,provider),model,opts)
+    const output=provider==='OPENAI'?Math.max(16,Number(actual.maxOutputTokens??(actual.json?4096:2048))):provider==='GEMINI'||provider==='ANTHROPIC'?(actual.maxOutputTokens??(actual.json?4096:2048)):chatCompletionsMaxTokens(provider,baseFor(s,provider),actual)
+    return {...actual,system:promptWithJsonInstruction(actual),maxOutputTokens:output}
+  }
+  const dispatch = (paidReserved:boolean) => quotaDispatch ? quotaDispatch((observe,beforeTransport)=>callProvider(provider,s,key,model,opts,paidReserved,observe,beforeTransport),quotaInput(),opts.deadlineMs,consumeAttempt) : callProvider(provider,s,key,model,opts,paidReserved)
+  if (!paid) return dispatch(false)
   const date = utcDateKey()
   const amount = estimatedPaidCostUsd(opts)
   if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, opts.preserveDbSettingsConnectionError === true))) return null
   try {
-    return await callProvider(provider, s, key, model, opts, true)
+    return await dispatch(true)
   } catch (error) {
     // Explicit rejections did not generate output. Keep the reservation on
     // ambiguous timeouts or lost responses, and on later validation errors.
-    if (error instanceof UnsentDeadline || [401, 402, 403, 429].includes(statusFromError(error) || 0)) {
+    if (error instanceof UnsentDeadline || error instanceof LocalQuotaAdmissionDenied || error instanceof ChatAttemptLimitError || [401, 402, 403, 429].includes(statusFromError(error) || 0)) {
       await adjustPaidSpend(s, date, -amount)
     }
     throw error
@@ -5429,6 +5448,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const baseSettings = await settings(preserveDbError)
   let taskSettings = baseSettings
   const taskPurpose = effectiveOpts.purpose || 'CHAT'
+  if (!visionCall && taskPurpose==='CHAT' && (effectiveOpts.taskLevel||'GENERAL')==='GENERAL' && Number.isFinite(effectiveOpts.deadlineMs) && !effectiveOpts.skipAutoSelection && (baseSettings.quotaRegistryReadFailed || baseSettings.autoMode && baseSettings.quotaRegistryMalformed)) {
+    // A settings read failure can hide the saved AUTO selection itself;
+    // do not silently fall back to a route which bypasses configured caps.
+    throw Object.assign(new Error('AI_QUOTA_REGISTRY_UNAVAILABLE'),{code:'AI_QUOTA_REGISTRY_UNAVAILABLE',retryAt:new Date(Date.now()+5000).toISOString()})
+  }
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
   // the choke point below — a failed discovery, a lost lease and a
   // proven-empty pool are three different answers, and only the last
@@ -5736,6 +5760,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // academic, vision, health, or known paid request timing.
   const boundedAutoChat = autoResolution.autoOverride && taskPurpose === 'CHAT' && taskLevel === 'GENERAL' &&
     Number.isFinite(effectiveOpts.deadlineMs)
+  const localQuotaStore = boundedAutoChat && !visionCall && s.quotaRegistry.groups.some(g=>g.limits) ? injectedQuotaStore||createPostgresQuotaLeaseStore(db) : undefined
   const batches = autoResolution.autoOverride
     ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky, boundedAutoChat ? 1 : 3)
     : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
@@ -5767,6 +5792,13 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   } : undefined
   batchLoop: for (const [batchIndex, batch] of batches.entries()) {
     const { provider } = batch
+    // Rotation of the server identity secret invalidates declarations. Do
+    // not silently escape configured limits when no current credential can
+    // be matched to the provider's configured scopes.
+    if(boundedAutoChat && !visionCall && s.quotaRegistryConfigured.groups.some(g=>g.provider===provider&&g.limits)) {
+      const active=quotaIdentitySecret()&&providerKeys(s,provider).some((key,i)=>s.quotaRegistryConfigured.groups.some(g=>g.provider===provider&&g.credentialIds.includes(quotaCredential(provider,baseFor(s,provider),key,i+1).id)))
+      if(!active){noteSkip(provider,'-','QUOTA_IDENTITY_RELINK_REQUIRED');continue}
+    }
     if (stoppedProvidersThisRequest.has(provider)) {
       noteSkip(provider, '-', 'UPSTREAM_STOP_THIS_REQUEST')
       continue
@@ -5877,6 +5909,15 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             skippedCooldownUntil = skippedCooldownUntil == null ? durableWait : Math.min(skippedCooldownUntil,durableWait)
             continue
           }
+          // If an administrator explicitly sets a local cap, unmanaged
+          // siblings cannot escape it by claiming independence. Require a
+          // declaration at every applicable capped scope, without inventing
+          // a membership or cap for the unbound credential. The default
+          // with no configured local limits remains B1/B2 behavior.
+          const groupsForKey=activeQuotaGroups(s.quotaRegistry,identity,model)
+          if(localQuotaStore&&s.quotaRegistry.groups.some(g=>g.provider===provider&&g.limits&&(g.scope!=='model'||g.model===model)&&!groupsForKey.some(x=>x.scope===g.scope))) {
+            noteSkip(provider,model,'QUOTA_IDENTITY_RELINK_REQUIRED');continue
+          }
           if (stoppedByQuotaPool(s.quotaRegistry,identity,stoppedPoolsThisRequest,model)) {
             localLimit = true
             noteSkip(provider,model,'UPSTREAM_DECLARED_POOL_STOP_THIS_REQUEST')
@@ -5964,7 +6005,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         const sliceUntil = sliceMs > 0 && sliceMs < remaining ? started + sliceMs : undefined
         const attemptOpts = sliceUntil ? { ...effectiveOpts, deadlineMs: sliceUntil } : effectiveOpts
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, attemptOpts, paidForKey, consumeChatAttempt)
+          // Only the deadline-bounded text CHAT lane opts into new local
+          // caps. Unconfigured groups and other routes retain existing policy.
+          const quotaDispatch = boundedAutoChat && !visionCall && identity && s.quotaRegistry.groups.some(g=>g.provider===provider && g.limits) ? createDeclaredQuotaDispatch({registry:s.quotaRegistry,provider,base:baseFor(s,provider),key:currentKey,keyIndex,model,store:localQuotaStore!,knownUnsent:error=>error instanceof UnsentDeadline||error instanceof ReportedPaidModelSkipped||error instanceof ReportedPaidRegistryUnavailable}) : undefined
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, attemptOpts, paidForKey, consumeChatAttempt,quotaDispatch)
           if (!providerResult) {
             paidAvailable = false
             noteNoCandidate(provider, model, 'NO_BALANCE')
@@ -6051,6 +6095,16 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             attempts.push(attempt)
             recordAttempt(attempt)
             throw deadlineExceeded()
+          }
+          if (e instanceof LocalQuotaAdmissionDenied) {
+            localLimit = true
+            if (e.group && !stoppedPoolsThisRequest.some(g=>g.id===e.group!.id)) stoppedPoolsThisRequest.push(e.group)
+            if (!e.group && e.reason!=='limit') stoppedProvidersThisRequest.add(provider)
+            notePreflightWait(e.retryAt,429)
+            rememberCooldown({until:e.retryAt,status:429,reason:'QUOTA_EXHAUSTED'})
+            skippedCooldownUntil=skippedCooldownUntil==null?e.retryAt:Math.min(skippedCooldownUntil,e.retryAt)
+            noteSkip(provider,model,e.message)
+            continue
           }
           if (e instanceof UnsentDeadline) throw deadlineExceeded()
           if (e instanceof PaidReservationInterrupted) throw e.dbError

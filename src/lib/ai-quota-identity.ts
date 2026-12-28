@@ -6,11 +6,16 @@ import { createHash, createHmac } from 'node:crypto'
 export const AI_QUOTA_IDENTITY_SETTING = 'AI_AUTO_QUOTA_IDENTITY_V1'
 export const QUOTA_SCOPES = ['organization', 'project', 'account', 'workspace', 'key', 'model'] as const
 export type QuotaScope = typeof QUOTA_SCOPES[number]
+export const QUOTA_LOCAL_DIMENSIONS = ['RPM','RPD','TPM','TPD','CONCURRENCY'] as const
+export type QuotaLocalDimension = typeof QUOTA_LOCAL_DIMENSIONS[number]
+export type QuotaLocalLimits = Partial<Record<QuotaLocalDimension,number>>
 export type QuotaCredential = { id: string; provider: string; endpointId: string; keyIndex: number }
 export type QuotaGroup = {
   id: string; provider: string; scope: QuotaScope; label: string; credentialIds: string[]; model?: string
   // Admin declaration is not an upstream verification claim.
   provenance: 'declared'
+  // Optional Academy-local admission caps, not upstream usage or pricing.
+  limits?: QuotaLocalLimits
 }
 export type QuotaRegistry = { version: 1; groups: QuotaGroup[] }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -33,6 +38,7 @@ export function quotaCredential(provider: string, base: string, key: string, key
   const id = createHmac('sha256',secret).update(JSON.stringify(['credential-v1',endpointId,key])).digest('hex')
   return { id, provider, endpointId, keyIndex }
 }
+export function quotaRegistryMalformed(raw:string):boolean {if(!raw.trim())return false;try{validateQuotaRegistry(JSON.parse(raw));return false}catch{return true}}
 export function parseQuotaRegistry(raw: string): QuotaRegistry {
   try { return validateQuotaRegistry(JSON.parse(raw)) } catch { return { version: 1, groups: [] } }
 }
@@ -44,7 +50,7 @@ export function validateQuotaRegistry(value: unknown, current?: readonly QuotaCr
   const credentials = current ? new Map(current.map(c => [c.id,c])) : undefined
   const groups: QuotaGroup[] = row.groups.map(input => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('INVALID_QUOTA_GROUP')
-    const { id, provider, scope, label, credentialIds, model, provenance } = input as Partial<QuotaGroup>
+    const { id, provider, scope, label, credentialIds, model, provenance, limits } = input as Partial<QuotaGroup>
     if (typeof id !== 'string' || !UUID.test(id) || ids.has(id) || typeof provider !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(provider) || !scope || !QUOTA_SCOPES.includes(scope) || typeof label !== 'string' || !label.trim() || label.length > 100 || /[\x00-\x1f\x7f]/.test(label) || provenance !== 'declared' || !Array.isArray(credentialIds) || !credentialIds.length || credentialIds.length > 100) throw Error('INVALID_QUOTA_GROUP')
     if (scope === 'key' && credentialIds.length !== 1) throw Error('INVALID_QUOTA_KEY_GROUP')
     if (scope === 'model' ? (typeof model !== 'string' || !/^[a-zA-Z0-9@][a-zA-Z0-9@_.\/:\-]{0,179}$/.test(model)) : model !== undefined) throw Error('INVALID_QUOTA_MODEL_GROUP')
@@ -60,7 +66,15 @@ export function validateQuotaRegistry(value: unknown, current?: readonly QuotaCr
       if (c) endpointIds.add(c.endpointId)
     }
     if (endpointIds.size > 1) throw Error('CROSS_ENDPOINT_QUOTA_GROUP')
-    return { id, provider, scope, label: label.trim(), credentialIds: [...credentialIds].sort(), ...(scope==='model'?{model}:{}), provenance: 'declared' }
+    const cleanLimits:QuotaLocalLimits={}
+    if(limits!==undefined) {
+      if(!limits||typeof limits!=='object'||Array.isArray(limits))throw Error('INVALID_QUOTA_LIMITS')
+      for(const [dimension,limit] of Object.entries(limits)) {
+        if(!QUOTA_LOCAL_DIMENSIONS.includes(dimension as QuotaLocalDimension)||!Number.isSafeInteger(limit)||limit<=0||limit>(dimension==='CONCURRENCY'?1000:1_000_000_000))throw Error('INVALID_QUOTA_LIMITS')
+        cleanLimits[dimension as QuotaLocalDimension]=limit
+      }
+    }
+    return { id, provider, scope, label: label.trim(), credentialIds: [...credentialIds].sort(), ...(scope==='model'?{model}:{}), provenance: 'declared',...(Object.keys(cleanLimits).length?{limits:cleanLimits}:{}) }
   })
   // Explicit child scopes cannot contradict known organization membership.
   // Missing ancestry is not evidence of a separate organization.

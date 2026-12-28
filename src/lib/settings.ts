@@ -166,7 +166,7 @@ export const DEFAULT_SETTINGS: SettingDef[] = [
 ]
 
 export async function getSettings(): Promise<Record<string, string>> {
-  const rows = await db.setting.findMany({ where: { NOT: [{ key: { startsWith: PROOF_INTENT_PREFIX } }, { key: 'AI_AUTO_QUOTA_IDENTITY_V1' }, { key: { startsWith: 'AI_AUTO_QUOTA_COOLDOWN:' } }] } })
+  const rows = await db.setting.findMany({ where: { NOT: [{ key: { startsWith: PROOF_INTENT_PREFIX } }, { key: 'AI_AUTO_QUOTA_IDENTITY_V1' }, { key: { startsWith: 'AI_AUTO_QUOTA_COOLDOWN:' } }, { key: { startsWith: 'AI_QUOTA_LEASE_V1:' } }, { key: { startsWith: 'AI_QUOTA_COUNTER_V1:' } }, { key: { startsWith: 'AI_QUOTA_MAINTENANCE_V1:' } }] } })
   const map: Record<string, string> = {}
   for (const def of DEFAULT_SETTINGS) map[def.key] = def.value
   for (const r of rows) map[r.key] = r.value

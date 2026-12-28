@@ -46,7 +46,7 @@ export async function PUT(req: NextRequest) {
         if(count!==1)return false
       }
       // Audit only internal group IDs, scope and number of members, never keys or digests.
-      const summarize=(groups:typeof registry.groups)=>groups.map(g=>({id:g.id,provider:g.provider,scope:g.scope,members:g.credentialIds.length}))
+      const summarize=(groups:typeof registry.groups)=>groups.map(g=>({id:g.id,provider:g.provider,scope:g.scope,members:g.credentialIds.length,limits:g.limits||{}}))
       await tx.auditLog.create({data:{actorId:admin.id,actorName:admin.name,action:'AI_QUOTA_IDENTITY_UPDATED',entity:'Setting',entityId:AI_QUOTA_IDENTITY_SETTING,details:JSON.stringify({before:summarize(snapshot.registry.groups),after:summarize(registry.groups)})}})
       return true
     })
