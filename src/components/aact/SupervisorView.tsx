@@ -9,7 +9,7 @@ import {
 import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
 
 import { writtenScoreLabel } from '@/lib/thesis-meeting'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api } from '@/lib/store'
 import { supervisorTargetQuery, type SupervisorServiceTarget } from '@/lib/supervisor-service-target'
@@ -288,9 +288,13 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
   // whichever card is now selected. Quiet roster reads use the current target.
   const rosterScope = target ? supervisorTargetQuery(target) : ''
   const currentConversation = useRef({ rosterScope, admissionId: selected?.id, revision: 0 })
-  if (currentConversation.current.rosterScope !== rosterScope || currentConversation.current.admissionId !== selected?.id) {
-    currentConversation.current = { rosterScope, admissionId: selected?.id, revision: currentConversation.current.revision + 1 }
-  }
+  // Commit the scope before user events or async completions can act on
+  // the new selection; an abandoned render must not advance its epoch.
+  useLayoutEffect(() => {
+    if (currentConversation.current.rosterScope !== rosterScope || currentConversation.current.admissionId !== selected?.id) {
+      currentConversation.current = { rosterScope, admissionId: selected?.id, revision: currentConversation.current.revision + 1 }
+    }
+  }, [rosterScope, selected?.id])
   const thread = useSupervisionThread<SupervisorMessage>(selected?.id)
   const { messages, error: messageLoadError } = thread
   const newestMessageId = messages?.at(-1)?.id
