@@ -1235,10 +1235,18 @@ function rateLimitMessageMentionsSpecificModel(model: string, message: unknown):
   return !!((safeModel && msg.includes(safeModel)) || /per model|model:\s*[a-z0-9][a-z0-9_.\/:\-]*|for\s+(the\s+)?model\s+[a-z0-9][a-z0-9_.\/:\-]*|on\s+[a-z0-9][a-z0-9_.\/:\-]*[:/.\-][a-z0-9_.\/:\-]*/i.test(msg))
 }
 
+function explicitAccountAllowance(message: unknown, status?: number): boolean {
+  const text = String(message || '')
+  return Number(status || 429) === 429 &&
+    !/\bper[-\s]+model\b|\bmodel[-\s]+(?:specific|level|rate[-\s]*limit|quota)\b/i.test(text) &&
+    /\b\d+(?:\.\d+)?\s+(?:requests?|calls?|tokens?)\s+(?:per|every)\s+(?:\d+(?:\.\d+)?\s+)?(?:seconds?|minutes?|hours?|days?)\s+(?:for|per)\s+(?:(?:this|the|your)\s+)?account\b/i.test(text)
+}
+
 export function classifyRateLimitScope(model: string, message: unknown, status?: number, auto = false, strictAccountScope = false): 'model' | 'key' {
   const msg = String(message || '').toLowerCase()
   const mentionsSpecificModel = rateLimitMessageMentionsSpecificModel(model, msg)
   if (Number(status || 0) === 402 || /free-models-per-day|insufficient_quota|billing|credit|insufficient balance/i.test(msg)) return 'key'
+  if (strictAccountScope && explicitAccountAllowance(msg, status)) return 'key'
   // Bounded CHAT only: explicit account-wide quota wording takes priority
   // over an incidental model name, but an expressly per-model cap remains
   // model-scoped. A bare mention of an account is not evidence of scope.
@@ -1261,8 +1269,8 @@ export function accountRateLimitStopMessage(args: { provider: string; model: str
   const status = Number(args.status || 0)
   if (status && status !== 429) return null
   const msg = String(args.message || '')
-  if (rateLimitMessageMentionsSpecificModel(args.model, msg)) return null
-  const accountScope = /for this account|per account|account[-\s]?(wide|level)?\s*(rate\s*)?limit|rate limit[^.]*\baccount\b|account quota/i.test(msg)
+  if (rateLimitMessageMentionsSpecificModel(args.model, msg) && !explicitAccountAllowance(msg, status)) return null
+  const accountScope = explicitAccountAllowance(msg, status) || /for this account|per account|account[-\s]?(wide|level)?\s*(rate\s*)?limit|rate limit[^.]*\baccount\b|account quota/i.test(msg)
   if (!accountScope && classifyRateLimitScope(args.model, msg, status || 429) !== 'key') return null
   if (!accountScope && !/rate.?limit|too many requests|quota/i.test(msg)) return null
   const retrySeconds = msg.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i)
@@ -1316,6 +1324,23 @@ function rateLimitCooldownMinutes(e: any, message: string, model?: string, inclu
   if (minutes) return Math.max(1, Math.ceil(Number(minutes[1])))
   if (model && rateLimitMessageMentionsSpecificModel(model, msg) && /per\s*day|perday|daily/i.test(msg)) return 60
   return 2
+}
+
+// Account-wide evidence is stronger than a model cooldown. Honor the
+// longest explicit provider delay; absent a reset, wait the full allowance
+// interval rather than assuming a short reset for a long-period account cap.
+function accountAllowanceCooldownMinutes(e: any, message: string): number {
+  const text = String(message || '')
+  const secondsPerUnit = (unit: string): number => /^d/i.test(unit) ? 86400 : /^h/i.test(unit) ? 3600 : /^m/i.test(unit) ? 60 : 1
+  const explicitBodyWait = [...text.matchAll(/\bretry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b/gi)]
+    .map(match => Number(match[1]) * secondsPerUnit(match[2]))
+    .filter(seconds => Number.isFinite(seconds) && seconds > 0 && Number.isFinite(new Date(Date.now() + seconds * 1000).getTime()))
+  const header = providerHeaderCooldownMinutes(e, true)
+  const reportedWait = Math.max(0, header || 0, ...explicitBodyWait.map(seconds => Math.ceil(seconds / 60)))
+  if (reportedWait > 0) return reportedWait
+  const allowance = text.match(/\b\d+(?:\.\d+)?\s+(?:requests?|calls?|tokens?)\s+(?:per|every)\s+(?:(\d+(?:\.\d+)?)\s+)?(seconds?|minutes?|hours?|days?)\s+(?:for|per)\s+(?:(?:this|the|your)\s+)?account\b/i)
+  const period = allowance ? Math.ceil(Number(allowance[1] || 1) * secondsPerUnit(allowance[2]) / 60) : 0
+  return Math.max(rateLimitCooldownMinutes(e, text, undefined, true), Number.isFinite(period) && Number.isFinite(new Date(Date.now() + period * 60_000).getTime()) ? period : 0)
 }
 
 function shouldEscalateModelRateLimit(provider: string, key: string, model: string, message: string): boolean {
@@ -1684,7 +1709,7 @@ export async function textAiQuotaIdentitySnapshot() {
   return { credentials, registry: s.quotaRegistry, revision: quotaRegistryRevision(s.quotaRegistryRaw) }
 }
 
-async function saveQuotaPoolCooldown(group: QuotaGroup, until: number, errorCode: string) {
+async function saveQuotaPoolCooldown(group: QuotaGroup, until: number, errorCode: string, provenance = 'declared-pool+typed-upstream') {
   const store = settingStore(), key = quotaPoolCooldownKey(group)
   // Monotonic CAS, so a concurrent shorter cooldown cannot erase longer evidence.
   if (!store.compareAndSet) return
@@ -1692,7 +1717,7 @@ async function saveQuotaPoolCooldown(group: QuotaGroup, until: number, errorCode
     for (let i=0;i<3;i++) {
       const raw = (await store.read([key]))[key] || ''
       if (parseQuotaPoolCooldown(raw, Date.now()) >= until) return
-      if (await store.compareAndSet(key,raw,JSON.stringify({until,errorCode,provenance:'declared-pool+typed-upstream'}))) return
+      if (await store.compareAndSet(key,raw,JSON.stringify({until,errorCode,provenance}))) return
     }
   } catch { /* Current request still stops the proven pool. Do not retry provider. */ }
 }
@@ -5968,6 +5993,26 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             continue
           }
         }
+        if (boundedAutoChat) {
+          // A provider's explicit account limit is not permission to try
+          // unknown sibling credentials. Require proven separate account.
+          const registry = s.quotaRegistry
+          const currentAccount = identity && activeQuotaGroups(registry, identity).find(g => g.scope === 'account')
+          const accountWait = Math.max(0, ...providerKeys(s, provider).map((otherKey, i) => {
+            const cooldown = persistentKeyCooldown(persistentCooldowns, provider, i + 1, otherKey) || activeMemoryCooldown(provider, otherKey)
+            if (cooldown?.status !== 429 || cooldown.reason !== 'ACCOUNT_QUOTA_EXHAUSTED') return 0
+            const otherAccount = currentAccount && activeQuotaGroups(registry, quotaCredential(provider, baseFor(s, provider), otherKey, i + 1)).find(g => g.scope === 'account')
+            return currentAccount && otherAccount && currentAccount.id !== otherAccount.id ? 0 : cooldown.until
+          }))
+          if (accountWait > Date.now()) {
+            localLimit = true
+            noteSkip(provider, model, 'COOLDOWN_ACCOUNT')
+            notePreflightWait(accountWait, 429)
+            rememberCooldown({until:accountWait,status:429,reason:'QUOTA_EXHAUSTED'})
+            skippedCooldownUntil = skippedCooldownUntil == null ? accountWait : Math.min(skippedCooldownUntil, accountWait)
+            continue
+          }
+        }
         const persistedKeyCooldown = persistentKeyCooldown(persistentCooldowns, provider, keyIndex, currentKey)
         const autoKeyModel = (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) && providerKeys(s, provider).length > 1
           ? `auto-subscription:${keyHashForRateLimit(currentKey)}:${model}` : undefined
@@ -6161,12 +6206,17 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           const requestId = rawRequestId
             ? __testRedactCustomTextAiErrorForTests(provider, currentKey, rawRequestId).slice(0, 120)
             : undefined
-          const autoFailure = classifyAutoFailure(e, status, autoResolution.autoOverride ? { provider,
+          let autoFailure = classifyAutoFailure(e, status, autoResolution.autoOverride ? { provider,
             nativeOpenAi: provider === 'OPENAI' && /^https:\/\/api\.openai\.com(?:\/|$)/i.test(s.openaiBaseUrl),
             quotaScope: isQuotaLike(e) ? classifyRateLimitScope(model, msg, status, true, boundedAutoChat) : undefined,
             strictRequestStop: boundedAutoChat,
           } : undefined)
-          const quotaPool = autoResolution.autoOverride && identity && (e?.providerShouldRetry !== false || boundedAutoChat) && autoFailure.stopProviderForRequest ? scopedQuotaFailure(autoFailure.errorCode,identity,baseFor(s,provider),s.quotaRegistry) : undefined
+          const accountAllowance = boundedAutoChat && status === 429 && autoFailure.failureKind === 'QUOTA_EXHAUSTED' &&
+            (autoFailure.cooldownScope === 'KEY' || autoFailure.errorCode === 'UPSTREAM_STOP_RETRY') &&
+            explicitAccountAllowance(msg, status)
+          if (accountAllowance) autoFailure = { ...autoFailure, cooldownScope: 'KEY', errorCode: 'ACCOUNT_QUOTA_EXHAUSTED', stopProviderForRequest: true }
+          const accountPool = accountAllowance && identity ? activeQuotaGroups(s.quotaRegistry, identity).find(g => g.scope === 'account') : undefined
+          const quotaPool = accountPool || (autoResolution.autoOverride && identity && (e?.providerShouldRetry !== false || boundedAutoChat) && autoFailure.stopProviderForRequest ? scopedQuotaFailure(autoFailure.errorCode,identity,baseFor(s,provider),s.quotaRegistry) : undefined)
           const classifiedQuota = autoResolution.autoOverride && (autoFailure.stopProviderForRequest || autoFailure.failureKind === 'QUOTA_EXHAUSTED')
           lastResult = { provider, model, ok: false, error: msg, at }
           const attempt = { provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at,
@@ -6208,7 +6258,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 taskType: effectiveOpts.taskType || null,
                 failureKind: autoFailure.failureKind,
                 cooldownScope: quotaPool ? 'DECLARED_POOL' : autoFailure.stopProviderForRequest ? autoFailure.cooldownScope : autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
-                detail: { status: status || null, errorCode: autoFailure.errorCode, ...(quotaPool?{scope:quotaPool.scope,provenance:'declared-pool+typed-upstream'}:{}) },
+                detail: { status: status || null, errorCode: autoFailure.errorCode, ...(quotaPool?{scope:quotaPool.scope,provenance:accountAllowance?'declared-pool+explicit-account':'declared-pool+typed-upstream'}:{}) },
               } }).catch(() => {})
             } catch { /* optional telemetry must never block failover */ }
           }
@@ -6218,7 +6268,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             // durable invented key/account/model readiness verdict.
             if (autoFailure.cooldownScope === 'KEY') {
               const minutes = autoFailure.failureKind === 'QUOTA_EXHAUSTED'
-                ? rateLimitCooldownMinutes(e, msg, model, true) : providerHeaderCooldownMinutes(e, true) ?? 24 * 60
+                ? (accountAllowance ? accountAllowanceCooldownMinutes(e, msg) : rateLimitCooldownMinutes(e, msg, model, true)) : providerHeaderCooldownMinutes(e, true) ?? 24 * 60
               markCooldown(provider, currentKey, autoFailure.errorCode, minutes, status)
               await markPersistentCooldown(provider, keyIndex, undefined, autoFailure.errorCode, status, minutes, currentKey)
               if (boundedAutoChat && autoFailure.failureKind==='QUOTA_EXHAUSTED') {
@@ -6233,11 +6283,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             if (pool) {
               // Known explicit native project/org cap + deliberate admin group.
               // Unmapped siblings cannot act as independent pools in this request.
-              const minutes = providerHeaderCooldownMinutes(e,true) ?? 24*60
+              const minutes = accountAllowance ? accountAllowanceCooldownMinutes(e,msg) : providerHeaderCooldownMinutes(e,true) ?? 24*60
               const until = Date.now() + minutes*60_000
               persistentPoolCooldowns.set(pool.id,until)
               if (!stoppedPoolsThisRequest.some(g=>g.id===pool.id)) stoppedPoolsThisRequest.push(pool)
-              await saveQuotaPoolCooldown(pool,until,autoFailure.errorCode)
+              await saveQuotaPoolCooldown(pool,until,autoFailure.errorCode,accountAllowance?'declared-pool+explicit-account':'declared-pool+typed-upstream')
               noteSkip(provider,model,'UPSTREAM_DECLARED_POOL_STOP_THIS_REQUEST')
               // Local scope wait never poisons the provider/model readiness.
               localLimit = true
@@ -6246,7 +6296,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               skippedCooldownUntil = skippedCooldownUntil == null ? until : Math.min(skippedCooldownUntil,until)
               // Keep the known pool evidence, but an explicit negative retry
               // instruction also stops this provider for this request.
-              if (boundedAutoChat && e?.providerShouldRetry === false) {
+              if (boundedAutoChat && (accountAllowance || e?.providerShouldRetry === false)) {
                 stoppedProvidersThisRequest.add(provider)
                 waiting.push(...failures)
                 continue batchLoop

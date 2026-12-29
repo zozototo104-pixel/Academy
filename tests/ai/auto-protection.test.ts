@@ -722,3 +722,16 @@ test('bounded CHAT explicit account detection keeps per-model wording and non-bo
   expect(classify('gpt-4o-mini','Rate limit exceeded per model for this account on gpt-4o-mini',429,true,true)).toBe('model')
   expect(classify('gpt-4o-mini','Rate limit exceeded on model gpt-4o-mini; please check account settings',429,true,true)).toBe('model')
 })
+
+test('explicit account allowance takes priority only in bounded CHAT and admin connection tests',()=>{
+  const model='free/glm-5.3'
+  for(const owner of ['this','the','your']) {
+    const message='Rate limit exceeded. Max 5 requests per minute for '+owner+' account. Retry in 17s. Model: '+model
+    expect(textAi.classifyRateLimitScope(model,message,429,true,true)).toBe('key')
+    expect(textAi.classifyRateLimitScope(model,message,429,true,false)).toBe('model')
+    expect(textAi.accountRateLimitStopMessage({provider:'FIXTURE',model,message,status:429})).toContain('انتظر 17 ثانية')
+    const perModel=message.replace('minute for','minute per model for')
+    expect(textAi.classifyRateLimitScope(model,perModel,429,true,true)).toBe('model')
+    expect(textAi.accountRateLimitStopMessage({provider:'FIXTURE',model,message:perModel,status:429})).toBeNull()
+  }
+})

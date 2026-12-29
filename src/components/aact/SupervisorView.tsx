@@ -381,15 +381,30 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
 
   const refreshRosterQuietly = async () => {
     if (currentConversation.current.rosterScope !== rosterScope) return
+    const scopeRevision = currentConversation.current.revision
     const requestId = ++rosterRequestRef.current
     try {
       const d = await api<{ students: SupervisedStudent[] }>('/api/supervisor/students'+(target?'?'+supervisorTargetQuery(target):''))
-      if (rosterRequestRef.current !== requestId || currentConversation.current.rosterScope !== rosterScope) return
+      if (rosterRequestRef.current !== requestId || currentConversation.current.rosterScope !== rosterScope || currentConversation.current.revision !== scopeRevision) return
       const list = (d.students || []).filter(s=>!target||(s.id===target.admissionId&&s.userId===target.studentId&&s.programId===target.programId))
       setStudents(list)
       setSelectedId((prev) => prev && list.some((s) => s.id === prev) ? prev : list[0]?.id || null)
-    } catch {
-      // Keep current verified roster card visible on transient background refresh errors.
+    } catch (error: any) {
+      if (rosterRequestRef.current !== requestId || currentConversation.current.rosterScope !== rosterScope || currentConversation.current.revision !== scopeRevision) return
+      // The roster endpoint explicitly distinguishes a changed supervision
+      // context (including a coded 503) from a transient transport failure.
+      if ([401, 403, 404].includes(error?.status) || error?.code === 'SUPERVISOR_SCOPE_CHANGED') {
+        currentConversation.current = { ...currentConversation.current, admissionId: undefined, revision: currentConversation.current.revision + 1 }
+        detailsRequestRef.current++
+        setStudents([])
+        setSelectedId(null)
+        setAcademicState(null)
+        setAssessments([])
+        setAssignmentRoster(null)
+        setRosterStudentId(null)
+        setRosterLoadError(true)
+      }
+      // Generic network/server failures leave the last verified roster visible.
     } finally {
       if (rosterRequestRef.current === requestId && currentConversation.current.rosterScope === rosterScope) setLoading(false)
     }

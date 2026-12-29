@@ -17,14 +17,19 @@ function fixture(target?: typeof current) {
   const requests: ReturnType<typeof deferred<{ students: typeof current[] }>>[] = []
   const state = { students: [current], selectedId: current.id as string | null, academicState: { admissionId: current.id } as object | null, loading: false, rosterLoadError: false, toasts: 0 }
   const rosterRequestRef = { current: 0 }
-  const load = new Function('target', 'api', 'setLoading', 'setStudents', 'setSelectedId', 'setAcademicState', 'setRosterLoadError', 'rosterRequestRef', 'toast', 'supervisorTargetQuery', js + '\nreturn load')(
-    target, () => { const d = deferred<{ students: typeof current[] }>(); requests.push(d); return d.promise },
+  const selectedTarget = target ? { admissionId: target.id, studentId: target.userId, programId: target.programId } : undefined
+  const supervisorTargetQuery = (scope: NonNullable<typeof selectedTarget>) =>
+    new URLSearchParams({ admissionId: scope.admissionId, studentId: scope.studentId, programId: scope.programId }).toString()
+  const rosterScope = selectedTarget ? supervisorTargetQuery(selectedTarget) : ''
+  const currentConversation = { current: { rosterScope, admissionId: current.id, revision: 0 } }
+  const load = new Function('target', 'api', 'setLoading', 'setStudents', 'setSelectedId', 'setAcademicState', 'setRosterLoadError', 'rosterRequestRef', 'toast', 'supervisorTargetQuery', 'currentConversation', 'rosterScope', js + '\nreturn load')(
+    selectedTarget, () => { const d = deferred<{ students: typeof current[] }>(); requests.push(d); return d.promise },
     (v: boolean) => { state.loading = v }, (v: typeof current[]) => { state.students = v },
     (v: string | null | ((previous: string | null) => string | null)) => { state.selectedId = typeof v === 'function' ? v(state.selectedId) : v },
     (v: object | null) => { state.academicState = v }, (v: boolean) => { state.rosterLoadError = v }, rosterRequestRef,
-    () => { state.toasts++ }, () => ''
+    () => { state.toasts++ }, supervisorTargetQuery, currentConversation, rosterScope
   ) as () => Promise<void>
-  return { load, requests, state }
+  return { load, requests, state, currentConversation }
 }
 
 describe('official supervisor roster read state', () => {
@@ -66,6 +71,16 @@ describe('official supervisor roster read state', () => {
     expect(f.state.students).toEqual([next])
     expect(f.state.rosterLoadError).toBe(false)
     expect(f.state.toasts).toBe(0)
+  })
+  test('a response from an earlier target cannot replace a changed target before its next read starts', async () => {
+    const f = fixture(current)
+    const pending = f.load()
+    f.currentConversation.current = { rosterScope: 'new-target', admissionId: next.id, revision: 1 }
+    f.requests[0].resolve({ students: [next] })
+    await pending
+    expect(f.state.students).toEqual([current])
+    expect(f.state.selectedId).toBe(current.id)
+    expect(f.state.rosterLoadError).toBe(false)
   })
   test('verified empty scoped roster stays empty without a read error', async () => {
     const f = fixture(current)
