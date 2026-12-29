@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { selectCampusSharedUnderstanding } from '@/lib/campus-shared-understanding'
+import type { CampusToolName } from '@/lib/campus-agent'
 
 type Role = 'STUDENT' | 'VISITOR' | 'UNVERIFIED' | 'DISABLED' | 'GUEST'
-const vocabulary = async (role: Role, question: string, service: string, scope: 'account' | 'public' | 'programme', owner: 'self' | 'public', valid: object, malformed: object[], contract: (guide: any) => void) => {
+const vocabulary = async (role: Role, question: string, service: CampusToolName, scope: 'account' | 'public' | 'programme', owner: 'self' | 'public', valid: object, malformed: object[], contract: (guide: any) => void) => {
   const make = (parameters: object, useScope = scope, useOwner = owner) => JSON.stringify({ mode: 'tools', decisions: [{ index: 1, text: question, polarity: 'positive', owner: useOwner, service, scope: useScope, parameters }] })
   const result = await selectCampusSharedUnderstanding([{ index: 1, operationText: question }], role, async opts => {
     const catalog = JSON.parse(opts.system.split('\n').find(line => line.startsWith('قائمة الخدمات: '))!.slice('قائمة الخدمات: '.length))
