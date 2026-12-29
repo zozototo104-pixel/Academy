@@ -1709,6 +1709,21 @@ export async function textAiQuotaIdentitySnapshot() {
   return { credentials, registry: s.quotaRegistry, revision: quotaRegistryRevision(s.quotaRegistryRaw) }
 }
 
+// Shared read-only scope assessment: no dispatch or counter increments.
+function observedAccountCooldownWait(s: Settings, provider: ConcreteProvider, identity: ReturnType<typeof quotaCredential> | undefined, persistentCooldowns: Record<string,string>): number {
+  const registry = s.quotaRegistry
+  const currentAccount = identity && activeQuotaGroups(registry, identity).find(g => g.scope === 'account')
+  return Math.max(0, ...providerKeys(s, provider).map((otherKey, i) => {
+    const cooldown = persistentKeyCooldown(persistentCooldowns, provider, i + 1, otherKey) || activeMemoryCooldown(provider, otherKey)
+    if (cooldown?.status !== 429 || cooldown.reason !== 'ACCOUNT_QUOTA_EXHAUSTED') return 0
+    const otherAccount = currentAccount && activeQuotaGroups(registry, quotaCredential(provider, baseFor(s, provider), otherKey, i + 1)).find(g => g.scope === 'account')
+    return currentAccount && otherAccount && currentAccount.id !== otherAccount.id ? 0 : cooldown.until
+  }))
+}
+function declaredPoolCooldownWait(s: Settings, identity: ReturnType<typeof quotaCredential>, model: string, cooldowns: Map<string,number>, requireSeparateAccount: boolean): number {
+  return Math.max(0, ...s.quotaRegistry.groups.filter(g=>(cooldowns.get(g.id)||0)>Date.now() && stoppedByQuotaPool(s.quotaRegistry,identity,[g],model,requireSeparateAccount)).map(g=>cooldowns.get(g.id)||0))
+}
+
 async function saveQuotaPoolCooldown(group: QuotaGroup, until: number, errorCode: string, provenance = 'declared-pool+typed-upstream') {
   const store = settingStore(), key = quotaPoolCooldownKey(group)
   // Monotonic CAS, so a concurrent shorter cooldown cannot erase longer evidence.
@@ -5969,7 +5984,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             noteSkip(provider,model,'QUOTA_POOL_STATE_UNAVAILABLE')
             continue
           }
-          const durableWait = Math.max(0, ...s.quotaRegistry.groups.filter(g=>(persistentPoolCooldowns.get(g.id)||0)>Date.now() && stoppedByQuotaPool(s.quotaRegistry,identity,[g],model,boundedAutoChat)).map(g=>persistentPoolCooldowns.get(g.id)||0))
+          const durableWait = declaredPoolCooldownWait(s, identity, model, persistentPoolCooldowns, boundedAutoChat)
           if (durableWait > Date.now()) {
             localLimit = true
             noteSkip(provider,model,'COOLDOWN_DECLARED_POOL')
@@ -5996,14 +6011,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         if (boundedAutoChat) {
           // A provider's explicit account limit is not permission to try
           // unknown sibling credentials. Require proven separate account.
-          const registry = s.quotaRegistry
-          const currentAccount = identity && activeQuotaGroups(registry, identity).find(g => g.scope === 'account')
-          const accountWait = Math.max(0, ...providerKeys(s, provider).map((otherKey, i) => {
-            const cooldown = persistentKeyCooldown(persistentCooldowns, provider, i + 1, otherKey) || activeMemoryCooldown(provider, otherKey)
-            if (cooldown?.status !== 429 || cooldown.reason !== 'ACCOUNT_QUOTA_EXHAUSTED') return 0
-            const otherAccount = currentAccount && activeQuotaGroups(registry, quotaCredential(provider, baseFor(s, provider), otherKey, i + 1)).find(g => g.scope === 'account')
-            return currentAccount && otherAccount && currentAccount.id !== otherAccount.id ? 0 : cooldown.until
-          }))
+          const accountWait = observedAccountCooldownWait(s, provider, identity, persistentCooldowns)
           if (accountWait > Date.now()) {
             localLimit = true
             noteSkip(provider, model, 'COOLDOWN_ACCOUNT')
@@ -6617,6 +6625,17 @@ export async function textAiAutoMonitoringPolicy(candidates: AutoCandidate[]) {
     paidBudgetAvailable(s, estimatedPaidCostUsd({ history: [], system: '', maxOutputTokens: 1 }), true),
   ])
   const persistent = { ...persistedCooldowns, ...dead, ...noBalance } as Record<string, string>
+  const poolCooldowns = new Map<string, number>()
+  let poolCooldownReadFailed = false
+  if (s.autoMode && s.quotaRegistry.groups.length) {
+    try {
+      const values = await store.read(s.quotaRegistry.groups.map(quotaPoolCooldownKey))
+      for (const g of s.quotaRegistry.groups) {
+        const until = parseQuotaPoolCooldown(values[quotaPoolCooldownKey(g)] || '', Date.now())
+        if (until) poolCooldowns.set(g.id, until)
+      }
+    } catch { poolCooldownReadFailed = true }
+  }
   const rateWait = new Map<string, number>()
   // The real counter helper increments BEFORE a call; never invoke it
   // here. Only read existing windows to assess the next local slot.
@@ -6670,10 +6689,17 @@ export async function textAiAutoMonitoringPolicy(candidates: AutoCandidate[]) {
       const health = healthForCurrentKeys(parseModelHealth(healthRows[modelHealthKey(provider, model)]), keys)
       if (recentFailedHealth(health)) return { ...evidence, excludedReason: 'HEALTH_SKIP' }
       if (isPersistentModelDead(persistent, provider, model)) return { ...evidence, excludedReason: 'MODEL_DEAD' }
+      // CHAT card describes ordinary bounded dialogue; mirror its current
+      // shared-account and declared-pool cooldown gates, not model guesses.
+      const boundedChat = s.autoMode && purpose === 'CHAT'
+      if (boundedChat && poolCooldownReadFailed && s.quotaRegistry.groups.some(g => g.provider === provider)) return { ...evidence, excludedReason: 'QUOTA_POOL_STATE_UNAVAILABLE' }
       const cooldownEnds = candidateKeys(provider, s).map(key => {
         const index = Math.max(1, keys.indexOf(key) + 1)
         const autoKeyModel = keys.length > 1 ? `auto-subscription:${keyHashForRateLimit(key)}:${model}` : undefined
+        const identity = boundedChat && s.quotaRegistry.groups.length ? quotaCredential(provider, baseFor(s,provider), key, index) : undefined
         return Math.max(
+          boundedChat ? observedAccountCooldownWait(s, provider, identity, persistent) : 0,
+          identity ? declaredPoolCooldownWait(s, identity, model, poolCooldowns, true) : 0,
           cooldownForKey(persistent[noBalanceKey(provider, index)], key)?.until || 0,
           persistentKeyCooldown(persistent, provider, index, key)?.until || 0,
           persistentModelCooldown(persistent, provider, index, model, key)?.until || 0,

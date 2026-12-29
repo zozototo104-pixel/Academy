@@ -71,6 +71,7 @@ test('actual next-request gate suppresses same and unknown account through the w
       const providerKeys=()=>['observed','sibling'],activeQuotaGroups=(_r,id)=>known&&id? [{scope:'account',id:'same-account'}]:[],
       quotaCredential=(_p,_b,key)=>key,baseFor=()=>'',persistentKeyCooldown=(_r,_p,i)=>i===1?cooldown:null,activeMemoryCooldown=()=>null,
       noteSkip=()=>{},notePreflightWait=(until)=>waits.push(until),rememberCooldown=()=>{}
+      ${src.includes('function observedAccountCooldownWait')?between('function observedAccountCooldownWait','function declaredPoolCooldownWait'):''}
       let localLimit=false,skippedCooldownUntil=null;
       for(const key of ['observed','sibling']) {
         ${block}
@@ -96,4 +97,35 @@ test('account wait honors full Retry after delay and conservative daily allowanc
   expect(helpers.accountAllowanceCooldownMinutes({},'Rate limit exceeded. Max 20 requests per day for this account.')).toBeGreaterThanOrEqual(1440)
   expect(helpers.accountAllowanceCooldownMinutes({},'Rate limit exceeded. Max 20 requests every 2 days for this account.')).toBeGreaterThanOrEqual(2880)
   expect(helpers.rateLimitCooldownMinutes({},prefix+' Retry after 600 seconds',model,true)).toBe(2)
+})
+
+
+test('monitoring ordinary CHAT cooldown matches observed shared account and declared pool gate',()=>{
+  const quota=readFileSync(new URL('../../src/lib/ai-quota-identity.ts',import.meta.url),'utf8')
+  const active=quota.slice(quota.indexOf('export function activeQuotaGroups'),quota.indexOf('// Only explicit native'))
+  const pool=quota.slice(quota.indexOf('export function stoppedByQuotaPool'))
+  const shared=src.includes('function observedAccountCooldownWait')?between('function observedAccountCooldownWait','async function saveQuotaPoolCooldown'):''
+  const monitor=between(src.includes('      // CHAT card describes ordinary bounded dialogue')?'      // CHAT card describes ordinary bounded dialogue':'      const cooldownEnds = candidateKeys(provider, s).map(key => {','      return evidence')
+  const run=compile(['provider','model'],`
+    return function(purpose,kind,observed,durable,failedRead,autoMode=true) {
+      const accounts=kind==='unknown'?[]:kind==='same'?[{id:'accountA',provider,scope:'account',credentialIds:['observed','sibling']}]:[{id:'accountA',provider,scope:'account',credentialIds:['observed']},{id:'accountB',provider,scope:'account',credentialIds:['sibling']}]
+      const s={autoMode,quotaRegistry:{groups:accounts}},keys=['observed','sibling'],evidence={costTier:'unknown'},persistent={}
+      const providerKeys=()=>keys,candidateKeys=()=>keys,baseFor=()=>'',quotaCredential=(_p,_b,id)=>({id,provider}),persistentKeyCooldown=(_r,_p,i)=>i===1?observed:null,activeMemoryCooldown=()=>null,activeMemoryModelCooldown=()=>null,persistentModelCooldown=()=>null,cooldownForKey=()=>null,noBalanceKey=()=>'',keyHashForRateLimit=x=>x,rateWait=new Map()
+      const poolCooldownReadFailed=failedRead,poolCooldowns=new Map(durable? [['accountA',durable]]:[])
+      ${active}
+      ${pool}
+      ${shared}
+      ${monitor}
+      return evidence
+    }`)(provider,model)
+  const now=Date.now(), until=now+180000, current={status:429,reason:'ACCOUNT_QUOTA_EXHAUSTED',until}
+  for(const kind of ['unknown','same']) expect(run('CHAT',kind,current,0,false)).toMatchObject({excludedReason:'QUOTA_COOLDOWN',retryAt:until})
+  expect(run('CHAT','separate',current,0,false).excludedReason).toBeUndefined()
+  expect(run('REVIEW','same',current,0,false).excludedReason).toBeUndefined()
+  expect(run('CHAT','same',current,0,false,false).excludedReason).toBeUndefined()
+  expect(run('CHAT','same',null,until,false)).toMatchObject({excludedReason:'QUOTA_COOLDOWN',retryAt:until})
+  expect(run('CHAT','separate',null,until,false).excludedReason).toBeUndefined()
+  expect(run('CHAT','same',null,now-1,false).excludedReason).toBeUndefined()
+  expect(run('CHAT','same',null,0,true).excludedReason).toBe('QUOTA_POOL_STATE_UNAVAILABLE')
+  expect(run('REVIEW','same',null,0,true).excludedReason).toBeUndefined()
 })
