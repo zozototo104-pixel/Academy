@@ -52,9 +52,26 @@ describe('admissions list table (presentation-only reorganization)', () => {
     expect(adminView).toContain('تعديل اسم الشهادة الإنجليزي')
     expect(adminView).toContain('إصدار الشهادة الدراسية')
     expect(adminView).toContain('/api/admissions/docs/')
-    // نفس نداءات الـAPI بالضبط: جلب القائمة + تعديلات البطاقة.
-    expect(count('/api/admin/admissions')).toBe(8)
+    // Pin every existing endpoint and method. The additional call is solely
+    // a read-only reconciliation of the official record after an uncertain
+    // decision response; it must not add or retry a mutation.
+    const admissionCalls = [...adminView.matchAll(/(['`])(\/api\/admin\/admissions[^'`\r\n]*)\1(?:,\s*\{\s*method:\s*'([A-Z]+)'|,\s*\{\s*retry:\s*false\s*\}\s*\)|\))/g)]
+      .map(match => [match[3] || 'GET', match[2]])
+    expect(admissionCalls).toHaveLength(count('/api/admin/admissions'))
+    expect(admissionCalls).toEqual([
+      ['GET', '/api/admin/admissions?${params.toString()}'], // list
+      ['PATCH', '/api/admin/admissions'], // English name
+      ['PATCH', '/api/admin/admissions'], // explicit decision
+      ['GET', '/api/admin/admissions?${params.toString()}'], // reconciliation
+      ['PATCH', '/api/admin/admissions'], // document replacement
+      ['GET', '/api/admin/admissions?page=1&pageSize=100&status=ACTIVE&kind=${kind}'], // bulk candidates
+      ['PATCH', '/api/admin/admissions'], // bulk document replacement
+      ['PATCH', '/api/admin/admissions'], // assign supervisor
+      ['POST', '/api/admin/admissions/ai-review'],
+    ])
     expect(adminView).toContain('`/api/admin/admissions?${params.toString()}`')
+    expect(adminView).toContain("method: 'PATCH', retry: false, body: JSON.stringify({ id, status, expectedStatus })")
+    expect(adminView).toContain('`/api/admin/admissions?${params.toString()}`, { retry: false })')
   })
 
   test('search, filter and pager surface is untouched', () => {
