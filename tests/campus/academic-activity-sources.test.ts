@@ -7,7 +7,7 @@ test('training and transcript reuse the official selected programme sources with
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     const programs=[{id:'p1',title:'برنامج قيادي',state:'active',study:true},{id:'p2',title:'برنامج منتظر',state:'waiting'}]
-    let role='STUDENT',studyReads=[],transcriptReads=[],calls=0,understanding=0,supervisorReads=0,catalogReads=0,unavailableProgram=null,studyResult='ok'
+    let role='STUDENT',studyReads=[],transcriptReads=[],calls=0,understanding=0,supervisorReads=0,catalogReads=0,unavailableProgram=null,studyResult='ok',studyTrace=[],studySequence=[]
     const actor=()=>role==='GUEST'?null:{id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.invalid',emailVerifiedAt:new Date()}
     mock.module('next/server',()=>({NextRequest:class extends Request{get nextUrl(){return new URL(this.url)}},NextResponse:Response}))
     mock.module('@/lib/campus-rate-limit',()=>({campusRateLimitResponse:async()=>null}))
@@ -22,7 +22,19 @@ test('training and transcript reuse the official selected programme sources with
       assert.ok(services.length>0)
       return {context:{role,name:role==='GUEST'?null:'QA',programs:role==='GUEST'?[]:programs,cards:[]},
         binding:{actorId:user?.id??null,role,publicProgramIds:[],enrolled:role==='GUEST'?[]:[{programId:'p1',enrollmentId:'e-p1'},{programId:'p2',enrollmentId:'e-p2'}],admissions:[]},minimalBinding:true}}}))
-    mock.module('@/lib/campus-study-plan',()=>({readCampusStudyPlanResult:async id=>{studyReads.push(id);if(studyResult==='throw')throw Error('synthetic unavailable');if(studyResult!=='ok')return {status:studyResult};return id==='p1'?{status:'ok',plan:{title:'برنامج قيادي',progress:'أكملت 2 وحدات',reading:[{title:'مادة مصرح بها',href:'/unit/unit-private'}],assignments:['واجب مخصص'],exams:['امتحان رسمي متاح']}}:{status:'empty'}}}))
+    mock.module('@/lib/campus-study-plan',()=>({readCampusStudyPlanResult:async (id,scope)=>{
+      // Each read must use the same live, bound registration, including
+      // the two source guards; an empty result never authorizes a sibling.
+      assert.equal(scope.actorId,'owner');assert.equal(scope.role,'STUDENT');assert.equal(scope.kind,'programme')
+      assert.equal(scope.programId,id);assert.deepEqual(scope.enrollmentIds,['e-'+id])
+      assert.deepEqual(scope.enrollmentPairs,[{programId:id,enrollmentId:'e-'+id}])
+      studyReads.push(id)
+      const state=studySequence.shift()??studyResult
+      const status=state==='ok'&&id==='p2'?'empty':state
+      studyTrace.push({id,status,compositions:calls})
+      if(status==='throw')throw Error('synthetic unavailable')
+      if(status!=='ok')return {status}
+      return id==='p1'?{status:'ok',plan:{title:'برنامج قيادي',progress:'أكملت 2 وحدات',reading:[{title:'مادة مصرح بها',href:'/unit/unit-private'}],assignments:['واجب مخصص'],exams:['امتحان رسمي متاح']}}:{status:'empty'}}}))
     mock.module('@/lib/transcript-focused-source',()=>({readTranscriptFocusedRecord:async(user,id,enrollmentId)=>{assert.equal(user.id,'owner');assert.equal(enrollmentId,'e-'+id);transcriptReads.push(id);if(id===unavailableProgram)return {status:'unavailable'};const record=[{programId:'p1',enrollmentId:'e-p1',title:'برنامج قيادي',status:'ACTIVE',gradeStatus:'recorded',finalScore:74},{programId:'p2',enrollmentId:'e-p2',title:'برنامج منتظر',status:'ACTIVE',gradeStatus:'recorded',finalScore:99}].find(x=>x.programId===id);return record?{status:'ok',record}:{status:'empty'}}}))
     mock.module('@/lib/platform-agent',()=>({buildCampusPublicKnowledge:async()=>{catalogReads++;return ''},buildPlatformAgentSystem:()=>'نظام'}))
     mock.module('@/lib/text-ai',()=>({textAiComplete:async opts=>{
@@ -46,6 +58,12 @@ test('training and transcript reuse the official selected programme sources with
     }}))
     const {POST}=await import('./src/app/api/campus/talk/route')
     const ask=async(question,programId='p1')=>{const res=await POST(new Request('https://campus.invalid/api/campus/talk',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({desk:'academic-supervisor',question,programId})}));assert.equal(res.status,200);return res.json()}
+    const assertStudyReads=(id,statuses,compositions)=>{
+      assert.deepEqual(studyReads,statuses.map(()=>id))
+      assert.deepEqual(studyTrace,statuses.map((status,i)=>({id,status,compositions:compositions[i]})))
+      assert.equal(studySequence.length,0,'every scheduled authoritative read was consumed')
+      studyReads=[];studyTrace=[]
+    }
     for(const question of ['شو خطة التدريب في برنامج المحاسبة؟','شو أنشطة التدريب في برنامج منتظر؟','بدي أنشطة التدريب في البرنامج الثاني؟','شو التدريب في برنامج قيادي متقدم؟']){
       const result=await ask(question,'p1')
       if(question.includes('برنامج منتظر')){
@@ -53,25 +71,42 @@ test('training and transcript reuse the official selected programme sources with
         // programme is the authorized scope, so its empty training
         // state answers instead of the selected programme leaking.
         assert.equal(result.outcome,'empty',question)
-        assert.deepEqual(studyReads,['p2'],question);studyReads=[]
+        assertStudyReads('p2',['empty','empty','empty'],[0,0,0]);assert.deepEqual(result.parts.flatMap(p=>p.actions??[]),[])
       }else{
         assert.equal(result.outcome,'clarify',question)
-        assert.deepEqual(studyReads,[],question)
+        assertStudyReads('p1',[],[])
       }
       assert.equal(calls,0)
       assert.doesNotMatch(result.answer,/مادة مصرح بها/)
     }
     const training=await ask('شو أنشطة التدريب في برنامجي؟')
-    assert.equal(training.source,'ai');assert.ok(studyReads.length>=1&&studyReads.every(id=>id==='p1'),studyReads);studyReads=[];assert.equal(transcriptReads.length,0)
+    assert.equal(training.source,'ai');assertStudyReads('p1',['ok','ok','ok'],[0,0,1]);assert.equal(transcriptReads.length,0)
     assert.match(training.answer,/مادة مصرح بها/);assert.match(training.answer,/واجب مخصص/);assert.match(training.answer,/لا يبدأ محاولة/)
     const wait=await ask('شو أنشطة التدريب في برنامجي؟','p2')
-    assert.equal(wait.outcome,'empty');assert.doesNotMatch(wait.answer,/مادة مصرح بها/);assert.deepEqual(studyReads,['p2']);studyReads=[]
+    assert.equal(wait.outcome,'empty');assert.doesNotMatch(wait.answer,/مادة مصرح بها/);assertStudyReads('p2',['empty','empty','empty'],[1,1,1]);assert.deepEqual(wait.parts.flatMap(p=>p.actions??[]),[])
     for (const [state,outcome] of [['empty','empty'],['denied','denied'],['throw','unavailable']]) {
       studyResult=state
       const result=await ask('شو أنشطة التدريب في برنامجي؟','p1')
       assert.equal(result.outcome,outcome);assert.doesNotMatch(result.answer,/مادة مصرح بها/)
+      const statuses=state==='empty'?['empty','empty','empty']:[state]
+      assertStudyReads('p1',statuses,statuses.map(()=>1))
+      assert.deepEqual(result.parts.flatMap(p=>p.actions??[]),[])
     }
+    // A waiting/empty snapshot is not permanent: independently exercise
+    // both rechecks. No source facts from the later plan are substituted,
+    // and a stale absence or a navigation link is never delivered.
     studyResult='ok'
+    for(const later of ['ok','denied','unavailable']){
+      for(const phase of [1,2]){
+        const statuses=phase===1?['empty',later,'empty']:['empty','empty',later]
+        studySequence=[...statuses]
+        const result=await ask('شو أنشطة التدريب في برنامجي؟','p1')
+        assert.equal(result.outcome,later==='denied'?'denied':'unavailable')
+        assert.doesNotMatch(result.answer,/لا تظهر خطة تدريب نشطة|مادة مصرح بها|واجب مخصص/)
+        assert.deepEqual([...result.actions,...result.parts.flatMap(p=>p.actions??[])],[])
+        assertStudyReads('p1',statuses,[1,1,1])
+      }
+    }
     const record=await ask('شو سجلي الأكاديمي؟')
     assert.equal(record.source,'ai');assert.deepEqual(transcriptReads,['p1','p1','p1']);assert.match(record.answer,/74٪/);assert.doesNotMatch(record.answer,/99|private@example|SECRET PERSON/)
     assert.ok(record.parts[0].actions.some(a=>a.href==='/dashboard?tab=transcript&programId=p1&enrollmentId=e-p1'))
