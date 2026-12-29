@@ -246,7 +246,7 @@ function ReplyBody({ reply, renderAction }: { reply: ReplyText; renderAction?: (
   const labels = { answer: "الجواب", clarify: "بحاجة لتوضيح", denied: "غير متاح لحسابك", empty: "لا يظهر في السجل", unavailable: "تعذّر هذا الجزء", confirmation_required: "بانتظار تأكيدك في الخدمة الرسمية" };
   if (parts.length) return <ol aria-label="نتائج أجزاء السؤال" className="list-decimal space-y-2 ps-5">{parts.map(part => {
     const actions = renderAction ? part.actions
-      .filter(({href}) => canOpenService(href) || href === "/campus" || href === "/campus#review")
+      .filter(({href}) => canOpenService(href) || href === "/campus" || href === "/campus#review" || href === "/campus#office")
       .map(({href,label,programId}) => renderAction(href,label,programId)).filter(Boolean) : [];
     const label = part.outcome === "confirmation_required" && !actions.length ? "النتيجة" : labels[part.outcome];
     return <li key={part.index} value={part.index}>
@@ -266,7 +266,7 @@ function answerActions(reply: Reply) {
   const actions = new Map<string, {label:string;programId?:string}>();
   for (const { href, label, programId } of reply.actions ?? []) {
     if (reply.actions?.some(other => other.href === href && other.programId !== programId)) continue;
-    if (href === "/campus" || href === "/campus#review" || canOpenService(href)) actions.set(href, {label, programId});
+    if (href === "/campus" || href === "/campus#review" || href === "/campus#office" || canOpenService(href)) actions.set(href, {label, programId});
   }
   return Array.from(actions);
 }
@@ -319,6 +319,8 @@ export function CampusDesk({ today,greeting,context,shortcuts,profile,interest,r
           else { reviewTarget.current = review; switchTab("options"); }
         });
       }}>{label}</button>;
+    if (href === "/campus#office") return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"
+      onClick={() => proceed(() => window.dispatchEvent(new CustomEvent("campus-office", { detail: { inbox: true } })))}>{label}</button>;
     const study = data.programs.find(p=>p.study && p.id===academicProgram?.id &&
       href==="/dashboard/program/"+encodeURIComponent(p.id)+"?section=units");
     if (study && openHall) return <button key={href} type="button" className="min-h-11 rounded-lg bg-teal-700 px-3 py-2"

@@ -1,10 +1,12 @@
 import {test,expect} from 'bun:test'
-for(const key of ['calendar','lecture-A','lecture-B','lecture-empty','lecture-unspecified','lecture-today','advisor-A','advisor-empty','advisor-today','lecture-stale','lecture-today-fallback','advisor-today-fallback','lecture-today-midnight','advisor-today-midnight','advisor-unspecified']){
- test('calendar '+key,()=>{
+const lectureRechecks=['lecture-empty','lecture-today','lecture-A'].flatMap(key=>
+ ['denied','changed','unavailable'].map(result=>key+':'+result))
+for(const scenario of [...lectureRechecks,'calendar','lecture-A','lecture-B','lecture-empty','lecture-unspecified','lecture-today','advisor-A','advisor-empty','advisor-today','lecture-stale','lecture-today-fallback','advisor-today-fallback','lecture-today-midnight','advisor-today-midnight','advisor-unspecified']){
+ test('calendar '+scenario,()=>{
  const run=Bun.spawnSync([process.execPath,'-e',String.raw`
 import {mock,setSystemTime} from 'bun:test'
 import assert from 'node:assert/strict'
-const key=process.env.CASE
+const [key,recheck]=process.env.CASE.split(':')
 const midnight=key.endsWith('midnight')
 setSystemTime(new Date(midnight?'2026-01-14T22:00:00Z':'2026-01-14T21:50:00Z'))
 assert.equal(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Gaza',day:'2-digit'}).format(new Date()),midnight?'15':'14')
@@ -44,7 +46,7 @@ function check(id,scope,kind){
 }
 mock.module('@/lib/campus-lecture-facts',()=>({
  readCampusLectureFacts:async(id,scope)=>{check(id,scope,'lecture');return {status:'ok',scope:'program',sessions:sessions(id),truncated:false}},
- verifyCampusLectureFacts:async(snapshot,id,scope)=>{check(id,scope,'lecture');checks++;return key.endsWith('stale')||snapshot!==JSON.stringify(sessions(id))?'changed':'ok'}
+ verifyCampusLectureFacts:async(snapshot,id,scope)=>{check(id,scope,'lecture');checks++;if(recheck)return recheck;return key.endsWith('stale')||snapshot!==JSON.stringify(sessions(id))?'changed':'ok'}
 }))
 mock.module('@/lib/campus-meeting-facts',()=>({
  readCampusMeetingFacts:async(id,kind,scope)=>{check(id,scope,kind);return {status:'ok',advisor:{appointments:appointments(id),truncated:false}}},
@@ -87,7 +89,12 @@ if(key==='calendar'){
  assert.doesNotMatch(JSON.stringify(body),selected==='B'?/تصميم A/:/تصميم B/)
  const links=[...body.actions,...(body.parts??[]).flatMap(p=>p.actions??[])].map(a=>a.href)
  for(const href of links)assert.ok(selected&&href==='/dashboard/program/'+selected+'?tab=lectures')
- if(!selected){assert.equal(body.outcome,'clarify');assert.equal(reads.length,0)}
+ if(recheck){
+  assert.ok(checks>0,'lecture snapshot was not rechecked')
+  assert.deepEqual(body.parts.map(part=>part.outcome),[recheck==='denied'?'denied':'unavailable'])
+  assert.deepEqual(links,[])
+  assert.doesNotMatch(body.answer,/لا تظهر محاضرة قادمة|لقاء A/)
+ }else if(!selected){assert.equal(body.outcome,'clarify');assert.equal(reads.length,0)}
  else {
  assert.ok(reads.length>0)
  if(empty||(today&&!midnight)||key.endsWith('stale')){
@@ -100,7 +107,7 @@ if(key==='calendar'){
  }
  }
 }
-`],{cwd:process.cwd(),env:{PATH:process.env.PATH,NODE_ENV:'test',CASE:key},stdout:'pipe',stderr:'pipe'})
+`],{cwd:process.cwd(),env:{PATH:process.env.PATH,NODE_ENV:'test',CASE:scenario},stdout:'pipe',stderr:'pipe'})
  console.log(run.stdout.toString().trim())
  if(run.exitCode)console.error(run.stderr.toString())
  expect(run.exitCode).toBe(0)

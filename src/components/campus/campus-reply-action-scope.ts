@@ -12,11 +12,11 @@ export function campusReplyActionScopeUnchanged(href: string, before: CampusCont
   const role = fresh.role ?? ''
   if (before.role !== fresh.role || role === 'DISABLED') return false
   if (!href.startsWith('/') || href.startsWith('//')) return false
-  if (href !== '/campus' && href !== '/campus#review' && !isAllowedCampusServiceHref(href)) return false
+  if (href !== '/campus' && href !== '/campus#review' && href !== '/campus#office' && !isAllowedCampusServiceHref(href)) return false
   const url = new URL(href, 'https://campus.invalid')
   if (url.origin !== 'https://campus.invalid') return false
   if ((url.pathname === '/admin' || url.pathname === '/campus/counter/admin') && role !== 'ADMIN') return false
-  if ((url.pathname === '/supervisor' || url.pathname === '/campus/counter/supervisor') && role !== 'SUPERVISOR') return false
+  if ((url.pathname === '/supervisor' || url.pathname === '/campus/counter/supervisor' || href === '/campus#office') && role !== 'SUPERVISOR') return false
   if (url.pathname === '/apply' && url.searchParams.has('program') && ['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(role)) return false
   if (STUDENT_ONLY_PATH.test(url.pathname) && role !== 'STUDENT') return false
   if (planProgramId !== undefined && !isCampusPlanHref(href)) return false

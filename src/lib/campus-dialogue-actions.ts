@@ -41,7 +41,7 @@ export const CAMPUS_OFFICIAL_ACTION_KINDS = [
 ] as const
 
 export type CampusOfficialActionKind = (typeof CAMPUS_OFFICIAL_ACTION_KINDS)[number]
-export type CampusSupervisorDeskSection = 'students' | 'lectures' | 'review'
+export type CampusSupervisorDeskSection = 'students' | 'lectures' | 'review' | 'office'
 export type CampusAdminCampusSection =
   | 'now'
   | 'study'
@@ -60,7 +60,7 @@ export type CampusActionRequest = Readonly<{
   section?: CampusSupervisorDeskSection | CampusAdminCampusSection
 }>
 
-const supervisorSections = ['students', 'lectures', 'review'] as const
+const supervisorSections = ['students', 'lectures', 'review', 'office'] as const
 const adminSections = ['now', 'study', 'requests', 'staff', 'announcements', 'voice', 'library', 'prices', 'graduation'] as const
 const publicActions = new Set<CampusOfficialActionKind>([
   'apply_program',
@@ -468,7 +468,12 @@ export function resolveCampusOfficialAction(
       href = '/campus/director'
       break
     case 'open_supervisor_desk':
-      href = action.section ? '/supervisor?section=' + action.section : '/supervisor'
+      if (action.section === 'office') {
+        href = '/campus#office'
+        label = 'فتح المكتب المباشر للإشراف داخل المقر'
+      } else {
+        href = action.section ? '/supervisor?section=' + action.section : '/supervisor'
+      }
       break
     case 'open_admin_admissions':
       if (!scope.actorId || context.role !== 'ADMIN') {
@@ -481,7 +486,7 @@ export function resolveCampusOfficialAction(
       break
   }
 
-  if (!href || !isAllowedCampusServiceHref(href)) {
+  if (!href || (href !== '/campus#office' && !isAllowedCampusServiceHref(href))) {
     return { status: 'denied', message: 'تعذّر التحقق من مسار الخدمة الرسمية داخل المقر.' }
   }
   return {

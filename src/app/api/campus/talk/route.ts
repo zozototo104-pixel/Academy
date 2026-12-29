@@ -9,7 +9,7 @@ import {parseCampusNeutralTurns} from '@/lib/campus-dialogue-context'
 import {issueCampusClarificationHint,verifyCampusClarificationHint} from '@/lib/campus-clarification-hint'
 import {CAMPUS_CARD_READER_SCOPES, staffCardAllowsCandidate, staffOwnerOfTool} from '@/lib/campus-staff-data-map'
 import {planCampusDialogueTools} from '@/lib/campus-dialogue-turn'
-import {campusCompoundClarifyMessage} from '@/lib/campus-compound-contract'
+import {campusCompoundClarifyMessage,normalizeCompoundText,refusedCampusNavigationDomains,type CampusSemanticDomain} from '@/lib/campus-compound-contract'
 import {registerCampusSourceGuard,blockedCampusSourcePositions,type CampusSourceGuard} from '@/lib/campus-source-guards'
 import {campusStudentReviewTarget} from '@/lib/campus-review-target'
 import {registerCampusLibraryGuard,blockedCampusLibraryPositions,type CampusLibraryGuard,type CampusLibraryBlock} from '@/lib/campus-library-guards'
@@ -24,7 +24,8 @@ import {campusExactRereadGuard,campusVerifierGuard} from '@/lib/campus-source-in
 import {answerCampusQuestion} from '@/lib/campus-talk'
 import {campusPublicServiceAccessReply} from '@/lib/campus-public-service-access'
 import { campusSupportTarget, campusSupportAggregateKind, type CampusSupportTarget } from '@/lib/campus-support-target'
-import { privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
+import { campusProgramReferences, privateCampusProgramConflict, publicGrantProgramTargets } from '@/lib/campus-program-targets'
+import {hasExplicitCampusSelectedReference} from '@/lib/campus-dialogue-programme-scope'
 import { passwordRecoverySteps, registrationStepsFor } from '@/lib/campus-procedures'
 import { campusIsClearOwnServiceNavigationQuestion, campusIsRefusal, campusRequestParts, campusRequestPlan, isCampusReferenceOnly, isUnscopedCampusRemainder } from '@/lib/campus-request-plan'
 import { projectCampusLanguage } from '@/lib/campus-semantic-language'
@@ -1526,6 +1527,68 @@ export async function POST(request: NextRequest) {
       }
     }
     if(orderedPlan&&!orderedPlan.overflow){
+      // Exclusion affects optional navigation only. Preserve the verified
+      // facts, source guards and independently requested confirmation actions.
+      const refused:{domains:ReadonlySet<CampusSemanticDomain>;programs:ReadonlySet<string>|null}[]=[]
+      // Titles can narrow the veto only through server-verified programme IDs.
+      // An unresolved/ambiguous explicit name never authorizes choosing one.
+      const boundProgramIds=new Set([
+        ...(readBinding?.enrolled??[]).map(row=>row.programId),
+        ...(readBinding?.admissions??[]).flatMap(row=>row.programId?[row.programId]:[]),
+        ...(readBinding?.certificates??[]).flatMap(row=>row.programId?[row.programId]:[]),
+        ...(readBinding?.publicProgramIds??[]),
+        ...(readBinding?.supervisorPrograms??[]).map(row=>row.id),
+      ])
+      const navigationPrograms=[
+        ...context.programs,
+        ...context.cards.filter(card=>card.label==='فتح طلب الالتحاق'&&card.programId&&card.href.startsWith('/apply?program=')).map(card=>({id:card.programId!,title:card.title})),
+        ...(readBinding?.supervisorPrograms??[]),
+      ].filter(program=>boundProgramIds.has(program.id))
+      for(const item of orderedPlan.work){
+        if(item.segment.state!=='excluded')continue
+        if(modelDirected&&sharedUnderstanding?.clauseDecisions[item.segment.index]?.excludedReason!=='refusal')continue
+        if(!refusedCampusNavigationDomains(item.text.original,sessionRole))continue
+        const references=campusProgramReferences(item.text.original,navigationPrograms)
+        const named=references.flatMap(ref=>ref.kind==='resolved'&&ref.targets.length===1?ref.targets:[])
+        const exact=references.length>0&&named.length===references.length
+        const selected=!references.length&&hasExplicitCampusSelectedReference(item.text.original)&&query.programId&&boundProgramIds.has(query.programId)?query.programId:undefined
+        // A known title can itself contain domain words (e.g. «التدريب»).
+        // They name the programme, not another refused destination.
+        let wording=normalizeCompoundText(item.text.original)
+        if(exact)for(const target of named)wording=wording.replaceAll(normalizeCompoundText(target.title),' ')
+        const domains=refusedCampusNavigationDomains(wording,sessionRole)
+        if(!domains)continue
+        refused.push({domains,programs:exact?new Set(named.map(t=>t.id)):selected?new Set([selected]):null})
+      }
+      const includeReadAction=({href,programId}:{href:string;programId?:string},sourceTool:string)=>{
+        if(!refused.length)return true
+        // Match each server-built destination, not the whole reader. A
+        // programme-specific refusal cannot suppress another bound programme.
+        const [path,queryString]=href.split('?')
+        const params=new URLSearchParams(queryString)
+        const destination=params.get('section')??params.get('tab')
+        const domains:Partial<Record<string,CampusSemanticDomain>>={
+          assignments:'assignments',exams:'exams',lectures:'lectures',supervision:'supervisor',
+          certs:'certificates',researcher:'research',schedule:'program',students:'supervisor',requests:'reviews',
+          thesis:'thesis',units:'program',payments:'finance',transcript:'academic-record',track:'admissions',
+        }
+        const domain=destination?domains[destination]:path==='/forgot-password'?'account':
+          path==='/apply'?(params.has('program')?(sourceTool==='scholarships.offers'?'scholarships':'programs'):'admissions'):
+          path==='/campus#review'?'reviews':path==='/campus#office'?'supervisor':path==='/campus/graduation'||path==='/verify'?'certificates':
+          path.startsWith('/dashboard/program/')?'program':path==='/admin'?'admin':path==='/supervisor'?'supervisor':undefined
+        const destinationDomains=new Set<CampusSemanticDomain>(domain?[domain]:[])
+        if(domain==='academic-record')destinationDomains.add('grades')
+        if(path==='/forgot-password')destinationDomains.add('support')
+        if(sourceTool==='training.plan')destinationDomains.add('training')
+        if(sourceTool==='scholarships.status'&&domain==='finance')destinationDomains.add('scholarships')
+        if(domain==='thesis')destinationDomains.add('research')
+        const pathId=path.startsWith('/dashboard/program/')?navigationPrograms.find(p=>path==='/dashboard/program/'+encodeURIComponent(p.id))?.id:undefined
+        const target=pathId??params.get('programId')??params.get('program')??programId
+        return !refused.some(veto=>
+          (!veto.domains.size||[...destinationDomains].some(d=>veto.domains.has(d)))&&
+          (!veto.programs||!target||!boundProgramIds.has(target)||veto.programs.has(target)),
+        )
+      }
       const operationActions=new Map<string,{href:string;label:string}[]>()
       const libraryPositions=new Map<number,CampusLibraryGuard[]>()
       const sourcePositions=new Map<number,CampusSourceGuard[]>()
@@ -1736,7 +1799,7 @@ export async function POST(request: NextRequest) {
             })
           }
         }
-        if((exactOutcome==='answer'||(localEffects.calendarDay&&exactOutcome==='empty'))&&invocation.tool.name==='lectures.schedule'&&localEffects.lectureSnapshot){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='lectures.schedule'&&localEffects.lectureSnapshot){
           const snapshot=localEffects.lectureSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-lecture-facts')
@@ -1861,7 +1924,7 @@ export async function POST(request: NextRequest) {
             },{denied:'لم تعد صلاحية العرض المنشور متاحة.',changed:'تغيّرت بيانات العرض المنشور أثناء إعداد الرد؛ أعد السؤال لأتحقق من الحالة الحالية.',unavailable:'تعذّر التحقق من العرض المنشور الآن؛ أعد السؤال.'},
           ))
         }
-        operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions:[])
+        operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions.filter(action=>includeReadAction(action,invocation.tool.name)):[])
         return {outcome:exactOutcome,facts}
       })
       const retrievalFailed=results.some(result=>result.missing.length>0||result.results.some(r=>r.outcome==='unavailable'))

@@ -113,7 +113,7 @@ const ACTION_DOMAINS: Readonly<Record<CampusOfficialActionKind, readonly CampusS
   open_researcher: ['research', 'thesis'],
   open_transcript: ['academic-record', 'grades'],
   open_director: ['director'],
-  open_supervisor_desk: ['supervisor', 'lectures', 'reviews', 'program', 'assignments', 'exams', 'thesis'],
+  open_supervisor_desk: ['supervisor', 'meetings', 'lectures', 'reviews', 'program', 'assignments', 'exams', 'thesis'],
   open_admin_campus: ['admin', 'support', 'library', 'finance', 'certificates', 'program'],
   open_admin_admissions: ['admin', 'admissions'],
 }
@@ -410,7 +410,7 @@ function extractClauseDomains(clauseText: string, role: string): Set<CampusSeman
   if (has('APPEAL') || !!campusStudentReviewTarget(clauseText) || /تمديد|التماس|اعتراض|تظلم/.test(norm)) domains.add('reviews')
   if (has('ASSIGNMENT')) domains.add('assignments')
   if (has('LECTURE')) domains.add('lectures')
-  if (has('MEETING')) domains.add('meetings')
+  if (has('MEETING') || /(?:ال)?موعد|(?:ال)?مواعيد|المكتب\s+المباشر|طلب(?:ات)?\s+(?:ال)?مكتب/.test(norm)) domains.add('meetings')
   if (has('SUPERVISION') || /مكتب\s+الاشراف|طلابي/.test(norm)) domains.add('supervisor')
   if (has('THESIS')) domains.add('thesis')
   if (has('CERTIFICATE') || /تحقق\s+من\s+(?:ال)?شهاد|شهادات|حفل\s+(?:ال)?تخرج/.test(norm)) domains.add('certificates')
@@ -440,6 +440,14 @@ function extractClauseDomains(clauseText: string, role: string): Set<CampusSeman
   return domains
 }
 
+// Only for already excluded clauses. Derive the destination from the
+// user's words, never a proposed tool on the discarded model decision.
+// A privacy constraint on the answer is not a navigation veto.
+export function refusedCampusNavigationDomains(text: string, role: string): ReadonlySet<CampusSemanticDomain> | null {
+  const navigation = /(?:^|\s)و?(?:[اتني]?فتح(?:وا|و|ي)?(?:ها|ه|لي|لنا)?ش?|(?:تحولني|توديني|تنقلني|تدخلني)ش?|الدخول|الانتقال|التحويل|open|navigate)(?=$|[\s،؛؟.!?])/iu
+  return navigation.test(normalizeCompoundText(text)) ? extractClauseDomains(text, role) : null
+}
+
 const ACTION_NAVIGATION_CUE_RE =
   /(?:^|\s)(?:و?ف?)?(?:افتح(?:لي|لنا|ها|ه)?|فتح|وديني|ودني|دليني|دلني|حولني|حوليني|انقلني|ادخل(?:ني)?|اذهب|انتقل|الخدم[هة]\s+الرسمي[هة]|صفح[هة]|بواب[هة]|نموذج|مكتب|تواصل|تحقق|التحقق|تسجيل\s+الدخول|استعاد[هة]|مراجع[هة]|تقديم|التقديم|قدم|ارفع|سجل|اسجل|سدد|ادفع|اريد\s+(?:ان\s+)?(?:اقدم|اسجل|افتح|ارفع|اتواصل|اتحقق|ادفع|اسدد|ادخل|اطلب)|بدي\s+(?:اقدم|اسجل|افتح|ارفع|اتواصل|اتحقق|ادفع|اسدد|ادخل|اطلب)|وين\s+(?:اقدم|اسجل|ارفع|افتح|ادفع|اتواصل|اتحقق)|\b(?:open|go\s+to|take\s+me|navigate|apply|submit|upload|verify|contact|login|sign\s+in|reset\s+password|register|pay)\b)/iu
 
@@ -461,13 +469,25 @@ function explicitAdminCampusSection(clauseText: string): CampusAdminCampusSectio
   return matches.length === 1 ? matches[0] : undefined
 }
 
-function explicitSupervisorSection(clauseText: string): CampusSupervisorDeskSection | undefined {
+function explicitSupervisorSection(
+  clauseText: string,
+): CampusSupervisorDeskSection | 'ambiguous' | undefined {
   const norm = normalizeCompoundText(clauseText)
   const matches: CampusSupervisorDeskSection[] = []
   if (/طلابي\s+والمتابع[هة]/.test(norm)) matches.push('students')
-  if (/محاضراتي/.test(norm)) matches.push('lectures')
+  if (/محاضراتي|(?:موعد|مواعيد)\s+(?:ال)?محاضر(?:[هة]|ات)/.test(norm)) matches.push('lectures')
   if (/مراجع[هة]\s+الدرجات\s+والالتماسات/.test(norm)) matches.push('review')
-  return matches.length === 1 ? matches[0] : undefined
+  if (
+    /المكتب\s+المباشر|طلب(?:ات)?\s+(?:ال)?(?:موعد|مواعيد|مكتب)|حجز\s+(?:ال)?(?:موعد|مواعيد)|(?:موعد|مواعيد)\s+(?:ال)?اشراف|(?:تاكيد|الغاء)\s+(?:ال)?موعد/.test(
+      norm,
+    )
+  ) {
+    matches.push('office')
+  }
+  if (matches.length > 1) return 'ambiguous'
+  if (matches.length === 1) return matches[0]
+  if (/(?:ال)?موعد|(?:ال)?مواعيد|مواعيدي/.test(norm)) return 'ambiguous'
+  return undefined
 }
 
 /**
@@ -525,16 +545,22 @@ export function verifyCampusActionClauseCompatibility(
     return 'action_subtype_mismatch'
   }
 
-  // 4. Exact section precision veto for admin campus (9 sections) & supervisor desk (3 sections)
+  // 4. Exact section precision veto for admin campus (9 sections) & supervisor desk (4 sections)
   if (action.kind === 'open_admin_campus' && action.section) {
     const namedSection = explicitAdminCampusSection(clauseText)
     if (namedSection && namedSection !== action.section) {
       return 'action_section_mismatch'
     }
   }
-  if (action.kind === 'open_supervisor_desk' && action.section) {
+  if (action.kind === 'open_supervisor_desk') {
     const namedSection = explicitSupervisorSection(clauseText)
-    if (namedSection && namedSection !== action.section) {
+    if (namedSection === 'ambiguous') {
+      return 'action_section_mismatch'
+    }
+    if ((namedSection === 'office') !== (action.section === 'office')) {
+      return 'action_section_mismatch'
+    }
+    if (action.section && namedSection && namedSection !== action.section) {
       return 'action_section_mismatch'
     }
   }
