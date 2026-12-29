@@ -1174,16 +1174,52 @@ export function AdminView() {
     if (!app || !['AWAITING_TUITION', 'RESULT_APPROVED', 'CERTIFIED', 'REJECTED', 'UNDER_REVIEW'].includes(status)) return
     const expectedStatus = app.status
     const scopeAtOpen = sensitiveScope.current
+    const isCurrent = () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('admission', id, expectedStatus)
     const result = await runAdminSensitiveAction(sensitiveActionLock, {
-      isCurrent: () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('admission', id, expectedStatus),
+      isCurrent,
       confirm: () => confirmAction(admissionDecisionDialog(app, status)),
       execute: async () => {
         try {
-          await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status, expectedStatus }) })
+          const response = await api<{ ok?: boolean; application?: { id: string; status: string } }>('/api/admin/admissions', {
+            method: 'PATCH', retry: false, body: JSON.stringify({ id, status, expectedStatus }),
+          })
+          if (!isCurrent()) return
+          // A proxy/non-JSON 2xx is not an acknowledgement of the requested decision.
+          if (response.ok !== true || response.application?.id !== id || response.application.status !== status) {
+            throw new Error('لم يصل إقرار رسمي مطابق للقرار')
+          }
           setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
           toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
           await load()
         } catch (e: any) {
+          if (!isCurrent()) return
+          const conflict = e?.status === 409
+          const uncertain = !e?.status || [408, 425, 429].includes(e.status) || e.status >= 500
+          if (conflict || uncertain) {
+            try {
+              // Read only: reference search plus exact ID; do not infer a category from service flow.
+              const kind = activeTab === 'service-requests' ? 'SERVICE' : 'STUDY'
+              const params = new URLSearchParams({ page: '1', pageSize: '10', status: 'ALL', kind, search: app.reference })
+              const check = await api<{ applications?: AdmissionApp[] }>(`/api/admin/admissions?${params.toString()}`, { retry: false })
+              if (!isCurrent()) return
+              const official = Array.isArray(check.applications) ? check.applications.find(row => row.id === id && typeof row.status === 'string' && row.status.length > 0) : undefined
+              if (official) {
+                setAdmissions(prev => prev.map(row => row.id === id ? official : row))
+                toast({
+                  title: conflict ? 'رفض الخادم القرار؛ تم تحديث الحالة' : 'تعذّر تأكيد القرار؛ تم التحقق من الحالة الحالية',
+                  description: `الحالة الحالية في السجل: ${STATUS_LABEL[official.status] || official.status}. ${conflict ? `${e.message}. راجع الطلب قبل إعادة تأكيد أي قرار.` : 'لا يثبت ذلك أن الإجراء المطلوب نُفّذ من هذه الجلسة. راجع السجل قبل أي إجراء إضافي.'}`,
+                  variant: 'destructive',
+                })
+                await load()
+                return
+              }
+            } catch {
+              // No trustworthy readback: never infer a saved or unsaved decision.
+            }
+            if (!isCurrent()) return
+            toast({ title: conflict ? 'رفض الخادم القرار' : 'تعذّر تأكيد نتيجة القرار', description: conflict ? e.message : 'لم يمكن التحقق من الحالة الحالية في السجل الرسمي. حدّث الطلب وراجعه قبل أي إجراء إضافي.', variant: 'destructive' })
+            return
+          }
           toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
         }
       },

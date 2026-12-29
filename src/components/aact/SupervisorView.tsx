@@ -1,6 +1,11 @@
 'use client'
 
-import { fileConversationAvailable } from '@/lib/campus-meeting'
+import {
+  channelMessageAttempt,
+  fileConversationAvailable,
+  SUPERVISION_MESSAGE_ACTION,
+  type MeetingRequestAttempt,
+} from '@/lib/campus-meeting'
 import { SupervisionUpload, SupervisionAttachment } from './SupervisionFile'
 
 import { writtenScoreLabel } from '@/lib/thesis-meeting'
@@ -244,7 +249,10 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
   const [assessments, setAssessments] = useState<PrivateAssessment[]>([])
   const [assessmentLoadError, setAssessmentLoadError] = useState('')
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const sendAttemptRef = useRef(new Map<string, MeetingRequestAttempt>())
   const [chatText, setChatText] = useState('')
+  const draftRevision = useRef(0)
   const [recording, setRecording] = useState(false)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
@@ -276,6 +284,13 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
   const [rosterStudentId, setRosterStudentId] = useState<string | null>(null)
 
   const selected = useMemo(() => target ? students.find(s=>s.id===target.admissionId && s.userId===target.studentId && s.programId===target.programId) || null : students.find((s) => s.id === selectedId) || students[0] || null, [students, selectedId, target])
+  // A delayed completion belongs to the original conversation/draft, not
+  // whichever card is now selected. Quiet roster reads use the current target.
+  const rosterScope = target ? supervisorTargetQuery(target) : ''
+  const currentConversation = useRef({ rosterScope, admissionId: selected?.id, revision: 0 })
+  if (currentConversation.current.rosterScope !== rosterScope || currentConversation.current.admissionId !== selected?.id) {
+    currentConversation.current = { rosterScope, admissionId: selected?.id, revision: currentConversation.current.revision + 1 }
+  }
   const thread = useSupervisionThread<SupervisorMessage>(selected?.id)
   const { messages, error: messageLoadError } = thread
   const newestMessageId = messages?.at(-1)?.id
@@ -294,12 +309,12 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
     setRosterLoadError(false)
     try {
       const d = await api<{ students: SupervisedStudent[] }>('/api/supervisor/students'+(target?'?'+supervisorTargetQuery(target):''))
-      if (rosterRequestRef.current !== requestId) return
+      if (rosterRequestRef.current !== requestId || currentConversation.current.rosterScope !== rosterScope) return
       const list = (d.students || []).filter(s=>!target||(s.id===target.admissionId&&s.userId===target.studentId&&s.programId===target.programId))
       setStudents(list)
       setSelectedId((prev) => prev && list.some((s) => s.id === prev) ? prev : list[0]?.id || null)
     } catch (e: any) {
-      if (rosterRequestRef.current !== requestId) return
+      if (rosterRequestRef.current !== requestId || currentConversation.current.rosterScope !== rosterScope) return
       // A rejected read cannot establish the current assignment. Clear the
       // private card and distinguish an unavailable roster from a verified empty one.
       setStudents([])
@@ -364,22 +379,106 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
   }, [selected?.id, selected?.programId, academicReload, target])
   useEffect(() => { setAssignmentRoster(null); setRosterStudentId(null); setRosterPage(1) }, [selected?.programId])
 
+  const refreshRosterQuietly = async () => {
+    if (currentConversation.current.rosterScope !== rosterScope) return
+    const requestId = ++rosterRequestRef.current
+    try {
+      const d = await api<{ students: SupervisedStudent[] }>('/api/supervisor/students'+(target?'?'+supervisorTargetQuery(target):''))
+      if (rosterRequestRef.current !== requestId || currentConversation.current.rosterScope !== rosterScope) return
+      const list = (d.students || []).filter(s=>!target||(s.id===target.admissionId&&s.userId===target.studentId&&s.programId===target.programId))
+      setStudents(list)
+      setSelectedId((prev) => prev && list.some((s) => s.id === prev) ? prev : list[0]?.id || null)
+    } catch {
+      // Keep current verified roster card visible on transient background refresh errors.
+    } finally {
+      if (rosterRequestRef.current === requestId && currentConversation.current.rosterScope === rosterScope) setLoading(false)
+    }
+  }
+
   const sendMessage = async (payload?: { mode?: 'TEXT' | 'VOICE'; audioData?: string; audioMime?: string; content?: string }) => {
-    if (!selected) return
+    if (!selected || sendingRef.current || currentConversation.current.admissionId !== selected.id || currentConversation.current.rosterScope !== rosterScope) return
     const content = (payload?.content ?? chatText).trim()
     if (!content && !payload?.audioData) return
+    const targetAdmissionId = selected.id
+    const conversationRevision = currentConversation.current.revision
+    const sentDraftRevision = draftRevision.current
+    const isCurrentConversation = () => currentConversation.current.revision === conversationRevision && currentConversation.current.rosterScope === rosterScope && currentConversation.current.admissionId === targetAdmissionId
+    const mode = payload?.mode || 'TEXT'
+    const isVoice = mode === 'VOICE' || !!payload?.audioData
+    const nextAttempt = channelMessageAttempt(null, {
+      action: SUPERVISION_MESSAGE_ACTION,
+      admissionId: targetAdmissionId,
+      scope: 'SUPERVISION',
+      mode,
+      content: content || 'ملاحظة صوتية',
+      audioData: payload?.audioData || null,
+      audioMime: payload?.audioMime || null,
+    })
+    const attempt = isVoice ? nextAttempt : sendAttemptRef.current.get(nextAttempt.payload) ?? nextAttempt
+    if (!isVoice) sendAttemptRef.current.set(attempt.payload, attempt)
+    const requestKey = attempt.key
+    const finishConfirmed = async () => {
+      if (!isVoice) sendAttemptRef.current.delete(attempt.payload)
+      if (!isCurrentConversation()) return false
+      if (!isVoice) setChatText(previous => draftRevision.current === sentDraftRevision && previous === chatText ? '' : previous)
+      thread.refresh()
+      await refreshRosterQuietly()
+      return isCurrentConversation()
+    }
+    sendingRef.current = true
     setSending(true)
     try {
-      await api('/api/supervisor/messages', {
+      const response = await api<{ ok?: boolean; message?: SupervisorMessage }>('/api/supervisor/messages', {
         method: 'POST',
-        body: JSON.stringify({ admissionId: selected.id, content, mode: payload?.mode || 'TEXT', audioData: payload?.audioData, audioMime: payload?.audioMime }),
+        retry: false,
+        body: JSON.stringify({
+          admissionId: targetAdmissionId,
+          content,
+          mode,
+          audioData: payload?.audioData,
+          audioMime: payload?.audioMime,
+          requestKey,
+        }),
       })
-      setChatText('')
-      thread.refresh()
-      await load()
+      if (response?.ok !== true || !response.message?.id) throw Error('لم يصل إقرار رسمي بحفظ الرسالة')
+      await finishConfirmed()
     } catch (e: any) {
-      toast({ title: 'تعذر إرسال الرسالة', description: e.message, variant: 'destructive' })
+      const temporarilyRejected = e?.status === 425 || e?.status === 429
+      // A server rejection/throttle is not a saved message or permission to
+      // probe/retry. Keep the exact text attempt for a later explicit retry.
+      if (temporarilyRejected) {
+        if (isCurrentConversation()) toast({ title: 'رفض الخادم طلب الإرسال مؤقتًا',
+          description: 'انتظر قبل المحاولة مجددًا. لا يوجد إقرار بحفظ الرسالة، ولم يُعَد إرسالها أو التحقق منها تلقائيًا.',
+          variant: 'destructive' })
+        return
+      }
+      const uncertain = !e?.status || e.status === 408 || e.status >= 500
+      if ([400, 401, 403, 404, 409].includes(e?.status)) {
+        if (!isVoice) sendAttemptRef.current.delete(attempt.payload)
+      } else if (uncertain) {
+        try {
+          const qs = new URLSearchParams({ admissionId: targetAdmissionId, scope: 'SUPERVISION', requestKey })
+          const check = await api<{ verifiedMessageId?: string; matchedMessage?: SupervisorMessage | null }>(
+            '/api/supervisor/messages?' + qs.toString(),
+            { retry: false },
+          )
+          if (check.matchedMessage && check.verifiedMessageId && check.matchedMessage.id === check.verifiedMessageId) {
+            if (await finishConfirmed()) toast({
+              title: 'تم التحقق من حفظ الرسالة في السجل الرسمي',
+              description: 'تبيّن بعد التحقق من المعرّف الرسمي أن الرسالة وصلت بالفعل؛ لم يُكرَّر الإرسال.',
+            })
+            return
+          }
+        } catch {
+          // Keep draft and retry key intact when official verification is unreachable.
+        }
+      }
+      if (!isCurrentConversation()) return
+      toast({ title: uncertain ? 'نتيجة إرسال الرسالة غير مؤكدة' : 'تعذر إرسال الرسالة',
+        description: uncertain ? (isVoice ? 'حدّث المحادثة للتحقق من التسجيل قبل إعادة إرساله.' : 'تحقق من المحادثة؛ إعادة نفس النص إلى نفس الطالب تستخدم معرّف الطلب السابق.') : e.message,
+        variant: 'destructive' })
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -830,7 +929,7 @@ export function SupervisorView({ target, initialSection }: { target?: Supervisor
                     {fileConversationAvailable(selected)&&selected.userId&&<SupervisionUpload key={selected.id+":"+selected.userId}
                       admission={selected.id} recipient={selected.userId} refresh={thread.refresh}/>}
                     <div className="mt-3 grid gap-2 md:grid-cols-[1fr_auto]">
-                      <Textarea rows={2} value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="اكتب ملاحظة للطالب: راجع السؤال الثالث، أو وضّح نقطة المنهجية..." />
+                      <Textarea rows={2} value={chatText} onChange={(e) => { draftRevision.current++; setChatText(e.target.value) }} placeholder="اكتب ملاحظة للطالب: راجع السؤال الثالث، أو وضّح نقطة المنهجية..." />
                       <div className="flex gap-2 md:flex-col">
                         <Button onClick={() => sendMessage()} disabled={sending || !chatText.trim()} className="bg-[#0f2b46] font-black text-[#e0b83a] hover:bg-[#12365c]"><Send className="ml-1 h-4 w-4" /> إرسال</Button>
                         <Button onClick={recording ? stopRecording : startRecording} disabled={sending} variant="outline" className={recording ? 'border-red-300 font-black text-red-600' : 'font-black'}>{recording ? <Square className="ml-1 h-4 w-4" /> : <Mic className="ml-1 h-4 w-4" />} {recording ? 'إيقاف' : 'صوت'}</Button>
