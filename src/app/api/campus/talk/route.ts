@@ -1829,7 +1829,7 @@ export async function POST(request: NextRequest) {
             return typeof mod.verifyCampusScholarshipFacts==='function'?mod.verifyCampusScholarshipFacts(snapshot,localQuery.programId,includeCoverage,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل المنح والإعفاءات متاحة.',changed:'تغيّر قرار المنحة أو الإعفاء بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل المنح الآن؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='thesis.status'&&localEffects.thesisSnapshot){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='thesis.status'&&localEffects.thesisSnapshot){
           const snapshot=localEffects.thesisSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-thesis-facts')
@@ -1843,14 +1843,14 @@ export async function POST(request: NextRequest) {
             return mod.verifyCampusGraduationCeremonyFacts(snapshot,scope,localQuery.programId)
           },{denied:'لم تعد صلاحية سجل الحفل متاحة.',changed:'تغيّر سجل الحفل، أعد السؤال.',unavailable:'تعذّر التحقق من الحفل الآن.'}))
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='certificates.status'&&localEffects.certificateSnapshot){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='certificates.status'&&localEffects.certificateSnapshot){
           const snapshot=localEffects.certificateSnapshot,serials=localEffects.certificateSerials
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-certificate-facts')
             return typeof mod.verifyCampusCertificateFacts==='function'?mod.verifyCampusCertificateFacts(snapshot,localQuery.programId,scope,serials):'unavailable'
           },{denied:'لم تعد صلاحية سجل الشهادات متاحة.',changed:'تغيّرت حالة الشهادة بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة الشهادة الآن؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&localEffects.librarySnapshot&&localEffects.libraryQuery){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&localEffects.librarySnapshot&&localEffects.libraryQuery){
           const snapshot=localEffects.librarySnapshot,libraryQuery=localEffects.libraryQuery
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-library-facts')

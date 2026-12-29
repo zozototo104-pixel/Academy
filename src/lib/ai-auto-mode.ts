@@ -1509,7 +1509,7 @@ export function isProviderDownLike(error: unknown, status?: number): boolean {
   return NETWORK_ERROR_RE.test(msg)
 }
 
-export function classifyAutoFailure(error: unknown, status?: number, context?: { provider?: string; nativeOpenAi?: boolean; quotaScope?: 'model' | 'key' }): AutoFailureClassification {
+export function classifyAutoFailure(error: unknown, status?: number, context?: { provider?: string; nativeOpenAi?: boolean; quotaScope?: 'model' | 'key'; strictRequestStop?: boolean }): AutoFailureClassification {
   const raw = error as { message?: unknown; code?: unknown; status?: unknown; providerErrorCode?: unknown; providerDetailErrorCode?: unknown; providerShouldRetry?: unknown } | null
   const msg = String(raw?.message || error || '')
   const lower = msg.toLowerCase()
@@ -1552,10 +1552,28 @@ export function classifyAutoFailure(error: unknown, status?: number, context?: {
       failureKind: 'QUOTA_EXHAUSTED', cooldownScope: 'NONE', errorCode: 'UPSTREAM_STOP_RETRY', skipModelOnly: false, stopProviderForRequest: true,
     }
   }
+  // The bounded CHAT path must honor an explicit negative retry instruction
+  // even when the status is not 429. It says nothing about durable health.
+  if (context?.strictRequestStop && raw?.providerShouldRetry === false) {
+    const failure = classifyAutoFailure(error,status,{...context,strictRequestStop:false})
+    return { failureKind: failure.failureKind, cooldownScope: 'NONE', errorCode: 'UPSTREAM_STOP_RETRY', skipModelOnly: false, stopProviderForRequest: true }
+  }
+  // An explicit account balance failure can also mention "insufficient
+  // balance", which the old generic quota branch sees before HTTP 402.
+  // The top-up suggestion on a model subscription is not account evidence.
+  if (context?.strictRequestStop && (httpStatus===402 || /no balance|no credits remaining|insufficient (credits|balance)|payment required/i.test(lower)) &&
+      /(?:account|api[_ -]?key|\bkey\b).*(?:balance|credits?|funds)|(?:balance|credits?|funds).*(?:account|api[_ -]?key|\bkey\b)/i.test(lower) &&
+      !/model.*(?:only with a subscription|requires? (?:a )?subscription|not available|not accessible)|subscription.*(?:model|to use it)|model.*(?:paid plan|payment required)/i.test(lower)) return {
+    failureKind: 'NO_BALANCE', cooldownScope: 'KEY', errorCode: 'NO_BALANCE', skipModelOnly: false, stopProviderForRequest: true,
+  }
   if (httpStatus === 429 || /quota|rate.?limit|resource exhausted|too many requests|insufficient_quota/i.test(lower)) {
     const keyScope = context?.quotaScope !== undefined ? context.quotaScope === 'key'
       : /account|api[_ -]?key|\bkey\b|per day/i.test(lower) && !/per model|model:/i.test(lower)
-    return { failureKind: 'QUOTA_EXHAUSTED', cooldownScope: keyScope ? 'KEY' : 'MODEL', errorCode: 'QUOTA_EXHAUSTED', skipModelOnly: false }
+    // An untyped key/account cap does not establish that sibling
+    // credentials have a separate upstream allowance. Keep evidence about
+    // the just-failed credential only and stop rotating this provider.
+    return { failureKind: 'QUOTA_EXHAUSTED', cooldownScope: keyScope ? 'KEY' : 'MODEL', errorCode: 'QUOTA_EXHAUSTED', skipModelOnly: false,
+      ...(context?.strictRequestStop && keyScope ? { stopProviderForRequest: true as const } : {}) }
   }
   if (httpStatus === 402 || /no balance|no_balance|insufficient (credits|balance)|payment required/.test(lower)) {
     const keyScope = /(account|key).*(balance|credits)|balance.*(account|key)|recharge|top.?up/i.test(lower)

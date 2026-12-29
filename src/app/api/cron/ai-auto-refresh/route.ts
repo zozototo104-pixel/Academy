@@ -32,14 +32,14 @@ export async function GET(request: NextRequest) {
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json(redactDeep({ error: 'UNAUTHORIZED' }), { status: 401 })
   }
-  const enabledRow = await db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_ENABLED' } })
-  if (!isAutoModeEnabled(enabledRow?.value || '')) {
-    return NextResponse.json(redactDeep({ ok: true, skipped: 'auto-mode-off' }))
-  }
-  const claimed = await claimAiAutoRefreshRun()
-  if (!claimed) return NextResponse.json(redactDeep({ ok: true, skipped: true }))
   // Local ledger housekeeping only, bounded independently of model probes.
   const quotaMaintenance = await runQuotaLeaseMaintenance(db).catch(()=>({unavailable:true}))
+  const enabledRow = await db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_ENABLED' } })
+  if (!isAutoModeEnabled(enabledRow?.value || '')) {
+    return NextResponse.json(redactDeep({ ok: true, skipped: 'auto-mode-off', quotaMaintenance }))
+  }
+  const claimed = await claimAiAutoRefreshRun()
+  if (!claimed) return NextResponse.json(redactDeep({ ok: true, skipped: true, quotaMaintenance }))
   const store = {
     async read(keys: string[]) {
       const rows = await db.setting.findMany({ where: { key: { in: keys } } })
@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
   const customProviders = parseCustomTextAiProviders(customRow?.value || '').filter((entry) => entry.enabled).map((entry) => entry.id)
   const configured = new Set(await textAiAutoConfiguredProviders())
   const providers = [...ROUND_ROBIN_PROVIDERS, ...customProviders].filter((provider) => configured.has(provider))
-  if (!providers.length) return NextResponse.json(redactDeep({ ok: true, skipped: 'no-configured-providers' }))
+  if (!providers.length) return NextResponse.json(redactDeep({ ok: true, skipped: 'no-configured-providers', quotaMaintenance }))
   const configRow = await db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_CONFIG' } })
   const probeBudget = Math.min(3, parseAutoModeConfig(configRow?.value || '').probeBudgetPerRun)
   // Stage-profile model refs for reconciliation warnings (read-only).

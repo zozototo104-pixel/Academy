@@ -15,3 +15,11 @@ describe('Quota identities are explicit and credential bound',()=>{
 })
 
 test('B3 only explicit safe integer limits allowed, absent limits remain absent',()=>{const group={...p1,limits:{RPM:5,CONCURRENCY:2}};expect(validateQuotaRegistry({version:1,groups:[group]},[a,b]).groups[0].limits).toEqual(group.limits);expect(()=>validateQuotaRegistry({version:1,groups:[{...p1,limits:{RPM:0}}]},[a,b])).toThrow('INVALID_QUOTA_LIMITS');expect(()=>validateQuotaRegistry({version:1,groups:[{...p1,limits:{RPM:'5'}}]},[a,b])).toThrow('INVALID_QUOTA_LIMITS');expect(()=>validateQuotaRegistry({version:1,groups:[{...p1,limits:{UNKNOWN:5}}]},[a,b])).toThrow('INVALID_QUOTA_LIMITS')})
+
+test('bounded CHAT treats explicit shared account as not independent across organization declarations, without inventing model hierarchy',()=>{
+ const oA=mk(10,'organization',[a.id]),oB=mk(11,'organization',[b.id]),account=mk(12,'account',[a.id,b.id]),model={...mk(13,'model',[a.id,b.id]),model:'gpt-fixture'}
+ const sharedAccount=validateQuotaRegistry({version:1,groups:[oA,oB,account]},[a,b]);expect(stoppedByQuotaPool(sharedAccount,b,[oA],'gpt-fixture',true)).toBe(true)
+ expect(stoppedByQuotaPool(sharedAccount,b,[oA],'gpt-fixture')).toBe(false)
+ const sharedModel=validateQuotaRegistry({version:1,groups:[oA,oB,model]},[a,b]);expect(stoppedByQuotaPool(sharedModel,b,[oA],'gpt-fixture',true)).toBe(false)
+ expect(stoppedByQuotaPool(sharedModel,b,[model],'gpt-fixture',true)).toBe(true)
+})

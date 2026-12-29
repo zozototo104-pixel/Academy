@@ -103,7 +103,15 @@ export function parseQuotaPoolCooldown(raw: string, now: number): number {
 // Different declared groups of the same *explicit* scope can continue;
 // unknown (no declaration) is not treated as independent. Other existing
 // hierarchy levels continue to gate independently.
-export function stoppedByQuotaPool(registry: QuotaRegistry, credential: QuotaCredential, blocked: readonly QuotaGroup[], model?: string): boolean {
+export function stoppedByQuotaPool(registry: QuotaRegistry, credential: QuotaCredential, blocked: readonly QuotaGroup[], model?: string, requireSeparateAccount = false): boolean {
   const groups = activeQuotaGroups(registry,credential,model)
-  return blocked.some(failed=> failed.provider === credential.provider && (failed.scope!=='model'||failed.model===model) && !groups.some(g=>g.scope===failed.scope && (g.scope !== 'model' || g.model===failed.model) && g.id!==failed.id))
+  return blocked.some(failed=> {
+    if (failed.provider !== credential.provider || (failed.scope==='model' && failed.model!==model)) return false
+    // Different organization declarations do not erase an explicit shared
+    // account. For bounded CHAT, do not treat that overlap as an independent
+    // fallback. This is not an assertion of hierarchy (a model pool may
+    // legitimately span organizations), nor a new cooldown on the account.
+    if (requireSeparateAccount && failed.scope==='organization' && groups.some(g=>g.scope==='account' && g.credentialIds.some(id=>failed.credentialIds.includes(id)))) return true
+    return !groups.some(g=>g.scope===failed.scope && (g.scope !== 'model' || g.model===failed.model) && g.id!==failed.id)
+  })
 }

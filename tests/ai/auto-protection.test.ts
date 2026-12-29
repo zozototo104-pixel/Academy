@@ -643,3 +643,82 @@ test('B2 missing scope remains B1 provider-stop, even when groups exist',async()
   globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return jsonResponse({error:{message:'Insufficient quota',code:'insufficient_quota'}},429)}) as any
   await expect(textAi.textAiCompleteJson(request)).rejects.toThrow();expect(sent).toEqual([keys[0]]);expect(values.has(quotaPoolCooldownKey(p1))).toBe(false)
 })
+
+for (const status of [402,503]) test(`B1 explicit stop header on HTTP ${status} does not retry any sibling of the stopped provider`,async()=>{
+  process.env.GROQ_API_KEY='gsk-test-key'
+  process.env.OPENAI_API_KEY='sk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1');values.set('AI_PAID_USAGE_MODE','off');values.set('AI_TEXT_PROVIDER','GROQ')
+  const models=[{provider:'GROQ',model:'llama-first'},{provider:'GROQ',model:'llama-sibling'},{provider:'OPENAI',model:'gpt-4o-mini'}]
+  setRanking('CHAT',models)
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if(!String(url).endsWith('/responses')&&!String(url).endsWith('/chat/completions'))throw Error('fixture URL')
+    sent.push(JSON.parse(String(init?.body)).model)
+    if(String(url).includes('api.groq.com'))return new Response(JSON.stringify({error:{message:'synthetic rejection'}}),{status,headers:{'x-should-retry':'false'}})
+    return jsonResponse({output_text:'{"ok":true}'})
+  }) as any
+  expect(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).toBe('{"ok":true}')
+  expect(sent).toEqual([models[0].model,models[2].model])
+  expect([...values.keys()].filter(k=>k.startsWith('AI_COOLDOWN:GROQ:'))).toEqual([])
+  expect(failoverEvents[0]).toMatchObject({provider:'GROQ',cooldownScope:'NONE',detail:{errorCode:'UPSTREAM_STOP_RETRY'}})
+})
+
+test('B2 typed project scope with explicit stop persists pool but does not retry this provider in this request',async()=>{
+  const {keys,p1,request}=setupScopedB2();const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return new Response(JSON.stringify({error:{message:'Project spend limit exceeded',code:'project_spend_limit_exceeded'}}),{status:429,headers:{'x-should-retry':'false','retry-after':'600'}})}) as any
+  await expect(textAi.textAiCompleteJson(request)).rejects.toThrow()
+  expect(sent).toEqual([keys[0]])
+  expect(JSON.parse(values.get(quotaPoolCooldownKey(p1))||'{}').until-Date.now()).toBeGreaterThan(590_000)
+  expect(failoverEvents[0]).toMatchObject({provider:'OPENAI',cooldownScope:'DECLARED_POOL',detail:{errorCode:'PROJECT_SPEND_LIMIT_EXCEEDED'}})
+  // The instruction was about this request. The durable pool evidence stays
+  // scoped and a subsequent, explicitly independent project is allowed.
+  textAi.__resetTextAiStateForTests();sent.length=0
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return jsonResponse({output_text:'{"ok":true}'})}) as any
+  expect(await textAi.textAiCompleteJson(request)).toBe('{"ok":true}')
+  expect(sent).toEqual([keys[3]])
+})
+
+for(const [status,message] of [[429,'Account quota exhausted per day'],[429,'Rate limit exceeded for this account'],[429,'Rate limit exceeded for this account while using gpt-4o-mini'],[402,'No credits remaining for this account. Add credits to continue.']] as const)test(`AUTO ambiguous account-level cap (${status}) does not rotate unverified sibling credentials`,async()=>{
+  const {keys,request}=setupScopedB2();values.delete(AI_QUOTA_IDENTITY_SETTING)
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return new Response(JSON.stringify({error:{message}}),{status,headers:{'retry-after':'60'}})}) as any
+  await expect(textAi.textAiCompleteJson(request)).rejects.toThrow()
+  expect(sent).toEqual([keys[0]])
+  expect(values.has('AI_COOLDOWN:OPENAI:1')).toBe(true)
+  expect(values.has('AI_COOLDOWN:OPENAI:2')).toBe(false)
+  const until=Date.parse(JSON.parse(values.get('AI_COOLDOWN:OPENAI:1')!).until)-Date.now()
+  expect(until).toBeGreaterThan(50_000);expect(until).toBeLessThanOrEqual(60_000)
+})
+
+test('bounded AUTO B2 distinct organization is not independent when both credentials explicitly share an account',async()=>{
+  const {keys,p1,p2,org,request}=setupScopedB2();const credentials=keys.map((key,i)=>quotaCredential('OPENAI','https://api.openai.com/v1',key,i+1))
+  const o1:QuotaGroup={...org,credentialIds:[credentials[0].id,credentials[1].id]},o2:QuotaGroup={...org,id:'00000000-0000-4000-8000-000000000004',credentialIds:[credentials[3].id]}
+  const shared:QuotaGroup={...org,id:'00000000-0000-4000-8000-000000000005',scope:'account',credentialIds:[credentials[0].id,credentials[3].id]}
+  values.set(AI_QUOTA_IDENTITY_SETTING,JSON.stringify({version:1,groups:[p1,p2,o1,o2,shared]}))
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/responses'))throw Error('fixture');sent.push(new Headers(init?.headers).get('authorization')?.replace(/^Bearer /i,'')||'');return jsonResponse({error:{message:'Organization spend limit exceeded',code:'organization_spend_limit_exceeded'}},429)}) as any
+  await expect(textAi.textAiCompleteJson(request)).rejects.toThrow()
+  expect(sent).toEqual([keys[0]])
+  expect(values.has(quotaPoolCooldownKey(o1))).toBe(true)
+  expect(values.has(quotaPoolCooldownKey(o2))).toBe(false)
+  expect(values.has(quotaPoolCooldownKey(shared))).toBe(false)
+})
+
+
+test('bounded CHAT model subscription remains confined despite top-up wording',async()=>{
+  process.env.GROQ_API_KEY='gsk-test-key';values.set('AI_AUTO_MODE_ENABLED','1');values.set('AI_PAID_USAGE_MODE','off');values.set('AI_TEXT_PROVIDER','GROQ')
+  const models=['llama-first','llama-sibling'];setRanking('CHAT',models.map(model=>({provider:'GROQ',model})))
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{if(!String(url).endsWith('/chat/completions'))throw Error('fixture');sent.push(JSON.parse(String(init?.body)).model);return sent.length===1?jsonResponse({error:{message:'This model requires a subscription. Insufficient account credits, please top up.'}},402):jsonResponse({choices:[{message:{content:'{"ok":true}'}}]})}) as any
+  expect(await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80_000})).toBe('{"ok":true}')
+  expect(sent).toEqual(models);expect(values.has('AI_COOLDOWN:GROQ:1')).toBe(false)
+  expect(values.has('AI_COOLDOWN:GROQ:1:'+models[0])).toBe(true)
+})
+
+test('bounded CHAT explicit account detection keeps per-model wording and non-bounded scope unchanged',()=>{
+  const classify=textAi.classifyRateLimitScope
+  expect(classify('gpt-4o-mini','Rate limit exceeded for this account while using gpt-4o-mini',429,true,true)).toBe('key')
+  expect(classify('gpt-4o-mini','Rate limit exceeded for this account while using gpt-4o-mini',429,true,false)).toBe('model')
+  expect(classify('gpt-4o-mini','Rate limit exceeded per model for this account on gpt-4o-mini',429,true,true)).toBe('model')
+  expect(classify('gpt-4o-mini','Rate limit exceeded on model gpt-4o-mini; please check account settings',429,true,true)).toBe('model')
+})
