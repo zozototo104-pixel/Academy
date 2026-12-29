@@ -24,6 +24,7 @@
 //   excludeModelFamilies are NEVER overridden — ranking candidates that
 //   match an exclusion are dropped with a reason, never attempted.
 import type { Readiness } from './ai-auto-readiness'
+import { orderByQuotaHeadroom, type QuotaHeadroomObservation, type QuotaHeadroomScopePaths } from './ai-quota-headroom'
 import type { ModelCapability, TextAiPreferredModel, TextAiPurpose } from './text-ai'
 
 export const AI_AUTO_MODE_ENABLED_KEY = 'AI_AUTO_MODE_ENABLED'
@@ -133,18 +134,31 @@ export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned
   return evidenceRank * 10 + Math.max(0, order.indexOf(tier))
 }
 
+// Optional request-local ordering hint. Only the bounded ordinary Auto CHAT
+// call site supplies it. It is never an eligibility or payment decision.
+export type AutoBatchHeadroom = {
+  observations: readonly QuotaHeadroomObservation[]
+  nowMs: number
+  scopePaths: (candidate: AutoCandidate) => QuotaHeadroomScopePaths
+}
+
 // Across all providers, compare working routes before catalog labels.
 // Preserve the exact cost tier on each attempt, including mixed catalogs.
 export function autoBatches<P extends string>(
   providers: P[], candidates: AutoCandidate[], mode: AutoPaidMode, critical: boolean,
   sticky?: { provider: string; model: string; at?: number } | null,
   firstPassModels = 3,
+  headroom?: AutoBatchHeadroom,
 ) {
   const batches: { provider: P; tier: AutoTier; models: string[] }[] = []
   const order = autoTierOrder(mode, critical)
   const allowed = new Set<string>(providers)
   const groups = new Map<number, Map<P, AutoCandidate[]>>()
   const now = Date.now()
+  // B1 rotates all provider reserves. Moving a mixed free/unknown provider
+  // based on its leading model could promote an unknown later in rotation.
+  // Hold such providers fixed; paid rows live in their own segment.
+  const trialTiers = new Map<P, Set<AutoTier>>()
   for (const c of candidates) {
     const tier = c.costTier || 'unknown'
     if (c.readiness && c.readiness.state !== 'READY' && c.readiness.until > now) continue
@@ -163,6 +177,11 @@ export function autoBatches<P extends string>(
     if (!groups.has(groupRank)) groups.set(groupRank, new Map())
     const group = groups.get(groupRank)!
     const provider = c.provider as P
+    if (headroom && tier !== 'paid') {
+      const tiers = trialTiers.get(provider) ?? new Set<AutoTier>()
+      tiers.add(tier)
+      trialTiers.set(provider, tiers)
+    }
     if (!group.has(provider)) group.set(provider, [])
     const models = group.get(provider)!
     if (pinned) models.unshift(c)
@@ -172,9 +191,23 @@ export function autoBatches<P extends string>(
     // Deadline-bound CHAT can give distinct providers the first pass.
     // Other callers retain their existing three-model first pass.
     const rankWithinClass = (c: AutoCandidate) => autoPriority(c, order)
-    const providerRows = [...group].map(([provider, models]) => [provider,
+    const orderedRows = [...group].map(([provider, models]) => [provider,
       firstPassModels === 1 ? [...models].sort((a, b) => rankWithinClass(a) - rankWithinClass(b)) : models] as const)
-    if (firstPassModels === 1) providerRows.sort((a, b) => rankWithinClass(a[1][0]) - rankWithinClass(b[1][0]))
+    if (firstPassModels === 1) orderedRows.sort((a, b) => rankWithinClass(a[1][0]) - rankWithinClass(b[1][0]))
+    const providerRows = headroom && firstPassModels === 1 && !critical
+      ? orderByQuotaHeadroom(orderedRows, headroom.observations, {
+        autoOverride: true, purpose: 'CHAT', taskLevel: 'GENERAL', bounded: true, nowMs: headroom.nowMs,
+        classify: ([provider, models]) => {
+          const c = models[0]
+          const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
+            !!sticky.at && sticky.at <= now && now - sticky.at < 86_400_000
+          return {
+            tier: c.costTier || 'unknown', priorityClass: rankWithinClass(c), score: c.score,
+            excludedReason: c.excludedReason, locked: pinned || (trialTiers.get(provider)?.size || 0) > 1,
+            scopePaths: headroom.scopePaths(c),
+          }
+        },
+      }) : orderedRows
     // Rotate every reserve round, not just the first. Keep existing
     // evidence/cost classes and per-round width (one for bounded CHAT,
     // three for legacy/academic AUTO); adjacent same-provider runs can

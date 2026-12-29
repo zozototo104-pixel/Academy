@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
-import { createDeclaredQuotaDispatch, LocalQuotaAdmissionDenied, type QuotaDispatch } from './ai-quota-admission'
+import { readLocalQuotaHeadroom } from './ai-quota-headroom-adapter'
+import { createDeclaredQuotaDispatch, LocalQuotaAdmissionDenied, localQuotaClaims, localQuotaTokenReservation, type QuotaDispatch } from './ai-quota-admission'
 import { createPostgresQuotaLeaseStore, type QuotaLeaseStore } from './ai-quota-lease'
 import { AI_QUOTA_IDENTITY_SETTING, parseQuotaRegistry, quotaCredential, quotaIdentitySecret, quotaRegistryMalformed, activeQuotaGroups, quotaPoolCooldownKey, quotaRegistryRevision, parseQuotaPoolCooldown, scopedQuotaFailure, stoppedByQuotaPool, type QuotaGroup } from './ai-quota-identity'
 import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
@@ -11,7 +12,7 @@ import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
-import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, clearObsoleteCostReason, isTrialCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isAutoRankingStale, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
+import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, clearObsoleteCostReason, isTrialCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isAutoRankingStale, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoBatchHeadroom, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
 
@@ -5760,16 +5761,6 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   // academic, vision, health, or known paid request timing.
   const boundedAutoChat = autoResolution.autoOverride && taskPurpose === 'CHAT' && taskLevel === 'GENERAL' &&
     Number.isFinite(effectiveOpts.deadlineMs)
-  const localQuotaStore = boundedAutoChat && !visionCall && s.quotaRegistry.groups.some(g=>g.limits) ? injectedQuotaStore||createPostgresQuotaLeaseStore(db) : undefined
-  const batches = autoResolution.autoOverride
-    ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky, boundedAutoChat ? 1 : 3)
-    : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
-  const readyUntil = autoResolution.autoOverride
-    ? new Map(autoResolution.autoCandidates.filter(c => c.costTier === 'paid').map(c => [readinessKey(c), c.readiness?.until]))
-    : null
-  const spentSlots = new Map<ConcreteProvider, number>()
-  const stoppedProvidersThisRequest = new Set<ConcreteProvider>()
-  const stoppedPoolsThisRequest: QuotaGroup[] = []
   const persistentPoolCooldowns = new Map<string, number>()
   let poolCooldownReadFailed = false
   if (autoResolution.autoOverride && s.quotaRegistry.groups.length) {
@@ -5781,6 +5772,53 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       }
     } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); poolCooldownReadFailed = true }
   }
+  const localQuotaStore = boundedAutoChat && !visionCall && s.quotaRegistry.groups.some(g=>g.limits) ? injectedQuotaStore||createPostgresQuotaLeaseStore(db) : undefined
+  let headroom:AutoBatchHeadroom|undefined
+  if(localQuotaStore && !poolCooldownReadFailed) {
+    // Actual local counter rows only; missing/stale evidence is neutral.
+    // Limit optional reading to a short fraction of the caller deadline.
+    const remaining=Number(effectiveOpts.deadlineMs)-Date.now()
+    if(remaining>800) {
+      let timer:ReturnType<typeof setTimeout>|undefined
+      try {
+        const at=Date.now(),claims=localQuotaClaims(s.quotaRegistry.groups,at,localQuotaTokenReservation(effectiveOpts))
+        const observations=await Promise.race([readLocalQuotaHeadroom(localQuotaStore,claims),new Promise<[]>(resolve=>{timer=setTimeout(()=>resolve([]),Math.min(700,Math.floor(remaining/5)))})])
+        if(observations.length) {
+          const scopePaths=(candidate:AutoCandidate)=>{
+            const provider=candidate.provider as ConcreteProvider
+            if(candidate.costTier==='paid'||candidate.excludedReason||isPersistentModelDead(persistentCooldowns,provider,candidate.model))return []
+            const keys=providerKeys(s,provider), base=baseFor(s,provider)
+            return keys.flatMap((key,i)=>{
+              const identity=quotaCredential(provider,base,key,i+1)
+              const groups=activeQuotaGroups(s.quotaRegistry,identity,candidate.model)
+              if(s.quotaRegistry.groups.some(g=>g.provider===provider&&g.limits&&(g.scope!=='model'||g.model===candidate.model)&&!groups.some(x=>x.scope===g.scope)))return []
+              if(s.quotaRegistry.groups.some(g=>(persistentPoolCooldowns.get(g.id)||0)>Date.now()&&stoppedByQuotaPool(s.quotaRegistry,identity,[g],candidate.model)))return []
+              if(isPersistentNoBalance(persistentCooldowns,provider,i+1,key)||persistentKeyCooldown(persistentCooldowns,provider,i+1,key)||persistentModelCooldown(persistentCooldowns,provider,i+1,candidate.model,key)||activeMemoryCooldown(provider,key)||activeMemoryModelCooldown(provider,key,candidate.model))return []
+              const subscription=`auto-subscription:${keyHashForRateLimit(key)}:${candidate.model}`
+              if(keys.length>1&&(persistentModelCooldown(persistentCooldowns,provider,i+1,subscription,key)||activeMemoryModelCooldown(provider,key,subscription)))return []
+              const paidId=reportedPaidKey(provider,base,key,candidate.model)
+              if(paidId&&(s.reportedPaid.has(paidId)||reportedPaidMemory.has(paidId)))return []
+              // No explicit configured cap is an unknown alternative, not
+              // positive evidence. The pure scorer treats [] neutrally.
+              return [groups.filter(g=>g.limits).map(g=>g.id)]
+            })
+          }
+          headroom={observations,nowMs:Date.now(),scopePaths}
+        }
+      }catch{/* An optional ordering hint never gates admission. */}finally{if(timer)clearTimeout(timer)}
+    }
+  }
+  const buildAutoBatches = (hint?:AutoBatchHeadroom)=>autoBatches(providers,autoResolution.autoCandidates,s.paidUsageMode,taskLevel==='ACADEMIC_CRITICAL',usableSticky,boundedAutoChat?1:3,hint)
+  const batches = autoResolution.autoOverride ? (()=>{
+    if(!headroom)return buildAutoBatches()
+    try{return buildAutoBatches(headroom)}catch{return buildAutoBatches()}
+  })() : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
+  const readyUntil = autoResolution.autoOverride
+    ? new Map(autoResolution.autoCandidates.filter(c => c.costTier === 'paid').map(c => [readinessKey(c), c.readiness?.until]))
+    : null
+  const spentSlots = new Map<ConcreteProvider, number>()
+  const stoppedProvidersThisRequest = new Set<ConcreteProvider>()
+  const stoppedPoolsThisRequest: QuotaGroup[] = []
   // Count dispatch slots including the existing single JSON repair. A
   // bounded CHAT request cannot burn the catalog in one rapid failure run.
   // Other task-specific/manual policies stay unchanged.
