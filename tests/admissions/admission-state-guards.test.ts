@@ -207,6 +207,37 @@ beforeEach(() => {
   delete process.env.ENABLE_DEMO_ACCOUNTS
 })
 
+describe('admin admissions PATCH — confirmed source status', () => {
+  for (const expectedStatus of ['UNDER_REVIEW', null, '']) {
+    test('rejects a stale or invalid precondition: ' + JSON.stringify(expectedStatus), async () => {
+      apps = [studyApp('AWAITING_TUITION')]
+      const res = await patch({ id: 'app-1', status: 'REJECTED', expectedStatus })
+      expect(res.status).toBe(409)
+      expect(res.json.code).toBe('CONCURRENT_REVIEW')
+      expect(apps[0].status).toBe('AWAITING_TUITION')
+      expect([appUpdates.length, notifyCalls, decisionEmails]).toEqual([0, 0, 0])
+    })
+  }
+
+  for (const legacy of [true, false]) {
+    test(legacy ? 'legacy caller omits the precondition' : 'confirmed rejection matches the displayed status', async () => {
+      apps = [studyApp('UNDER_REVIEW')]
+      const res = await patch({ id: 'app-1', status: 'REJECTED', ...(legacy ? {} : { expectedStatus: 'UNDER_REVIEW' }) })
+      expect(res.status).toBe(200)
+      expect(apps[0].status).toBe('REJECTED')
+      expect([appUpdates.length, notifyCalls, decisionEmails]).toEqual([1, 1, 1])
+    })
+  }
+
+  test('matching source status cannot authorize a forbidden transition', async () => {
+    apps = [studyApp('CERTIFIED')]
+    const res = await patch({ id: 'app-1', status: 'REJECTED', expectedStatus: 'CERTIFIED' })
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('ADMISSION_TRANSITION_NOT_ALLOWED')
+    expect([appUpdates.length, notifyCalls, decisionEmails]).toEqual([0, 0, 0])
+  })
+})
+
 describe('admin admissions PATCH — fallback transition guard', () => {
   test('killer chain: UNDER_REVIEW study application cannot jump to THESIS before tuition settlement', async () => {
     apps = [studyApp('UNDER_REVIEW')]

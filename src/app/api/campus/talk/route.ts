@@ -1382,6 +1382,7 @@ export async function POST(request: NextRequest) {
         if(plan.strictSource&&boundScope){
           if(!boundScope.programId)return trainingPlanToFacts(null,'clarify',trainingSection)
           const result=await import('@/lib/campus-study-plan').then(m=>m.readCampusStudyPlanResult(boundScope.programId!,boundScope))
+          if(result.status==='empty')effects.trainingSnapshot='empty'
           if(result.status!=='ok')return trainingPlanToFacts(null,result.status,trainingSection)
           effects.trainingSnapshot=JSON.stringify(result.plan)
           // Exactly the same internal service links provided by StudyTasks;
@@ -1759,11 +1760,12 @@ export async function POST(request: NextRequest) {
           })
           if(exactOutcome==='answer')actions.push({href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?section=exams',label:'فتح امتحانات البرنامج داخل المقر'})
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='training.plan'&&scope.programId){
+        if((exactOutcome==='answer'||(exactOutcome==='empty'&&localEffects.trainingSnapshot==='empty'))&&invocation.tool.name==='training.plan'&&scope.programId){
           const snapshot=localEffects.trainingSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
             const read=await import('@/lib/campus-study-plan').then(m=>m.readCampusStudyPlanResult(scope.programId!,scope))
             if(read.status==='denied')return {outcome:'denied',reason:'لم تعد صلاحية خطة التدريب متاحة.'}
+            if(read.status==='empty'&&snapshot==='empty')return
             if(read.status!=='ok'||!snapshot||JSON.stringify(read.plan)!==snapshot)
               return {outcome:'unavailable',reason:'تغيّرت خطة التدريب أو تعذّر التحقق منها؛ أعد السؤال.'}
           })
@@ -1857,14 +1859,14 @@ export async function POST(request: NextRequest) {
             return typeof mod.verifyCampusLibraryRead==='function'?mod.verifyCampusLibraryRead(snapshot,libraryQuery,scope):'unavailable'
           },{denied:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.',changed:'تغيّرت صلاحية نشر المادة أو محتواها بعد قراءتها؛ أعد السؤال لأتحقق من المنشور الحالي.',unavailable:'تعذّر التحقق من صلاحية نشر المادة الآن؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&invocation.tool.name==='supervisor.notes'&&localEffects.supervisionSnapshot){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='supervisor.notes'&&localEffects.supervisionSnapshot){
           const snapshot=localEffects.supervisionSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-supervision-facts')
             return typeof mod.verifyCampusSupervisionFacts==='function'?mod.verifyCampusSupervisionFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية بيانات الإشراف متاحة.',changed:'تغيّر المشرف أو حالة الإشراف بعد القراءة؛ أعد السؤال لأقرأ السجل المحدث.',unavailable:'تعذّر التحقق من بيانات الإشراف الآن؛ أعد السؤال.'}))
         }
-        if(exactOutcome==='answer'&&(invocation.tool.name==='program.progress'||invocation.tool.name==='program.units')&&localEffects.studySnapshot){
+        if((exactOutcome==='answer'||exactOutcome==='empty')&&(invocation.tool.name==='program.progress'||invocation.tool.name==='program.units')&&localEffects.studySnapshot){
           const snapshot=localEffects.studySnapshot,includeUnits=localEffects.studyIncludeUnits===true
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=await import('@/lib/campus-study-facts')

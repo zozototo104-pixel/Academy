@@ -27,6 +27,9 @@ export interface CompleteEnrollmentInput {
   userId?: string | null
   programId?: string | null
   admissionId?: string | null
+  // Optional precondition from the visible admin admission decision. Other
+  // canonical issuer callers retain their own existing approval contract.
+  expectedAdmissionStatus?: string
   holderName?: string | null
   programTitle?: string | null
   country?: string | null
@@ -232,6 +235,10 @@ export async function completeEnrollmentIfEligibleInTransaction(tx: Tx, input: C
   if (!enrollment || !program) {
     return { ok: false, completed: false, certificateIssued: false, status: 'NOT_ELIGIBLE', httpStatus: 422, code: 'ENROLLMENT_REQUIRED', error: 'لا يمكن إصدار شهادة برنامج دون تسجيل مطابق للطالب في البرنامج.' }
   }
+  if (input.expectedAdmissionStatus !== undefined &&
+      (!matchedAdmission || matchedAdmission.id !== input.admissionId || matchedAdmission.status !== input.expectedAdmissionStatus)) {
+    return { ok: false, completed: false, certificateIssued: false, status: 'NOT_ELIGIBLE', httpStatus: 409, code: 'CONCURRENT_REVIEW', error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.' }
+  }
 
   // Previously issued certificates remain valid and unchanged, and are
   // returned as-is for administrative retrieval and resend. Creating a
@@ -323,7 +330,16 @@ export async function completeEnrollmentIfEligibleInTransaction(tx: Tx, input: C
     data: { status: 'COMPLETED', certificateNo: certificate.serial, ...(eligibility.score !== null ? { finalScore: eligibility.score } : {}) },
   })
   if (matchedAdmission?.id) {
-    await tx.admissionApplication.update({ where: { id: matchedAdmission.id }, data: { status: 'CERTIFIED' } })
+    // The earlier check cannot replace the write-time CAS. If another admission
+    // decision committed while eligibility was being read, P2025 unwinds this
+    // same transaction, including the certificate and enrollment writes.
+    await tx.admissionApplication.update({
+      where: {
+        id: matchedAdmission.id,
+        ...(input.expectedAdmissionStatus !== undefined ? { status: input.expectedAdmissionStatus } : {}),
+      },
+      data: { status: 'CERTIFIED' },
+    })
   }
   if (graduationRequest) {
     await (tx as any).graduationRequest.update({

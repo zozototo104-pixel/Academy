@@ -216,6 +216,9 @@ export async function PATCH(req: NextRequest) {
 
     const app = await db.admissionApplication.findUnique({ where: { id } })
     if (!app) return NextResponse.json({ error: 'الطلب غير موجود' }, { status: 404 })
+    const conflict = () => NextResponse.json({ error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.', code: 'CONCURRENT_REVIEW' }, { status: 409 })
+    // Legacy callers omit the precondition. Keep the existing write-time CAS as well.
+    if (body.expectedStatus !== undefined && body.expectedStatus !== app.status) return conflict()
     const owner = app.userId ? await db.user.findUnique({ where: { id: app.userId }, select: { id: true, role: true, name: true, email: true } }) : null
     const ownerIsStudent = !owner || owner.role === 'STUDENT'
     const programForFlow = app.programId
@@ -282,7 +285,6 @@ export async function PATCH(req: NextRequest) {
     }
 
     const expected = { id: app.id, userId: app.userId, programId: app.programId, program: app.program, reference: app.reference, email: app.email, specializationProgramId: app.specializationProgramId, status: app.status, notes: app.notes }
-    const conflict = () => NextResponse.json({ error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.', code: 'CONCURRENT_REVIEW' }, { status: 409 })
 
     if (status === 'DOCUMENTS_NEED_REPLACEMENT') {
       const replacement = body.documentReplacement || {}
@@ -750,6 +752,7 @@ export async function PATCH(req: NextRequest) {
           userId: app.userId,
           programId: app.programId,
           admissionId: id,
+          ...(body.expectedStatus !== undefined ? { expectedAdmissionStatus: app.status } : {}),
           holderName: app.fullName,
           programTitle: app.program,
           country: app.country,

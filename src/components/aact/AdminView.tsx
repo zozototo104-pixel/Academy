@@ -1172,13 +1172,14 @@ export function AdminView() {
   const setAdmissionStatus = async (id: string, status: string) => {
     const app = admissions.find(row => row.id === id)
     if (!app || !['AWAITING_TUITION', 'RESULT_APPROVED', 'CERTIFIED', 'REJECTED', 'UNDER_REVIEW'].includes(status)) return
+    const expectedStatus = app.status
     const scopeAtOpen = sensitiveScope.current
     const result = await runAdminSensitiveAction(sensitiveActionLock, {
-      isCurrent: () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('admission', id, app.status),
+      isCurrent: () => scopeAtOpen === sensitiveScope.current && sensitiveTargetIsCurrent('admission', id, expectedStatus),
       confirm: () => confirmAction(admissionDecisionDialog(app, status)),
       execute: async () => {
         try {
-          await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })
+          await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status, expectedStatus }) })
           setAdmissions((prev) => prev.map((a) => (a.id === id ? { ...a, status } : a)))
           toast({ title: 'تم التحديث', description: `حالة الطلب أصبحت: ${STATUS_LABEL[status] || status}` })
           await load()
