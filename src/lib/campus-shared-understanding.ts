@@ -6,6 +6,7 @@ import {
 } from './campus-dialogue-academic-parameters'
 import { classifyCampusProviderFailure } from './campus-provider-failure'
 import {
+  CAMPUS_OFFICIAL_ACTION_KINDS,
   allowedCampusActions,
   isCampusPublicAction,
   parseCampusActionRequest,
@@ -43,7 +44,7 @@ import {
   type CampusResolvedServiceQualifier,
 } from './campus-dialogue-service-qualifiers'
 import type { CampusNeutralTurn } from './campus-dialogue-context'
-import { completeCampusDialogueTurn } from './campus-dialogue-no-read-review'
+import { completeCampusDialogueTurn, invalidCampusUnderstanding } from './campus-dialogue-no-read-review'
 import { safeCampusNoReadTurn, type CampusNoReadTurn } from './campus-dialogue-turn'
 import { CAMPUS_TOOL_NAMES, type CampusToolName } from './campus-agent'
 import { campusAdminPeriod, campusAdminCountFields, mentionsCampusRequests, adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
@@ -552,18 +553,26 @@ function parseTurn(
   try {
     const parsed = JSON.parse(text)
     if (!parsed || typeof parsed !== 'object') return undefined
-    if (parsed.mode === 'conversation' || parsed.mode === 'clarification') {
-      return safeCampusNoReadTurn(parsed, options)
+    // Exactly one documented envelope may wrap the same object: the outer
+    // object carries nothing but `understanding`, and the inner one carries
+    // nothing but mode/decisions. Any other wrapper stays rejected.
+    const inner = Object.keys(parsed).length === 1 && Object.hasOwn(parsed, 'understanding')
+      ? parsed.understanding : undefined
+    const turn: Record<string, unknown> = inner && typeof inner === 'object' && !Array.isArray(inner) &&
+      Object.keys(inner).every(k => k === 'mode' || k === 'decisions')
+      ? inner as Record<string, unknown> : parsed as Record<string, unknown>
+    if (turn.mode === 'conversation' || turn.mode === 'clarification') {
+      return safeCampusNoReadTurn(turn as CampusNoReadTurn, options)
     }
     if (
-      Object.keys(parsed).some(k => !['mode', 'decisions'].includes(k)) ||
-      (parsed.mode !== undefined && parsed.mode !== 'tools') ||
-      !Array.isArray(parsed.decisions) ||
-      parsed.decisions.length > 12
+      Object.keys(turn).some(k => !['mode', 'decisions'].includes(k)) ||
+      (turn.mode !== undefined && turn.mode !== 'tools') ||
+      !Array.isArray(turn.decisions) ||
+      turn.decisions.length > 12
     ) {
       return undefined
     }
-    return { mode: 'tools', decisions: parsed.decisions }
+    return { mode: 'tools', decisions: turn.decisions as Decision[] }
   } catch {
     return undefined
   }
@@ -728,16 +737,52 @@ export async function selectCampusSharedUnderstanding(
       const counter = (d.service === 'admin.transactions' || d.service === 'supervisor.students') &&
         Array.isArray(tuple) && tuple.length === 3
         ? { counterScope: { topic: tuple[0], state: tuple[1], period: tuple[2] } } : {}
+      // Documented equivalents only, and only when the canonical key is
+      // absent: a canonical value always wins, so a conflict stays rejected.
+      // Nothing unknown is dropped; the alias key is consumed exactly when the
+      // alias was applied, and the ordinary guards run afterwards unchanged.
+      const counterService = d.service === 'admin.transactions' || d.service === 'supervisor.students'
+      const documentedCounter = (key: unknown): key is string => counterService && typeof key === 'string' &&
+        !!campusCounterScopeOf(d.service as 'admin.transactions' | 'supervisor.students', key)
+      // One alias family at a time, and never beside a canonical counter key:
+      // fields with counterScopes, or an alias with its canonical form, stays
+      // rejected instead of one silently winning over the other.
+      const rawFields = (d as Record<string, unknown>).fields
+      const fieldCandidate = counterService && d.field === undefined && d.counterScope === undefined &&
+        documentedCounter(rawFields) ? { field: rawFields } : {}
+      const rawCounters = (d as Record<string, unknown>).counterScopes
+      const counterCandidate = counterService && d.field === undefined && d.counterScope === undefined &&
+        !!rawCounters && typeof rawCounters === 'object' && !Array.isArray(rawCounters) &&
+        Object.keys(rawCounters as Record<string, unknown>).length === 1
+        ? (() => {
+            const [key] = Object.keys(rawCounters as Record<string, unknown>)
+            const value = (rawCounters as Record<string, unknown>)[key]
+            if (!documentedCounter(key) || !Array.isArray(value) || value.length !== 3) return {}
+            return { field: key, counterScope: { topic: value[0], state: value[1], period: value[2] } }
+          })() : {}
+      const aliasField = Object.keys(counterCandidate).length ? {} : fieldCandidate
+      const aliasCounter = Object.keys(fieldCandidate).length ? {} : counterCandidate
+      // An action kind written as a plain string is the same documented kind;
+      // every role, scope, section and owner veto continues in the validator.
+      const rawAction = (d as Record<string, unknown>).action
+      const aliasAction = typeof rawAction === 'string' &&
+        (CAMPUS_OFFICIAL_ACTION_KINDS as readonly string[]).includes(rawAction)
+        ? { action: { kind: rawAction } } : {}
       // Nullable slots on a separate action carry no read request. Never
       // split a mixed decision or discard a non-null field or scope.
       const navigation = d.action != null && d.service == null
-      return {...d, ...counter,
+      const aliased = { ...d, ...counter, ...aliasField, ...aliasCounter, ...aliasAction } as typeof d
+      if (Object.keys(aliasField).length) delete (aliased as Record<string, unknown>).fields
+      if (Object.keys(aliasCounter).length) delete (aliased as Record<string, unknown>).counterScopes
+      return {...aliased,
         ...(navigation && d.service === null ? {service:undefined} : {}),
         ...(navigation && d.field === null ? {field:undefined} : {}),
         ...(navigation && d.counterScope === null ? {counterScope:undefined} : {}),
         ...(source && typeof d.text === 'string' && d.text.length <= 500
           ? {text:originalClauseSpelling(source,d.text)} : {}),
         ...(d.index===undefined&&soleExact?{index:requestPool[0].index}:{}),
+        ...(d.index===0&&requestPool.length===1&&turn.decisions.length===1&&typeof d.text==='string'&&
+          d.text===requestPool[0].operationText?{index:requestPool[0].index}:{}),
         ...(d.scope===undefined&&d.action===undefined&&scopes.length===1?{scope:scopes[0]}:{}),
       }
     })}
@@ -889,13 +934,45 @@ export async function selectCampusSharedUnderstanding(
     if (firstRecoverableReason && validCount === 0) return reject(firstRecoverableReason)
     return true
   }
+  // Examples are built from this role's own catalogue, so every value is one
+  // the validator accepts and none of them is a placeholder to copy.
+  const actionClauses: Readonly<Record<string, string>> = {
+    apply_program: 'بدي أقدم على برنامج',
+    open_login: 'وين بوابة تسجيل الدخول؟',
+    open_password_recovery: 'بدي أستعيد كلمة المرور',
+    open_payments: 'بدي أفتح المدفوعات',
+    open_appeals: 'بدي أفتح الاعتراضات',
+    open_units: 'بدي أشوف الوحدات',
+    open_lectures: 'بدي أشوف المحاضرات',
+    open_support_contact: 'بدي أتواصل مع الدعم',
+    open_certificate_verify: 'بدي أتحقق من شهادة',
+  }
+  const actionExample = (() => {
+    const entry = allowedCampusActions(role).find(item => Object.hasOwn(actionClauses, item.kind))
+    if (!entry) return undefined
+    const isPublic = isCampusPublicAction(entry.kind as Parameters<typeof isCampusPublicAction>[0])
+    const scope = isPublic ? 'public' : entry.scopes.includes('account') ? 'account' : entry.scopes[0]
+    return JSON.stringify({ mode: 'tools', decisions: [{
+      index: 1, text: actionClauses[entry.kind], polarity: 'positive',
+      owner: isPublic ? 'public' : 'self', scope, action: { kind: entry.kind },
+    }] })
+  })()
+  const counterExample = role === 'ADMIN' && allowed.has('admin.transactions' as CampusToolName)
+    ? JSON.stringify({ mode: 'tools', decisions: [{
+        index: 1, text: 'كم عملية دفع مسددة اليوم؟', polarity: 'positive', owner: 'self', scope: 'account',
+        service: 'admin.transactions', field: 'paymentsSettledToday',
+        counterScope: { topic: 'payment', state: 'settled', period: 'today' },
+      }] })
+    : undefined
   const system = [
     'أنت عقل فهم واحد مشترك لكل موظفي مقر أكاديمية. افهم السؤال كاملًا بكل اللهجات، والسياق والنفي والضمائر والبنود المستقلة؛ لا تحصره بالمكتب الحالي.',
     'أعد JSON فقط. لحديث اجتماعي بلا ادعاء رسمي: {"mode":"conversation","reply":"رد فلسطيني مختصر"}. عند غموض حقيقي: {"mode":"clarification","reply":"سؤال محايد؟"} بلا افتراض حالة. للحقائق أو فتح خدمة: {"mode":"tools","decisions":[...]}، لا تصغ جوابًا رسميًا قبل القراءة.',
-    'لكل بند index مطابق للمدخل، text حرفي، polarity positive/negative/unknown، owner self/public/other/unknown، service أو action فقط، scope account/programme/public من القائمة. إن كان النفي أو الغير أو القصد مجهولًا احذف service/action. أرسل field أو qualifier أو parameters حسب الأداة فقط؛ لا مفاتيح أخرى ولا معرفات/روابط. فتح الإجراء للتأكيد، لا تنفيذ.',
+    'لكل بند index مطابق للمدخل، text حرفي، polarity positive/negative/unknown، owner self/public/other/unknown، service أو action فقط، scope account/programme/public من القائمة. إن كان النفي أو الغير أو القصد مجهولًا احذف service/action. أرسل field أو qualifier أو parameters حسب الأداة فقط. مفاتيح القرار المغلقة تمامًا: ' + [...allowedDecisionKeys].join(', ') + '؛ لا مفتاح خارجها ولا معرفات/روابط، ولا تنسخ مفاتيح الكتالوج (scopes/intentContract/fields/counterScopes) فهي وصف قراءة لا قرار. فتح الإجراء للتأكيد، لا تنفيذ.',
     'polarity تصف قصد طلب القراءة أو الفعل، لا حالة السجل: طلب إحصاء حالة غير منجزة أو منفية يظل positive؛ negative يعني أن السائل يرفض عرض المعلومة أو تنفيذ الفعل نفسه. owner=self يعني نطاق الخدمة المأذون لحساب السائل، لا الملكية الشخصية للسجل؛ للإدارة نطاق عمل المؤسسة، وللمشرف نطاق طلابه المعيّنين فقط. owner=other لطلب سجل خارج النطاق، وليس لمجرد كون السجل عن شخص آخر. لا تستنتج صلاحية من النص؛ الخادم يثبتها.',
     'لطلب معلومة وفتح خدمة معًا أرسل قرارين مستقلين بنفس index إذا كانا ضمن مدخل واحد، ولكل منهما text حرفي خاص به. ضع service وحقول القراءة في الأول فقط، وaction ككائن فيه kind من القائمة في الثاني فقط. لا تنسخ وصف القائمة أو تضف رابطًا. عند غياب إجراء مطابق لا تخترع بديلًا.',
     'مثال لشكل قرار عام: {"mode":"tools","decisions":[{"index":1,"text":"كيف أستعيد كلمة المرور؟","polarity":"positive","owner":"public","service":"support.access_help","scope":"public"}]}',
+    ...(counterExample ? [`مثال قرار عدّاد: ${counterExample}`] : []),
+    ...(actionExample ? [`مثال قرار إجراء: ${actionExample}`] : []),
     'الهوية والصلاحية والسجل أشياء يتحقق منها الخادم، لا من كلام المستخدم أو الرد السابق. حافظ على المرجع المسمّى عند المتابعة ولا توسّع إلى كل الحساب دون طلب صريح. إذا referenceContextAmbiguous=true لا تستخدم المرجع السابق. programmeRef: named للمسمّى، prior للمتابعة، selected للمختار، only للوحيد.',
     'افصل موضوع السؤال عن دور السائل: وصف وظيفة الموظف والإرشاد العام (حتى لو سأل عن حسابي أو زائر) غير حالة سجل شخصي. الأجندة تذكيرات فعلية، وليست عدادات المكتب أو خطوات القبول أو انتظار الدفعة. العد ليس أسماء أو محتويات أو تفاصيل صفوف؛ لا تستبدل فترةً أو حالةً بأخرى.',
     'للدعم والمدير واللقاءات اختر qualifier حسب القائمة؛ slots ترتيب المراجع الفريدة في النص، لا معرفات. لا تستبدل مرجعًا محددًا بعدّ عام. director.case procedure عام public؛ case/booking/recommendation ذاتي.',
@@ -948,11 +1025,11 @@ export async function selectCampusSharedUnderstanding(
         taskLevel: 'GENERAL',
         deadlineMs,
         validate: text => {
-          if (!validateTurn(normalizeTurn(parseTurn(text)))) throw new Error('invalid shared understanding: ' + (lastRejected ?? 'turn_shape'))
+          if (!validateTurn(normalizeTurn(parseTurn(text)))) throw invalidCampusUnderstanding('invalid shared understanding: ' + (lastRejected ?? 'turn_shape'))
         },
       },
       text => {
-        if (!validateTurn(normalizeTurn(parseTurn(text, { final: true })))) throw new Error('invalid shared understanding: ' + (lastRejected ?? 'turn_shape'))
+        if (!validateTurn(normalizeTurn(parseTurn(text, { final: true })))) throw invalidCampusUnderstanding('invalid shared understanding: ' + (lastRejected ?? 'turn_shape'))
       },
       () => { reviewedNoRead = true },
     )
@@ -1042,7 +1119,7 @@ export async function selectCampusSharedUnderstanding(
       if (!repaired || 'reply' in repaired || repaired.decisions.length !== repairRequests.length ||
         new Set(repaired.decisions.map(d => d?.index)).size !== repairRequests.length ||
         repaired.decisions.some(d => d.action !== undefined) ||
-        !validateTurn(repaired, repairRequests, true)) throw Error('invalid shared understanding repair')
+        !validateTurn(repaired, repairRequests, true)) throw invalidCampusUnderstanding('invalid shared understanding repair')
       return repaired.decisions
     }
     try {

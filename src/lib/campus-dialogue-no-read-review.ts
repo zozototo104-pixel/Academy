@@ -2,6 +2,21 @@ import type { CampusSharedComplete } from './campus-shared-understanding'
 import { safeCampusNoReadTurn } from './campus-dialogue-turn'
 
 /**
+ * Headquarters-only typed contract rejection: a model reply that reached
+ * validate()/repair/no-read review and broke the closed contract. The
+ * code lets the existing general classifier bucket it OUTPUT_QUALITY /
+ * skip-model-only (its VALIDATION_REJECTED branch, unchanged) instead of
+ * the untyped fallback TIMEOUT/UNKNOWN. Message text is unchanged and
+ * carries only the closed contract reason, never model output.
+ * Server-owned review-context integrity failures below stay untyped
+ * with their original message, so an internal bug is never reclassified
+ * as a model quality rejection.
+ */
+export function invalidCampusUnderstanding(message: string): Error {
+  return Object.assign(new Error(message), { code: 'VALIDATION_REJECTED' })
+}
+
+/**
  * A no-record model draft is not a verified Academy answer. Run one bounded
  * semantic review via the existing platform router, using the SAME original
  * contract, session role and absolute deadline. A corrected turn can ask
@@ -37,8 +52,8 @@ export async function completeCampusDialogueTurn(
   const validateCanonical = finalValidate ?? opts.validate
   const canonical = (text: string) => {
     let raw: Record<string, unknown>
-    try { raw = JSON.parse(text) } catch { throw new Error('invalid shared understanding review') }
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid shared understanding review')
+    try { raw = JSON.parse(text) } catch { throw invalidCampusUnderstanding('invalid shared understanding review') }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalidCampusUnderstanding('invalid shared understanding review')
     if (raw.mode === 'tools' || (raw.mode === undefined && Array.isArray(raw.decisions))) {
       validateCanonical?.(text)
       return text
@@ -66,9 +81,9 @@ export async function completeCampusDialogueTurn(
       raw.review !== 'safe_no_record' ||
       raw.institutionalClaim !== false ||
       raw.speechAct !== speechAct
-    ) throw new Error('invalid shared understanding review')
+    ) throw invalidCampusUnderstanding('invalid shared understanding review')
     const approved = JSON.stringify(reviewedCandidate)
-    if (!safeCampusNoReadTurn(reviewedCandidate, { final: true })) throw new Error('invalid shared understanding review')
+    if (!safeCampusNoReadTurn(reviewedCandidate, { final: true })) throw invalidCampusUnderstanding('invalid shared understanding review')
     validateCanonical?.(approved)
     return approved
   }
