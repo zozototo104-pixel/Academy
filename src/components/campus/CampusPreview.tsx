@@ -1552,7 +1552,7 @@ function CampusVisit({ exitHref = "/", directorEnabled=false, visit: account }: 
           </div>} shortcuts={dialogueShortcuts} openHall={(room,walk)=>{
             openStop(room,walk,false,program?.id);
             if (!walk && program && !hidden.includes(room.id)) pickDoorProgram(program.id);
-          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary} verifyReplyAction={(href, proceed, denied, programId) => {
+          }} profile={profile} key={JSON.stringify([dialogueGeneration, talkingTo.id, program?.id, program?.supervisor, topicId, greetingProgram?.id])} desk={talkingTo.id} data={data} program={program} openService={setService} openLibrary={openLibrary} verifyReplyAction={(href, proceed, denied, programId) => {
               account.verifyArrival(fresh => {
                 if (campusReplyActionScopeUnchanged(href, data, fresh, programId)) proceed(); else denied();
               });
