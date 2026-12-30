@@ -211,3 +211,25 @@ describe('shared campus understanding brain', () => {
     plan.registry.dispose()
   })
 })
+
+test('guest catalog guide alone describes required aspect and optional filters', async () => {
+  const seen: string[] = []
+  const run = (parameters: Record<string, unknown>) => selectCampusSharedUnderstanding(
+    [{ index: 1, operationText: 'ما شروط القبول المنشورة للبرامج؟' }],
+    'GUEST',
+    completeWith([{ index: 1, polarity: 'positive', owner: 'public', service: 'programs.catalog', parameters }], seen),
+  )
+  const valid = await run({ aspect: 'requirements' })
+  expect(valid.selections.get(1)).toBe('programs.catalog')
+  const missing = await run({})
+  expect(missing.failureReason).toBe('understanding_invalid')
+  expect(missing.selections.size).toBe(0)
+
+  const lines = seen[0].split('\n')
+  const prefix = 'قائمة الخدمات: '
+  const catalog = JSON.parse(lines.find(line => line.startsWith(prefix))!.slice(prefix.length))
+  const guide = catalog.find((entry: { service: string }) => entry.service === 'programs.catalog').parameters
+  expect(guide.required.aspect).toContain('requirements')
+  expect(Object.keys(guide.optional).sort()).toEqual(['categories', 'searchTitles'])
+  expect(lines.filter(line => !line.startsWith(prefix)).join('\n')).not.toMatch(/\b(?:aspect|categories|searchTitles)\b/)
+})

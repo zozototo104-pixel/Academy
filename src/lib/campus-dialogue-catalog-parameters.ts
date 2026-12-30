@@ -16,7 +16,7 @@ export const CAMPUS_CATALOG_PARAMETER_GUIDE = {
   aspect: aspects,
   optionalCategories: categories,
   optionalSearchTitles: '1-3 short programme titles/specializations (2-80 chars each, no URLs/IDs/control chars)',
-  constraints: 'Public open study programmes only. Published fees and requirements are general, never personal eligibility or quote decisions.',
+  constraints: 'Public open study programmes only. Use requirements for eligibility rules and published required application documents. Published fees and requirements are general, never personal eligibility or quote decisions.',
 } as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

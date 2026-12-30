@@ -1313,6 +1313,7 @@ export type CampusCatalogRead =
       publishedPriceUsd?: number; trainingHours?: number
       publishedDurationLabel?: string
       publishedAdmissionRequirements?: {
+        requiredDocumentLabels?: readonly string[]
         minEducation?: string; minAge?: number; minYearsExperience?: number
         requireMasterForDoctorate?: boolean; allowExperienceEquivalency?: boolean
       } }[] }
@@ -1488,6 +1489,8 @@ export function catalogFactsToTypedFacts(
         (categoryAr[program.category] ? '؛ تصنيفه ' + categoryAr[program.category] : '') +
         (aspect === 'fees' ? '؛ ' + fee : aspect === 'duration' ? '؛ ' + hours + '؛ ' + duration :
           aspect === 'requirements' ? '؛ ' + requirements : '؛ ' + fee + '؛ ' + hours + '؛ ' + duration + '؛ ' + requirements) +
+        (aspect === 'requirements' && req?.requiredDocumentLabels?.length
+          ? '؛ الوثائق المطلوبة للتقديم: ' + req.requiredDocumentLabels.join('، ') : '') +
         '؛ ظهوره في القائمة ليس حجز مقعد ولا قبولًا' +
         (!aspect || aspect === 'fees' || aspect === 'overview' || aspect === 'comparison'
           ? '، والرسوم المنشورة ليست رصيدك الشخصي ولا إعفاءً ولا قرار دفع' : ''),

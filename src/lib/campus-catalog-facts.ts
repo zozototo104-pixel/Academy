@@ -100,7 +100,7 @@ export async function readCampusCatalogFacts(options?: {
         // its category fallback is a study track, not a calendar duration.
         const profile = readRules && (broad || aspect === 'duration') ? academicProfileFromRules(parseAdmissionRules(row.admissionRules)) : undefined
         const duration = profile?.hiddenSections?.includes('duration') ? undefined : profile?.durationLabel
-        const requirements = readRules && (aspect === 'requirements' || options?.includeAdmissionRequirements) ? publicCampusStudyRequirements(row) : null
+        const requirements = readRules && (aspect === 'requirements' || options?.includeAdmissionRequirements) ? publicCampusStudyRequirements(row, aspect === 'requirements') : null
         return {
           title: row.titleAr,
           category: row.category,
