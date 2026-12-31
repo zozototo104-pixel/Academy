@@ -154,7 +154,7 @@ async function openHall(page: Page) {
     .last()
     .tap()
   await page.getByRole('button', { name: 'انتقل الآن' }).tap()
-  await page.getByRole('button', { name: 'الدبلوم التجريبي', exact: true }).tap()
+  await page.getByRole('button', { name: 'الدبلوم التجريبي · خريج', exact: true }).tap()
 }
 test('graduate returns to the same hall after lost acknowledgements', async ({ page }) => {
   const { user, cert } = await graduate(page)
