@@ -87,6 +87,8 @@ export const campusSupervisorCounterScopes = {
   pendingFinalGradeReviews: s('final_grade_review', 'pending'),
   pendingReopenAppeals: s('reopen_appeal', 'pending'),
   pendingOfficeRequests: s('office_request', 'pending'),
+  pendingAppointmentRequests: s('office_request', 'requested'),
+  waitingOfficeRequests: s('office_request', 'waiting'),
   assignedTheses: s('thesis_submission', 'any'),
   submittedTheses: s('thesis_submission', 'submitted'),
   scheduledTheses: s('thesis_submission', 'scheduled'),

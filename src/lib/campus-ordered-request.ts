@@ -640,7 +640,9 @@ export function planCampusOrderedRequest(
       if (
         staffScope &&
         explicitStaffProgram &&
-        (!target || (semanticScope !== undefined ? selectedStaffField === 'pendingOfficeRequests' : campusSupervisorCountFields(text.operation).includes('pendingOfficeRequests')))
+        (!target || (semanticScope !== undefined
+          ? selectedStaffField === 'pendingOfficeRequests' || selectedStaffField === 'pendingAppointmentRequests' || selectedStaffField === 'waitingOfficeRequests'
+          : campusSupervisorCountFields(text.operation).some(field => field === 'pendingOfficeRequests' || field === 'pendingAppointmentRequests' || field === 'waitingOfficeRequests')))
       ) {
         immediate.set(index, 'clarify')
         return { index, state: 'clarify', operations: [] }

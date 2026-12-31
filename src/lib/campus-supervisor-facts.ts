@@ -107,7 +107,7 @@ export async function readCampusSupervisorFields(requested:readonly CampusSuperv
     const allPairs=await assignedPairs(user)
     const before=campusSupervisorRosterDigest(allPairs),now=new Date()
     const pairs=bound.kind==='programme'?allPairs.filter(p=>p.programId===bound.programId):allPairs
-    if(bound.kind==='programme'&&(!pairs.length||requested.includes('pendingOfficeRequests')))return {status:'not_accessible'}
+    if(bound.kind==='programme'&&(!pairs.length||requested.some(field=>field==='pendingOfficeRequests'||field==='pendingAppointmentRequests'||field==='waitingOfficeRequests')))return {status:'not_accessible'}
     if(!bound.supervisorRosterDigest||bound.supervisorRosterDigest!==before)return {status:'unavailable'}
     let state:ReturnType<typeof enrollmentStates>|undefined
     const stats=()=>state??=enrollmentStates(pairs,now)
@@ -128,6 +128,8 @@ export async function readCampusSupervisorFields(requested:readonly CampusSuperv
       pendingFinalGradeReviews:()=>pairs.length?db.programExamAttempt.count({where:{appealStatus:'PENDING',OR:pairs.map(({userId,programId})=>({userId,exam:{programId}}))}}):Promise.resolve(0),
       pendingReopenAppeals:()=>pairs.length?db.reopenAppeal.count({where:{status:'PENDING',OR:pairs}}):Promise.resolve(0),
       pendingOfficeRequests:()=>db.campusOfficeLine.count({where:{host:user.id,OR:[{state:'waiting',expires:{gt:now}},{booking:'requested',appointment:{gt:now}}]}}),
+      pendingAppointmentRequests:()=>db.campusOfficeLine.count({where:{host:user.id,booking:'requested',appointment:{gt:now}}}),
+      waitingOfficeRequests:()=>db.campusOfficeLine.count({where:{host:user.id,state:'waiting',expires:{gt:now}}}),
       assignedTheses:()=>thesisCount(),
       submittedTheses:()=>thesisCount(['SUBMITTED']),scheduledTheses:()=>thesisCount(['SCHEDULED']),
       approvedTheses:()=>thesisCount(['RESULT_APPROVED']),revisionTheses:()=>thesisCount(['NEEDS_REVISION','PLAN_NEEDS_REVISION','FINAL_NEEDS_REVISION']),

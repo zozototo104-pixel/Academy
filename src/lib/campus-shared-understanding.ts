@@ -48,7 +48,7 @@ import { completeCampusDialogueTurn, invalidCampusUnderstanding } from './campus
 import { safeCampusNoReadTurn, type CampusNoReadTurn } from './campus-dialogue-turn'
 import { CAMPUS_TOOL_NAMES, type CampusToolName } from './campus-agent'
 import { campusAdminPeriod, campusAdminCountFields, mentionsCampusRequests, adminCountLabels, campusAdminGroups, campusAdminSelectedFields, campusStaffCountIntent, type CampusAdminSelection } from './campus-admin-fields'
-import { supervisorCountLabels, type CampusSupervisorField } from './campus-supervisor-fields'
+import { campusSupervisorOfficeCounterWording, supervisorCountLabels, type CampusSupervisorField } from './campus-supervisor-fields'
 import {
   campusAdminCounterScopes, campusCounterScopeGuard, campusCounterScopeOf,
   campusSupervisorCounterScopes, parseCampusRequestedCounterScope,
@@ -661,9 +661,29 @@ export async function selectCampusSharedUnderstanding(
         })
       : []
     const matchingReport=matchingOptions.length===1&&matchingOptions[0]===d.field
-    const resolvedOffer=offered&&(ordinal!==undefined&&clarificationHint!.options[ordinal]===d.field||matchingReport)
+    const ordinalOffer=!!offered&&ordinal!==undefined&&clarificationHint!.options[ordinal]===d.field
+    const resolvedOffer=ordinalOffer||!!offered&&matchingReport
     if(resolvedOffer){
       for(const dim of dims)if(requested[dim]===null)requested[dim]=exact![dim]
+    }
+    // Office trio only: the clause wording is independent evidence of
+    // the projection asked for. A model field (and a counterScope
+    // derived from that field) may not narrow general pending office
+    // requests to appointments/queue, widen explicit appointments to
+    // the union, or guess through an ambiguous office clause. This
+    // vetoes before any read and never selects or widens a counter.
+    // Explicit current-clause wording outranks a matchingReport derived
+    // from the model choice with a prior hint; only a documented bare
+    // ordinal choice bypasses this veto, and wording that names the
+    // chosen projection passes as a true explicit choice.
+    if(!ordinalOffer && d.service==='supervisor.students' &&
+      ['pendingOfficeRequests','pendingAppointmentRequests','waitingOfficeRequests'].includes(d.field)){
+      const wording=campusSupervisorOfficeCounterWording(text)
+      if(wording==='ambiguous' || wording && wording!==d.field){
+        const trio=['pendingOfficeRequests','pendingAppointmentRequests','waitingOfficeRequests']
+        const options=[...new Set([wording,d.field,...trio].filter((f):f is string=>!!f && f!=='ambiguous'))].slice(0,3)
+        return {ok:false as const,dimension:'state' as const,options,reason:'office_wording_scope'}
+      }
     }
     const verdict=campusCounterScopeGuard(d.service,d.field,requested)
     if(!verdict.ok)return verdict
