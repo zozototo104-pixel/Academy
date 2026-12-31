@@ -201,8 +201,8 @@ describe('Supervisor dialogue -> official direct office bridge (RED -> GREEN)', 
               owner: 'self',
               service: 'supervisor.students',
               scope: 'account',
-              field: 'pendingOfficeRequests',
-              counterScope: { topic: 'office_request', state: 'pending', period: null },
+              field: 'pendingAppointmentRequests',
+              counterScope: { topic: 'office_request', state: 'requested', period: null },
             },
             {
               index: 1,
@@ -218,7 +218,7 @@ describe('Supervisor dialogue -> official direct office bridge (RED -> GREEN)', 
 
     expect(result.clauseDecisions).toHaveLength(2)
     expect(result.clauseDecisions[0].service).toBe('supervisor.students')
-    expect(result.clauseDecisions[0].field).toBe('pendingOfficeRequests')
+    expect(result.clauseDecisions[0].field).toBe('pendingAppointmentRequests')
     expect(result.clauseDecisions[1].action).toEqual({
       kind: 'open_supervisor_desk',
       scope: 'account',
@@ -241,8 +241,8 @@ describe('Supervisor dialogue -> official direct office bridge (RED -> GREEN)', 
               owner: 'self',
               service: 'supervisor.students',
               scope: 'account',
-              field: 'pendingOfficeRequests',
-              counterScope: { topic: 'office_request', state: 'pending', period: null },
+              field: 'pendingAppointmentRequests',
+              counterScope: { topic: 'office_request', state: 'requested', period: null },
             },
             {
               index: 1,
@@ -256,7 +256,7 @@ describe('Supervisor dialogue -> official direct office bridge (RED -> GREEN)', 
         }),
     )
     expect(ambig.clauseDecisions).toHaveLength(2)
-    expect(ambig.clauseDecisions[0].field).toBe('pendingOfficeRequests')
+    expect(ambig.clauseDecisions[0].field).toBe('pendingAppointmentRequests')
     expect(ambig.clauseDecisions[1].blocked).toBe('clarify')
     expect(ambig.clauseDecisions[1].clarifyReason).toBe('action_section_mismatch')
     expect(ambig.clauseDecisions.some((d) => d.action)).toBe(false)
@@ -277,8 +277,8 @@ describe('Supervisor dialogue -> official direct office bridge (RED -> GREEN)', 
               owner: 'self',
               service: 'supervisor.students',
               scope: 'account',
-              field: 'pendingOfficeRequests',
-              counterScope: { topic: 'office_request', state: 'pending', period: null },
+              field: 'pendingAppointmentRequests',
+              counterScope: { topic: 'office_request', state: 'requested', period: null },
             },
             {
               index: 1,
@@ -293,10 +293,57 @@ describe('Supervisor dialogue -> official direct office bridge (RED -> GREEN)', 
     )
     expect(negated.clauseDecisions).toHaveLength(2)
     expect(negated.clauseDecisions[0].service).toBe('supervisor.students')
-    expect(negated.clauseDecisions[0].field).toBe('pendingOfficeRequests')
+    expect(negated.clauseDecisions[0].field).toBe('pendingAppointmentRequests')
     expect(negated.clauseDecisions[1].blocked).toBe('excluded')
     expect(negated.clauseDecisions[1].excludedReason).toBe('refusal')
     expect(negated.clauseDecisions.some((d) => d.action)).toBe(false)
+
+    // Counter-witness: the same compound with the model choosing the old
+    // union for an explicit appointment clause clarifies the read instead
+    // of widening it, while the independent office action is preserved.
+    const unionChoice = await selectCampusSharedUnderstanding(
+      [{ index: 1, operationText: question, desk: 'academic-supervisor' }],
+      'SUPERVISOR',
+      async () =>
+        JSON.stringify({
+          mode: 'tools',
+          decisions: [
+            {
+              index: 1,
+              text: 'كم طلب موعد معلق عندي',
+              polarity: 'positive',
+              owner: 'self',
+              service: 'supervisor.students',
+              scope: 'account',
+              field: 'pendingOfficeRequests',
+              counterScope: { topic: 'office_request', state: 'pending', period: null },
+            },
+            {
+              index: 1,
+              text: 'افتحلي المكتب المباشر لمراجعة الموعد',
+              polarity: 'positive',
+              owner: 'self',
+              scope: 'account',
+              action: { kind: 'open_supervisor_desk', section: 'office' },
+            },
+          ],
+        }),
+    )
+    expect(unionChoice.clauseDecisions).toHaveLength(2)
+    expect(unionChoice.clauseDecisions[0].blocked).toBe('clarify')
+    expect(unionChoice.clauseDecisions[0].service).toBeUndefined()
+    expect(unionChoice.clauseDecisions[0].field).toBeUndefined()
+    expect(unionChoice.clauseDecisions[0].clarification).toEqual({
+      dimension: 'state',
+      forService: 'supervisor.students',
+      options: ['pendingAppointmentRequests', 'pendingOfficeRequests', 'waitingOfficeRequests'],
+    })
+    expect(unionChoice.fields.get(1)).toBeUndefined()
+    expect(unionChoice.clauseDecisions[1].action).toEqual({
+      kind: 'open_supervisor_desk',
+      scope: 'account',
+      section: 'office',
+    })
   })
 
   test('authoritative lost-acknowledgement reconciliation proves exact requestKey/recordId and refuses false attribution on concurrent decision, replacement slot, or lost request', () => {
