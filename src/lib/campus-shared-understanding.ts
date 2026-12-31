@@ -68,6 +68,7 @@ import {
   isCleanRoleForbiddenAction,
   isCleanRoleForbiddenService,
   isPublicActionOrService,
+  normalizeCompoundText,
   verifyCampusActionClauseCompatibility,
   verifyCampusServiceClauseCompatibility,
   type CampusCompoundClarifyReason,
@@ -744,13 +745,16 @@ export async function selectCampusSharedUnderstanding(
       const counterService = d.service === 'admin.transactions' || d.service === 'supervisor.students'
       const documentedCounter = (key: unknown): key is string => counterService && typeof key === 'string' &&
         !!campusCounterScopeOf(d.service as 'admin.transactions' | 'supervisor.students', key)
-      // One alias family at a time, and never beside a canonical counter key:
-      // fields with counterScopes, or an alias with its canonical form, stays
-      // rejected instead of one silently winning over the other.
+      // One alias family at a time. `fields` aliases only the canonical
+      // `field`, so an explicit canonical counterScope beside it is
+      // complementary data, not a conflict: convert the name and let the
+      // ordinary counter guard judge dimension consistency exactly as it
+      // does for `field`. A canonical field, or the counterScopes family
+      // beside fields, stays rejected instead of one silently winning.
       const rawFields = (d as Record<string, unknown>).fields
-      const fieldCandidate = counterService && d.field === undefined && d.counterScope === undefined &&
-        documentedCounter(rawFields) ? { field: rawFields } : {}
       const rawCounters = (d as Record<string, unknown>).counterScopes
+      const fieldCandidate = counterService && d.field === undefined && rawCounters === undefined &&
+        documentedCounter(rawFields) ? { field: rawFields } : {}
       const counterCandidate = counterService && d.field === undefined && d.counterScope === undefined &&
         !!rawCounters && typeof rawCounters === 'object' && !Array.isArray(rawCounters) &&
         Object.keys(rawCounters as Record<string, unknown>).length === 1
@@ -801,9 +805,91 @@ export async function selectCampusSharedUnderstanding(
     if (!turn.decisions.length) return reject('empty_decisions')
     let validCount = 0
     let firstRecoverableReason: RejectReason | undefined
+    // A decision whose shape falls outside the closed contract is not convertible,
+    // but it is not allowed to reject the independent, contract-clean decisions of
+    // the same turn: the per-clause loop below isolates it as a visible clarification
+    // (no key dropped, no execution, no read). The turn still rejects whole when no
+    // contract-clean decision remains, so a turn made only of malformed decisions can
+    // never succeed empty.
+    const isShapeClean = (d: unknown) => !!(d && typeof d === 'object' && !Array.isArray(d) &&
+      !Object.keys(d as Record<string, unknown>).some(k => !allowedDecisionKeys.has(k)))
+    // Classification order matches the canonical per-decision loop: a decision
+    // that is not an object is a structural defect and is reported before any
+    // shape or key reasoning, so an all-malformed turn keeps its existing reason.
+    if (turn.decisions.some(d => !d || typeof d !== 'object' || Array.isArray(d))) return reject('non_object_decision')
+    if (!turn.decisions.some(isShapeClean)) return reject('unexpected_decision_keys')
+    // Independence of a malformed decision is a property of its span, not of the
+    // question index it repeats: the contract tells the model to emit several
+    // decisions with the SAME index and a literal text each, so index equality
+    // says nothing. Two decisions are the same clause when their literal texts
+    // are the same, when their spans overlap, when either is unanchored, or when
+    // a governing negation/condition prefix reaches across. Those stay a
+    // whole-turn rejection, as today. An out-of-contract key that belongs to a
+    // known alias family (fields/counterScopes) is also not isolated: the meaning
+    // is expressible and only the documented conversion may admit it, so an
+    // unconvertible alias-family shape keeps the turn unresolved rather than
+    // letting a sibling answer for it.
+    const shapeBad = turn.decisions.filter(d => !isShapeClean(d))
+    if (shapeBad.length) {
+      // Any defect that carries a known alias-family key is a semantic conflict,
+      // not a harmless extra key. It rejects the whole turn even when another
+      // decision of the same turn is merely unknown-shaped: an alias conflict is
+      // never isolated and never traded against a sibling's readability.
+      const aliasFamilyKeys = new Set(['fields', 'counterScopes'])
+      const aliasFamilyDefect = shapeBad.some(bad => Object.keys(bad as Record<string, unknown>)
+        .some(k => !allowedDecisionKeys.has(k) && aliasFamilyKeys.has(k)))
+      if (aliasFamilyDefect) return reject('unexpected_decision_keys')
+      const rawQuestionForSpans = context?.question ?? prepared.map(request => request.operationText).join(' ')
+      const decisionTexts = turn.decisions.map(d => {
+        const literal = typeof (d as Record<string, unknown>)?.text === 'string' ? String((d as Record<string, unknown>).text).trim() : ''
+        return literal || prepared.find(request => request.index === (d as Record<string, unknown>)?.index)?.operationText || ''
+      })
+      const spans = analyzeCampusCompoundSpans(rawQuestionForSpans, decisionTexts, turn.decisions.map(d => (d as Record<string, unknown>)?.polarity as string | undefined))
+      const badPositions = turn.decisions.map((d, i) => (!isShapeClean(d) ? i : -1)).filter(i => i >= 0)
+      const cleanPositions = turn.decisions.map((d, i) => (isShapeClean(d) ? i : -1)).filter(i => i >= 0)
+      const sameText = badPositions.some(b => cleanPositions.some(c =>
+        normalizeDecisionText(decisionTexts[b]) !== '' && normalizeDecisionText(decisionTexts[b]) === normalizeDecisionText(decisionTexts[c])))
+      const badUnanchored = badPositions.some(b => !spans[b]?.span || spans[b]?.unanchored)
+      const badOverlaps = badPositions.some(b => spans[b]?.overlaps || cleanPositions.some(c => {
+        const bs = spans[b]?.span, cs = spans[c]?.span
+        return !!bs && !!cs && bs.start < cs.end && cs.start < bs.end
+      }))
+      if (sameText || badUnanchored || badOverlaps) return reject('unexpected_decision_keys')
+      // A governing negation or condition that reaches a clean decision through
+      // the malformed span is not a prefix of the clean text: the clean text's own
+      // prefix starts after the malformed span ends. The full governing segment is
+      // therefore checked with the existing guards, so a malformed clause can never
+      // be clarified while the clause it negates or conditions is still read.
+      const normQuestion = normalizeCompoundText(rawQuestionForSpans)
+      // The governing segment must start at the last sentence boundary (or at the
+      // end of the preceding clean decision), never at the malformed span itself:
+      // a negation or condition can be sliced off the malformed text and still
+      // govern the clean clause that follows it.
+      const segmentStart = (start: number) => {
+        const before = normQuestion.slice(0, start)
+        const terminators = [...before.matchAll(/[؟?!؛;.\n]/g)]
+        const lastTerminator = terminators.length ? (terminators[terminators.length - 1].index ?? 0) + 1 : 0
+        const previousCleanEnd = cleanPositions.reduce((end, c) => {
+          const cs = spans[c]?.span
+          return cs && cs.end <= start && cs.end > end ? cs.end : end
+        }, 0)
+        return Math.max(lastTerminator, previousCleanEnd)
+      }
+      const governing = cleanPositions.some(c => badPositions.some(b => {
+        const bs = spans[b]?.span, cs = spans[c]?.span
+        if (!bs || !cs || bs.end > cs.start) return false
+        const segment = normQuestion.slice(segmentStart(bs.start), cs.start)
+        if (!segment.trim()) return false
+        const clauseText = decisionTexts[c]
+        return hasCampusClauseRefusal(clauseText, segment) ||
+          hasCampusUnresolvedCondition(clauseText, segment, 'service') ||
+          hasCampusUnresolvedCondition(clauseText, segment, 'action')
+      }))
+      if (governing) return reject('unexpected_decision_keys')
+    }
     for (const d of turn.decisions) {
       if (!d || typeof d !== 'object' || Array.isArray(d)) return reject('non_object_decision')
-      if (Object.keys(d).some(k => !allowedDecisionKeys.has(k))) return reject('unexpected_decision_keys')
+      if (!isShapeClean(d)) continue
       if (
         !Number.isInteger(d.index) ||
         !requestPool.some(r => r.index === d.index) ||
@@ -1062,6 +1148,11 @@ export async function selectCampusSharedUnderstanding(
     {unresolved:true} | {rejectedService:CampusToolName;rejectedField?:string;missingCounterScope?:true}
   )
   const conflicts = decisions.flatMap<RepairConflict>((decision, position) => {
+    // A decision whose shape is outside the closed contract is never a repair
+    // slot: reconsideration could turn the unknown shape into a read, which would
+    // revive a decision the contract already isolated. It stays clarified only.
+    if (decision && typeof decision === 'object' && !Array.isArray(decision) &&
+      Object.keys(decision).some(k => !allowedDecisionKeys.has(k))) return []
     const request = prepared.find(r => r.index === decision.index)!
     const text = decisions.length === 1 ? request.operationText : decision.text?.trim() || request.operationText
     const normalized = normalizeDecisionText(text)

@@ -44,6 +44,62 @@ test('one documented counterScopes entry converts to field plus counterScope',as
  expect(r.fields.get(1)).toBe('paymentsSettledToday')
 })
 
+test('fields beside an explicit canonical counterScope converts exactly like field',async()=>{
+ const canonical=await run([base])
+ const alias=await run([{index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'paymentsSettledToday',counterScope:{topic:'payment',state:'settled',period:'today'}}])
+ expect(alias.r.failureReason).toBeUndefined()
+ expect(alias.r.fields.get(1)).toBe('paymentsSettledToday')
+ expect(alias.r.selections.get(1)).toBe('admin.transactions')
+ expect(reason(alias.r)).toEqual(reason(canonical.r))
+ const q='كم طالب حالي عندي؟'
+ const sup={index:1,text:q,owner:'self',scope:'account',polarity:'positive',service:'supervisor.students',counterScope:{topic:'student',state:'current',period:'all'}}
+ const supCanonical=await run([{...sup,field:'currentStudents'}],q,'SUPERVISOR')
+ const supAlias=await run([{...sup,fields:'currentStudents'}],q,'SUPERVISOR')
+ expect(supAlias.r.failureReason).toBeUndefined()
+ expect([...supAlias.r.fields.entries()]).toEqual([...supCanonical.r.fields.entries()])
+ expect([...supAlias.r.selections.entries()]).toEqual([...supCanonical.r.selections.entries()])
+})
+
+test('fields with an inconsistent counterScope reaches the same counter guard as field',async()=>{
+ for(const counterScope of [
+  {topic:'payment',state:'unpaid',period:'today'},
+  {topic:'invoice',state:'settled',period:'today'},
+  {topic:'payment',state:'settled',period:'all'},
+ ]){
+  const canonical=await run([{...base,counterScope}])
+  const alias=await run([{index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'paymentsSettledToday',counterScope}])
+  expect(alias.r.fields.size).toBe(0)
+  expect(alias.r.selections.size).toBe(0)
+  expect(reason(alias.r)).toEqual(reason(canonical.r))
+  expect((alias.r.clauseDecisions[0] as any)?.clarification?.dimension)
+   .toBe((canonical.r.clauseDecisions[0] as any)?.clarification?.dimension)
+ }
+})
+
+test('fields with a partial counterScope is equivalent to field, never more permissive',async()=>{
+ const counterScope={topic:'payment',state:null,period:'today'}
+ const canonical=await run([{...base,counterScope}])
+ const alias=await run([{index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'paymentsSettledToday',counterScope}])
+ expect([...alias.r.fields.entries()]).toEqual([...canonical.r.fields.entries()])
+ expect([...alias.r.selections.entries()]).toEqual([...canonical.r.selections.entries()])
+ expect(reason(alias.r)).toEqual(reason(canonical.r))
+})
+
+test('fields conversion never overrides a canonical field or the plural alias family',async()=>{
+ for(const decision of [
+  {...base,fields:'paymentsSettledToday'},
+  {...base,fields:'paidTransactions'},
+  {index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'paymentsSettledToday',counterScope:{topic:'payment',state:'settled',period:'today'},counterScopes:{paymentsSettledToday:['payment','settled','today']}},
+  {index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'notADocumentedCounter',counterScope:{topic:'payment',state:'settled',period:'today'}},
+  {index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:{paymentsSettledToday:['payment','settled','today']},counterScope:{topic:'payment',state:'settled',period:'today'}},
+ ]){
+  const {r}=await run([decision])
+  expect(r.failureReason).toBe('understanding_invalid')
+  expect(r.fields.size).toBe(0)
+  expect(r.selections.size).toBe(0)
+ }
+})
+
 test('two alias families in one decision stay rejected even when they agree',async()=>{
  const together=await run([{index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'paymentsSettledToday',counterScopes:{paymentsSettledToday:['payment','settled','today']}}])
  expect(together.r.failureReason).toBe('understanding_invalid')
@@ -51,9 +107,7 @@ test('two alias families in one decision stay rejected even when they agree',asy
  expect(conflicting.r.failureReason).toBe('understanding_invalid')
 })
 
-test('an alias beside its canonical key stays rejected',async()=>{
- const fieldAndScope=await run([{index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',fields:'paymentsSettledToday',counterScope:{topic:'payment',state:'settled',period:'today'}}])
- expect(fieldAndScope.r.failureReason).toBe('understanding_invalid')
+test('the plural alias beside a canonical key stays rejected',async()=>{
  const countersAndField=await run([{...base,counterScopes:{paymentsSettledToday:['payment','settled','today']}}])
  expect(countersAndField.r.failureReason).toBe('understanding_invalid')
  const plural=await run([{index:1,text:day,owner:'self',scope:'account',polarity:'positive',service:'admin.transactions',counterScopes:{paymentsSettledToday:['payment','settled','today'],paidTransactions:['payment','settled']}}])
