@@ -131,6 +131,8 @@ test('campus dialogue uses only the permitted source and never restores stale tu
     const start=calls.length, index=inputs.length, before=requests.length
     queued.push(...steps)
     await input.fill(question)
+    await expect(input).toHaveValue(question)
+    await expect(page.getByRole('button',{name:'إرسال',exact:true})).toBeEnabled()
     const response=page.waitForResponse(r=>r.url()===origin+'/api/campus/talk'&&r.request().method()==='POST',{timeout:120000})
     await page.getByRole('button',{name:'إرسال',exact:true}).click()
     const wire=await response
@@ -224,6 +226,14 @@ test('campus dialogue uses only the permitted source and never restores stale tu
   await expect(page.getByText(privateQuestion,{exact:false})).toHaveCount(0)
   await expect(page.getByText('جارٍ التحقق من الحساب…')).toHaveCount(0)
   if (!await input.isVisible()) await office()
+  // The context response arrives before the second viewer check and React commit.
+  // Confirm the replacement account in the actual desk before composing its turn.
+  await page.getByRole('tab',{name:'خيارات الموظف'}).click()
+  await expect(page.getByText('أهلًا '+b.name+' ·',{exact:false})).toBeVisible()
+  await expect(page.getByText('أهلًا '+a.name+' ·',{exact:false})).toHaveCount(0)
+  await page.getByRole('tab',{name:'المحادثة',exact:true}).click()
+  await expect(input).toBeVisible()
+  await expect(input).toHaveValue('')
   await expect(log).not.toContainText(privateQuestion)
   const own='حاب أعرف كل البرامج المرتبطة بحسابي'
   const changed=await ask('STUDENT',own,tools(decision(own,'account.context',{parameters:{focus:'programs'}})),'compose')
