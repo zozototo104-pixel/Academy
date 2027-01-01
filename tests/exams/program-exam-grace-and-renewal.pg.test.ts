@@ -222,9 +222,9 @@ afterAll(async () => {
     await raw.unit.deleteMany({ where: { programId: { in: programIds } } })
     await raw.program.deleteMany({ where: { id: { in: programIds } } })
     await raw.user.deleteMany({ where: { id: { in: userIds } } })
+    await raw.$disconnect()
+    await db.$disconnect()
   }
-  await raw.$disconnect()
-  await db.$disconnect()
 })
 
 const getDetail = (examId: string) =>

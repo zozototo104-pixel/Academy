@@ -229,7 +229,7 @@ test('campus dialogue uses only the permitted source and never restores stale tu
   // The context response arrives before the second viewer check and React commit.
   // Confirm the replacement account in the actual desk before composing its turn.
   await page.getByRole('tab',{name:'خيارات الموظف'}).click()
-  await expect(page.getByText('أهلًا '+b.name+' ·',{exact:false})).toBeVisible()
+  await expect(page.getByRole('tabpanel',{name:'خيارات الموظف',exact:true}).getByText('أهلًا '+b.name+' · دليل افتراضي · علامة ↗ تعني أن الوجهة تفتح في صفحة منفصلة.',{exact:true})).toBeVisible()
   await expect(page.getByText('أهلًا '+a.name+' ·',{exact:false})).toHaveCount(0)
   await page.getByRole('tab',{name:'المحادثة',exact:true}).click()
   await expect(input).toBeVisible()
