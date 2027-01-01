@@ -129,7 +129,7 @@ function matchesState(row:AssignmentProjectionRow,state:CampusAssignmentState) {
 export function projectAssignments(rows:readonly AssignmentProjectionRow[],parameters:CampusAssignmentParameters,referenceAt:string,limit=20):AssignmentProjection|undefined{
   const reference=new Date(referenceAt), referenceDay=gazaDay(reference)
   if(parameters.focus==='list'||!referenceDay)return undefined
-  const fromDay=parameters.focus==='next_due'?referenceDay:parameters.fromDay
+  const fromDay=parameters.focus==='due_range'?parameters.fromDay:referenceDay
   const toDay=parameters.focus==='due_range'?parameters.toDay:null
   const nearestAfter=parameters.focus==='due_range'&&parameters.nearestAfter
   let complete=true
