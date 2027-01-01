@@ -1723,6 +1723,27 @@ async function handleTalk(request: NextRequest, startedAt: number, deadlineMs: n
           if(profileAiOff(profile))return {outcome:'unavailable',facts:[]}
           const resolved=resolveCampusOfficialAction(invocation.actionRequest,scope,context)
           if(resolved.status==='confirmation_required'){
+            if(invocation.actionRequest.kind==='open_lectures'){
+              // Active enrollment alone is not the live lecture entitlement.
+              // Use the official board's canonical check, on this bound
+              // enrollment, and recheck the source before delivering a link.
+              const verifyLink:CampusSourceGuard=async()=>{
+                try {
+                  const lecture=inTime(await import('@/lib/campus-lecture-facts'))
+                  const access=inTime(await lecture.readCampusLectureAccess(scope.programId,scope))
+                  return lecture.campusLectureLinkBlock(access.status)
+                } catch {
+                  requireTime()
+                  return {outcome:'unavailable',reason:'تعذّر التحقق من إتاحة خدمة المحاضرات الآن؛ أعد السؤال.'}
+                }
+              }
+              const blocked=inTime(await verifyLink())
+              if(blocked){
+                operationActions.set(JSON.stringify(operation),[])
+                return {outcome:blocked.outcome,facts:[{type:'service_action',source:'official-campus-action',outcome:blocked.outcome,value:blocked.reason}]}
+              }
+              registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,verifyLink)
+            }
             operationActions.set(JSON.stringify(operation),[resolved.action])
             return {outcome:'confirmation_required' as const,facts:[{type:'service_action',source:'official-campus-action',outcome:'confirmation_required' as const,value:resolved.message}]}
           }
@@ -2002,7 +2023,11 @@ async function handleTalk(request: NextRequest, startedAt: number, deadlineMs: n
               'thesis.status':{label:'فتح بحث التخرج داخل المقر',query:'tab=thesis'},
             }
             const destination=exactDestinations[invocation.tool.name]
-            if(destination)actions.push({label:destination.label,href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?'+destination.query})
+            // An intentionally disabled lecture feature can yield a truthful
+            // fact but cannot offer a live board. A snapshot exists only
+            // after a successful canonical entitlement/schedule read.
+            if(destination&&(invocation.tool.name!=='lectures.schedule'||localEffects.lectureSnapshot!==undefined))
+              actions.push({label:destination.label,href:'/dashboard/program/'+encodeURIComponent(scope.programId)+'?'+destination.query})
           }
           if(invocation.tool.name==='programs.catalog'&&localEffects.catalogHasPublishedProgram&&scope.programId&&!actions.some(a=>a.href==='/apply?program='+encodeURIComponent(scope.programId!)))
             actions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})

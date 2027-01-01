@@ -71,7 +71,12 @@ export function campusProgramReferences(question:string,targets:readonly Program
     const afterMarker=marker.index+marker[0].length
     const withMarker=matches.find(match=>match.start>=marker.index&&match.start<afterMarker&&match.end>afterMarker)
     const start=withMarker?.start??afterMarker
-    const end=endOfSpan(start)
+    // Keep an explicit current-programme marker separate from a read-only
+    // schedule fallback. A complete known title still wins.
+    const current = !matches.some(m=>m.start===start) && marker[0].includes('البرنامج') && /(?:محاضر|جدول)/u.test(wording.slice(0,marker.index))
+      ? /^(الحالي|المختار|المحدد|تبعي|الخاص بي) (?:و?ف?اذا (?:ما|لم|مش|لا) (?:في|فيه|يوجد) (?:شو|ايش|ما|متي|امتي)? ?(?:اقرب محاضر(?:ه|ات)?(?: قادمه| جايه)?|المحاضره (?:القادمه|التاليه)))(?:$| (?=و?(?:افتح|كم|قديش|شو|ايش|هل|بدي)(?: |$)))/u.exec(wording.slice(start))
+      : null
+    const end=current ? start+current[1].length : endOfSpan(start)
     const label=wording.slice(start,end).trim()
     // A definite current programme may carry a whole-scope quantifier,
     // not an explicit programme title. Exact names still win; an unknown

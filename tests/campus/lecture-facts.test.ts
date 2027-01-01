@@ -5,15 +5,15 @@ test('campus lecture facts follow the official owner and cohort audience, and ne
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     let actor={id:'student-a',role:'STUDENT',status:'ACTIVE',email:'a@example.test',emailVerifiedAt:new Date()}
-    let active=['p1','p2'], lookup, capturedIds, spec, off=false, failed=false, count=0, extra=false
+    let active=['p1','p2'], lookup, capturedIds, spec, off=false, pilotOff=false, failed=false, count=0, extra=false
     const start=new Date('2099-02-20T12:00Z')
     const end=new Date('2099-02-20T13:00Z')
     const base={title:'Course lecture',startsAt:start,endsAt:end,status:'SCHEDULED',
       series:{program:{titleAr:'Own programme'},supervisor:{name:'Series lecturer'}},meetingPasscode:'PRIVATE PASSCODE',meetingUrl:'PRIVATE LINK'}
     mock.module('@/lib/auth',()=>({getCurrentUser:async()=>actor}))
-    mock.module('@/lib/lectures/config',()=>({isLecturesEnabled:()=>!off}))
+    mock.module('@/lib/lectures/config',()=>({isLecturesEnabled:()=>!off,isLecturesEnabledForProgram:()=>!off&&!pilotOff}))
     mock.module('@/lib/lectures/access',()=>({getActiveLectureProgramIds:async (id,_archive,_live,ids)=>{
-      lookup=id;capturedIds=ids
+      lookup=id;capturedIds=ids;assert.equal(_archive,false);assert.equal(_live,true)
       if(failed)throw Error('PRIVATE DIAGNOSTIC')
       return active
     }}))
@@ -24,7 +24,7 @@ test('campus lecture facts follow the official owner and cohort audience, and ne
         {...base,status:'CANCELLED'}, {...base,endsAt:start},
       ]
     }}}}))
-    const {readCampusLectureFacts}=await import('./src/lib/campus-lecture-facts.ts')
+    const {readCampusLectureFacts,readCampusLectureAccess,campusLectureLinkBlock}=await import('./src/lib/campus-lecture-facts.ts')
     const result=await readCampusLectureFacts('p1')
     assert.equal(result.status,'ok')
     assert.equal(result.scope,'program')
@@ -42,6 +42,17 @@ test('campus lecture facts follow the official owner and cohort audience, and ne
     assert.deepEqual(result.sessions.map(x=>x.status),['SCHEDULED','LIVE'])
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE|student-a/)
     const scope={actorId:'student-a',role:'STUDENT',kind:'programme',programId:'p1',admissionIds:[],enrollmentIds:['e-p1']}
+    const priorCount=count
+    assert.deepEqual(await readCampusLectureAccess('p1',scope),{status:'ok',actorId:'student-a',programIds:['p1']})
+    assert.equal(count,priorCount,'explicit link check must not read the schedule')
+    assert.equal(campusLectureLinkBlock('ok'),undefined)
+    assert.equal(campusLectureLinkBlock('not_accessible').outcome,'denied')
+    assert.equal(campusLectureLinkBlock('unavailable').outcome,'unavailable')
+    assert.match(campusLectureLinkBlock('disabled').reason,/غير مفعّلة/)
+    pilotOff=true
+    assert.deepEqual(await readCampusLectureAccess('p1',scope),{status:'disabled'})
+    assert.equal(count,priorCount)
+    pilotOff=false
     const scoped=await readCampusLectureFacts('p1',scope)
     assert.equal(scoped.status,'ok')
     assert.deepEqual(capturedIds,['e-p1'])

@@ -2031,7 +2031,7 @@ export function lectureFactsToTypedFacts(
   if (read.status === 'unavailable') throw new Error('CAMPUS_LECTURE_FACTS_UNAVAILABLE')
   if (read.status === 'disabled') return [{ type: 'lecture_schedule',
     source: 'official-lecture-record',
-    value: 'ميزة المحاضرات المباشرة غير مفعّلة حاليًا في المنصة، وهذا لا يعني أن جدولك فارغ' }]
+    value: 'ميزة المحاضرات المباشرة غير مفعّلة حاليًا في هذا النطاق، وهذا لا يعني أن جدولك فارغ' }]
   if (read.status === 'not_accessible') return [{ type: 'lecture_schedule', ...(plan.strictSource?{outcome:'denied' as const}:{}),
     source: 'official-lecture-record',
     value: 'جدول محاضراتك غير متاح من جلستك الحالية أو البرنامج المختار' }]

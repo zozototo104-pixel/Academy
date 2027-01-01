@@ -195,3 +195,22 @@ test('explicit deadline follow-up after a known programme preserves its full tit
   expect(resolveCampusStudentProgrammeScope('programme','named',binding,duplicate,question,undefined,'p-a')).toEqual({kind:'clarify'})
   expect(resolveCampusStudentProgrammeScope('programme','named',binding,targets,prefix+targets[1].title+tail,undefined,'p-a')).toEqual({kind:'denied'})
 })
+
+test('current programme keeps read-only lecture fallback separate from its explicit marker',()=>{
+  const targets=[{id:'p-a',title:'التدريب والقيادة'},{id:'p-b',title:'التدريب والقيادة الرقمية'}]
+  const binding={actorId:'owner',role:'STUDENT',publicProgramIds:[],enrolled:[{programId:'p-a',enrollmentId:'e-a'}],admissions:[]}
+  const first='هل عندي محاضرة اليوم أو بكرة في البرنامج المحدد؟'
+  const fallback='وإذا ما في، شو أقرب محاضرة قادمة؟'
+  const grouped=first+' '+fallback
+  expect(campusProgramReferences(grouped,targets)).toEqual([])
+  expect(campusProgramReferences(first,targets)).toEqual([])
+  expect(campusProgramReferences(fallback,targets)).toEqual([])
+  expect(resolveCampusStudentProgrammeScope('programme','selected',binding,targets,grouped,undefined,'p-a')).toEqual({kind:'programme',programId:'p-a'})
+  expect(resolveCampusStudentProgrammeScope('programme','selected',binding,targets,first,undefined,'p-a')).toEqual({kind:'programme',programId:'p-a'})
+  expect(resolveCampusStudentProgrammeScope('programme','selected',binding,targets,grouped,undefined,'p-b')).toEqual({kind:'denied'})
+  expect(campusProgramReferences('هل عندي محاضرة في البرنامج المحدد الرقمي؟',targets)).toEqual([{kind:'unresolved'}])
+  expect(campusProgramReferences('هل عندي محاضرة في برنامج التدريب والقيادة الرقمية؟',targets)).toEqual([{kind:'resolved',targets:[targets[1]]}])
+  expect(campusProgramReferences('هل عندي محاضرة في البرنامج المحدد؟ وإذا ما في، افتح خدمة أخرى',targets)).toEqual([{kind:'unresolved'}])
+  const exact={id:'p-long',title:'المحدد وإذا ما في شو أقرب محاضرة قادمة'}
+  expect(campusProgramReferences(grouped,[...targets,exact])).toEqual([{kind:'resolved',targets:[exact]}])
+})
