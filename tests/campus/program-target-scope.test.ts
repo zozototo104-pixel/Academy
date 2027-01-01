@@ -1,5 +1,6 @@
 import { expect,test } from 'bun:test'
 import {campusProgramReferences} from '../../src/lib/campus-program-targets'
+import {resolveCampusStudentProgrammeScope} from '../../src/lib/campus-dialogue-programme-scope'
 
 test('a private record uses only its explicitly named bound programme, and public targets are independent',()=>{
   const p=Bun.spawnSync([process.execPath,'-e',String.raw`
@@ -168,4 +169,29 @@ test('programme references preserve complete official labels, explicit ambiguity
   expect(ids('في البرنامج الحالي')).toEqual([])
   expect(ids('في البرنامج الثالث')).toEqual(['unresolved'])
   expect(ids('في برنامج غير معروف')).toEqual(['unresolved'])
+})
+
+
+test('explicit deadline follow-up after a known programme preserves its full title and ownership boundaries',()=>{
+  const targets=[{id:'p-a',title:'التدريب والقيادة'},{id:'p-b',title:'إدارة المشاريع والقيادة'},{id:'p-long',title:'التدريب والقيادة المتقدمة'}]
+  const prefix='ما مواعيد تسليم واجباتي من 1 إلى 7 يناير 2027 في برنامج '
+  const tail=' مع أقرب موعد بعد النطاق عند خلوه'
+  const question=prefix+targets[0].title+tail
+  const binding={actorId:'owner',role:'STUDENT',publicProgramIds:[],enrolled:[{programId:'p-a',enrollmentId:'e-a'}],admissions:[]}
+  const ids=(text:string,programs=targets)=>campusProgramReferences(text,programs).map(r=>r.kind==='resolved'?r.targets.map(t=>t.id):'unresolved')
+  expect(ids(question)).toEqual([['p-a']])
+  expect(ids(prefix+targets[0].title+' مع أقرب موعد للتسليم بعد هذه الفترة')).toEqual([['p-a']])
+  expect(ids(prefix+targets[0].title+' وأقرب موعد بعد هذا النطاق')).toEqual([['p-a']])
+  expect(ids(prefix+targets[2].title+tail)).toEqual([['p-long']])
+  expect(ids(question,[...targets,{id:'p-full-title',title:targets[0].title+tail}])).toEqual([['p-full-title']])
+  expect(ids(prefix+'التدريب والقيادة الرقمية'+tail)).toEqual(['unresolved'])
+  expect(ids(prefix+'مجهول'+tail)).toEqual(['unresolved'])
+  expect(ids(prefix+targets[0].title+' مع الإدارة')).toEqual(['unresolved'])
+  expect(ids(prefix+targets[0].title+' مع أقرب موعد بعد النطاق الدولي')).toEqual(['unresolved'])
+  expect(ids('ما تفاصيل برنامج '+targets[0].title+tail)).toEqual(['unresolved'])
+  const duplicate=[...targets,{id:'p-duplicate',title:targets[0].title}]
+  expect(ids(question,duplicate)).toEqual([['p-a','p-duplicate']])
+  expect(resolveCampusStudentProgrammeScope('programme','named',binding,targets,question,undefined,'p-a')).toEqual({kind:'programme',programId:'p-a'})
+  expect(resolveCampusStudentProgrammeScope('programme','named',binding,duplicate,question,undefined,'p-a')).toEqual({kind:'clarify'})
+  expect(resolveCampusStudentProgrammeScope('programme','named',binding,targets,prefix+targets[1].title+tail,undefined,'p-a')).toEqual({kind:'denied'})
 })

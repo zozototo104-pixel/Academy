@@ -47,6 +47,11 @@ export function campusProgramReferences(question:string,targets:readonly Program
   // Only after a complete known title: a relational predicate is not part
   // of the name. Do not treat arbitrary remaining words as delimiters.
   const knownTailBoundary=/^ (?:من (?:مده الدراسه|مده البرنامج|المده|الرسوم|الخطة|الخطه)|(?:هل )?(?:مده الدراسه|مده البرنامج|رسوم الدراسه|موعد البدء)(?= |$)|(?:بتنحسب|بتحسب|تحسب|تحتسب|محسوبه|يشمل|تشمل|ينتهي|يبدا|يبدأ)(?= |$))/u
+  // An explicit deadline follow-up after a complete known title is a
+  // request modifier, not another word in the title. Limit this boundary to
+  // a scheduling relation tied to the requested range and a complete tail
+  // (or an independently introduced next request), never arbitrary "with".
+  const knownDeadlineFollowupBoundary=/^ (?:مع |و ?)(?:اقرب موعد(?: (?:تسليم|للتسليم))?|الموعد (?:التالي|اللاحق)) بعد (?:هذا |هذه )?(?:النطاق|الفتره|المده|التاريخ)(?: عند (?:خلوه|خلوها|عدم وجود (?:موعد|مواعيد)(?: فيه| فيها)?))?(?:$| (?=و?(?:افتح|كم|قديش|شو|ايش|هل|بدي)(?: |$)))/u
   const coordinated=/(?:^| )و(?=(?:برنامج|البرنامج|في |لبرنامج |ببرنامج |كم |شو |ايش |قديش |هل |بدي |عروض |منح |فاتور|قسط|تقدم|وحدات))/gu
   function endOfSpan(start:number):number{
     // Do not split an exact known multiword label on a word which
@@ -54,7 +59,8 @@ export function campusProgramReferences(question:string,targets:readonly Program
     const known=matches.find(match=>match.start===start)
     const scan=known?.end??start
     const tail=wording.slice(scan)
-    const qualifier=known&&knownTailBoundary.test(tail)?0:tail.search(boundary)
+    const deadlineRequest=known&&/(?:واجب|تكليف|موعد تسليم)/u.test(wording.slice(0,known.start))
+    const qualifier=known&&(knownTailBoundary.test(tail)||deadlineRequest&&knownDeadlineFollowupBoundary.test(tail))?0:tail.search(boundary)
     const conjunction=tail.search(coordinated)
     const nextKnown=matches.find(match=>match.start>scan&&wording.slice(scan,match.start).trim()==='و')
     const nextBoundary=nextKnown?nextKnown.start-1-scan:tail.length
