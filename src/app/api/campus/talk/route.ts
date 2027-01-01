@@ -1,3 +1,4 @@
+import { withCampusChatBudget } from '@/lib/campus-chat-budget'
 import {isCampusAcademicParameterService,type CampusAcademicParameters} from '@/lib/campus-dialogue-academic-parameters'
 import {isCampusPublicAction,resolveCampusOfficialAction} from '@/lib/campus-dialogue-actions'
 import type {CampusCatalogParameters} from '@/lib/campus-dialogue-catalog-parameters'
@@ -42,6 +43,8 @@ import { parseCampusQuestion } from '@/lib/campus-talk'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
 import {createCampusTodayInternalReadAllowance} from '@/lib/campus-today-read-allowance'
 import { TUITION_PURPOSES } from '@/lib/tuition-ledger'
+import { roleAllowsDeliveredHref, type CampusFreshAccountState } from '@/lib/campus-delivered-href-role'
+import { effectiveCampusRole } from '@/lib/campus-role-fields'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -73,20 +76,97 @@ function deskPolicyClarification(desk:string,role:string):string|undefined {
     policy.required + '. هل تقصد هذه المعلومات أم تريد شرحًا عامًا أو خدمة أخرى؟'
 }
 
+// Bound the wait and discard late completions even if a timer was delayed.
+async function beforeCampusDeadline<T>(work: Promise<T>, until: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const value = await Promise.race([work, new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), Math.max(0, until - Date.now()))
+    })])
+    return Date.now() < until ? value : undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// Delivery-time role verification. A stable guest is normal; a failed lookup
+// hides the affected links without touching the facts beside them.
+async function deliveredHrefRole(hadSession: boolean): Promise<{ role: string | null; state: CampusFreshAccountState }> {
+  try {
+    const fresh = await import('@/lib/auth').then(m => m.getSessionUserForStatus({ propagateLookupFailure: true }))
+    // A session that was authenticated when the reply was built and is gone now
+    // has expired; that is not a stable guest.
+    if (!fresh) return hadSession ? { role: null, state: 'inactive' } : { role: 'GUEST', state: 'guest' }
+    // The same effective role the portal doors use. An unknown role is not a
+    // role: fail closed and suppress the link.
+    const effective = effectiveCampusRole(fresh)
+    const role = effective === 'UNKNOWN' ? null : effective
+    return { role, state: fresh.status === 'ACTIVE' ? 'active' : 'inactive' }
+  } catch {
+    return { role: null, state: 'inactive' }
+  }
+}
+
+type DeliveredLink = { href: string }
+// Drop only the links the freshly verified role may no longer be offered.
+async function gateDeliveredLinks<T extends { actions?: DeliveredLink[]; parts?: { actions?: DeliveredLink[] }[] }>(response: T, hadSession: boolean): Promise<T> {
+  const delivered = await deliveredHrefRole(hadSession)
+  const keep = (list: DeliveredLink[] | undefined) =>
+    list?.filter(action => roleAllowsDeliveredHref(action.href, delivered.role, delivered.state))
+  return { ...response,
+    ...(response.actions ? { actions: keep(response.actions) } : {}),
+    ...(Array.isArray(response.parts)
+      ? { parts: response.parts.map(part => part && Array.isArray(part.actions) ? { ...part, actions: keep(part.actions) } : part) }
+      : {}) }
+}
+
 export async function POST(request: NextRequest) {
   const startedAt = Date.now()
   const deadlineMs = startedAt + CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS
+  // Start the outer timer before parsing the body. A late continuation must
+  // also stop at its next boundary, even if the event loop delayed the timer.
+  let closed = false
+  function requireTime() {
+    if (closed || Date.now() >= deadlineMs) throw new Error('CAMPUS_DEADLINE')
+  }
+  try {
+    const response = await beforeCampusDeadline(
+      Promise.resolve().then(() => {
+        requireTime()
+        return withCampusChatBudget(deadlineMs, () => handleTalk(request, startedAt, deadlineMs, requireTime))
+      }), deadlineMs)
+    if (response && Date.now() < deadlineMs) return response
+  } catch (error) {
+    if (Date.now() < deadlineMs && !(error instanceof Error && error.message === 'CAMPUS_DEADLINE')) throw error
+  } finally {
+    closed = true
+  }
+  return NextResponse.json({error:'انتهت مهلة الطلب. أعد المحاولة لاحقًا.'},{status:503,headers})
+}
+
+async function handleTalk(request: NextRequest, startedAt: number, deadlineMs: number, requireTime: () => void) {
   if (request.headers.get('sec-fetch-site') === 'cross-site' ||
       !/^application\/json(?:\s*;|$)/i.test(request.headers.get('content-type') || '')) {
     return NextResponse.json({ error: 'افتح الحوار من المقر.' }, { status: 400, headers })
   }
-  const body = await request.json().catch(() => null)
+  // Bound each wait separately. A completed void operation is not a timeout.
+  function inTime<T>(value: T): T {
+    requireTime()
+    return value
+  }
+  async function bounded<T>(work: () => Promise<T>): Promise<T> {
+    requireTime()
+    const result = await beforeCampusDeadline(work().then(value => ({value})), deadlineMs)
+    if (!result) throw new Error('CAMPUS_DEADLINE')
+    return result.value
+  }
+  const body = inTime(await request.json().catch(() => null))
   const query = parseCampusQuestion(body)
   if (!query) {
     return NextResponse.json({ error: 'اختر مكتبًا واكتب سؤالًا لا يتجاوز ٥٠٠ حرف.' }, { status: 400, headers })
   }
 
-  const limited = await campusRateLimitResponse(request, 'talk', headers)
+  const limited = inTime(await campusRateLimitResponse(request, 'talk', headers))
   if (limited) return limited
   const todayInternalAllowance=createCampusTodayInternalReadAllowance(request)
 
@@ -106,7 +186,7 @@ export async function POST(request: NextRequest) {
       : undefined
     const antecedent = previous ?? history?.at(-1)
     const neutralDialogue=parseCampusNeutralTurns(body.neutralDialogue)
-    const sessionUser = await import('@/lib/auth').then(m=>m.getSessionUserForStatus({propagateLookupFailure:true}))
+    const sessionUser = inTime(await import('@/lib/auth').then(inTime).then(m=>m.getSessionUserForStatus({propagateLookupFailure:true})))
     const sessionRole = !sessionUser ? 'GUEST'
       : sessionUser.status !== 'ACTIVE' ? 'DISABLED'
       : sessionUser.role === 'ADMIN' || sessionUser.role === 'SUPERVISOR' ? sessionUser.role
@@ -118,7 +198,7 @@ export async function POST(request: NextRequest) {
     const latest=ambiguousFollowUp&&!clarificationHint?neutralDialogue.at(-1):undefined
     const reviewedClarification=latest&&verifyCampusClarificationHint(
       {...clarificationScope,reviewedTurn:latest},body.clarificationHint)==='reviewed'?latest:undefined
-    const voice=body.voice===true?await import('@/lib/campus-access').then(m=>m.voicePermission()):null
+    const voice=body.voice===true?inTime(await import('@/lib/campus-access').then(inTime).then(m=>m.voicePermission())):null
     if (body.voice === true && !voice) {
       return NextResponse.json({error:'الصوت الحي غير مفعّل لحسابك.'},{status:403,headers})
     }
@@ -130,7 +210,8 @@ export async function POST(request: NextRequest) {
     // supervisorRecords or any other record read.
     let configuredDesk: Awaited<ReturnType<typeof deskProfile>>|undefined
     let profileReadFailed=false
-    try{configuredDesk=await deskProfile(query.desk)}catch{profileReadFailed=true}
+    try{configuredDesk=inTime(await deskProfile(query.desk))}catch{profileReadFailed=true}
+    requireTime()
     if(profileReadFailed||(configuredDesk!==undefined&&
       (typeof configuredDesk!=='object'||configuredDesk===null||typeof configuredDesk.ai!=='boolean'))){
       return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:'unavailable',
@@ -139,15 +220,18 @@ export async function POST(request: NextRequest) {
     let sharedUnderstanding: Awaited<ReturnType<typeof import('@/lib/campus-shared-understanding').selectCampusSharedUnderstanding>>|undefined
     let renderQualitativeClarification: typeof import('@/lib/campus-shared-understanding').campusQualitativeClarification|undefined
     if(configuredDesk===undefined||configuredDesk.ai===true){
-      const [{selectCampusSharedUnderstanding,campusQualitativeClarification},{textAiComplete}]=await Promise.all([
-        import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')])
+      const [{selectCampusSharedUnderstanding,campusQualitativeClarification},{textAiComplete}]=inTime(await Promise.all([
+        import('@/lib/campus-shared-understanding'),import('@/lib/text-ai')]))
       renderQualitativeClarification=campusQualitativeClarification
-      sharedUnderstanding=await selectCampusSharedUnderstanding(
+      const until = campusUnderstandingDeadlineMs(deadlineMs)
+      sharedUnderstanding=Date.now() >= until ? undefined : await beforeCampusDeadline(selectCampusSharedUnderstanding(
         [{index:1,operationText:query.question,desk:query.desk}],sessionRole,
         opts=>textAiComplete({...opts,preserveDbSettingsConnectionError:true,skipModelOnEmptyOrOversized:true}),
-        campusUnderstandingDeadlineMs(deadlineMs),(configuredDesk as {instructions?:string}|undefined)?.instructions,
-        {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,reviewedClarification,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId,clarificationHint})
+        until,(configuredDesk as {instructions?:string}|undefined)?.instructions,
+        {question:query.question,previous:antecedent,...(!ambiguousFollowUp&&history?.length?{recentQuestions:history.slice(-4)}:{}),neutralDialogue,reviewedClarification,referenceContextAmbiguous:ambiguousFollowUp,selectedProgrammePresent:!!query.programId,clarificationHint}), until)
+
     }
+    requireTime()
     if(sharedUnderstanding?.reply && (sharedUnderstanding.mode==='conversation'||sharedUnderstanding.mode==='clarification')){
       const hint=sharedUnderstanding.mode==='clarification'
         ?issueCampusClarificationHint({...clarificationScope,reviewedTurn:{question:query.question,answer:sharedUnderstanding.reply}},'reviewed')
@@ -171,7 +255,7 @@ export async function POST(request: NextRequest) {
       // button; returning the current reception desk hides it.
       return NextResponse.json({desk:publicAccessCondition&&publicAccessReply?publicAccessReply.desk:query.desk,
         intent:publicAccessCondition&&publicAccessReply?publicAccessReply.intent??'unknown':'unknown',
-        source:'records',outcome:'unavailable',reason:sharedUnderstanding?.failureReason??'understanding_unavailable',
+        source:'records',outcome:'unavailable',reason:sharedUnderstanding ? sharedUnderstanding.failureReason??'understanding_unavailable' : 'understanding_timeout',
         answer:'تعذّر فهم سؤالك بالذكاء الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',
         ...(publicAccessCondition?{publicAccessCondition,actions:[{label:'البرامج والتقديم',href:'/apply'}]}:{actions:[]})},{headers})
     }
@@ -253,8 +337,8 @@ export async function POST(request: NextRequest) {
         const accountFocus=onlyAccountMetadata?(recordDecisions.every(d=>d.scope==='account'&&d.academicParameters?.service==='account.context'&&d.academicParameters.focus==='identity')?'identity' as const:'programs' as const):undefined
         const minimalOptions=(needsPublicPrograms||needsPrivateAccount||needsDirectorAccess||accountFocus)
           ?{needsPublicPrograms,needsPrivateAccount,needsDirectorAccess,...(accountFocus?{accountFocus}:{})}:undefined
-        const minimal=await import('@/lib/campus-minimal-binding')
-          .then(m=>minimalOptions?m.readCampusMinimalBinding(sessionUser,bindingServices,minimalOptions):m.readCampusMinimalBinding(sessionUser,bindingServices))
+        const minimal=inTime(await import('@/lib/campus-minimal-binding').then(inTime)
+          .then(m=>minimalOptions?m.readCampusMinimalBinding(sessionUser,bindingServices,minimalOptions):m.readCampusMinimalBinding(sessionUser,bindingServices)))
         context=minimal.context
         readBinding=minimal.binding
         minimalBinding=minimal.minimalBinding
@@ -264,7 +348,7 @@ export async function POST(request: NextRequest) {
           answer:'تعذّر التحقق من نطاق حسابك الآن، فلم أقرأ أي سجل. أعد المحاولة بعد قليل.',actions:[]},{headers})
       }
     }else{
-      const legacy=await supervisorRecords(request,query,previous,binding=>{readBinding=binding})
+      const legacy=inTime(await supervisorRecords(request,query,previous,binding=>{readBinding=binding}))
       context=legacy.context
       baseReply=legacy.reply
       minimalBinding=legacy.minimalBinding
@@ -407,7 +491,7 @@ export async function POST(request: NextRequest) {
         // fails closed: no understanding, no fallback, no composition.
         const legacyFallbackEnabled=configuredDesk?.ai===false
         const fallbackRequests=legacyFallbackEnabled?requests.filter(r=>r.unresolved&&!indexSelectionLists.has(r.index)&&!indexBlocked.has(r.index)):[]
-        const fallback=await import('@/lib/campus-semantic-fallback')
+        const fallback=inTime(await import('@/lib/campus-semantic-fallback'))
         const selected=fallback.selectCampusSemanticFallback(fallbackRequests.filter(r=>!r.nominalCompound),role,names)
         const selectedFields=new Map<string,string>()
         const sharedSelections=new Set<string>()
@@ -415,7 +499,7 @@ export async function POST(request: NextRequest) {
         if(publicRole){
           const remaining=fallbackRequests.filter(r=>!selected.has(r.operationText))
           if(remaining.length&&legacyFallbackEnabled){
-            const publicMeaning=await import('@/lib/campus-public-meaning')
+            const publicMeaning=inTime(await import('@/lib/campus-public-meaning'))
             for(const [part,tools] of publicMeaning.selectCampusPublicAlternatives(remaining,role,names))alternatives.set(part,tools)
             const meaning=publicMeaning.selectCampusPublicMeaning(remaining.filter(r=>!alternatives.has(r.operationText)),role,names)
             for(const [part,tool] of meaning)selected.set(part,tool)
@@ -629,8 +713,9 @@ export async function POST(request: NextRequest) {
     // Provider selection follows the platform settings. Account records stay here.
     const office=body.desk==='faculty-exams'?'faculty-exams':query.desk
     const restricted=()=>({voice:false,ai:false,faq:[],instructions:''})
-    const profile=await deskProfile(office).catch(restricted)
-    const target=query.desk===reply.desk?profile:await deskProfile(reply.desk).catch(restricted)
+    requireTime()
+    const profile=inTime(await deskProfile(office).catch(restricted))
+    const target=query.desk===reply.desk?profile:inTime(await deskProfile(reply.desk).catch(restricted))
     if(voice==="member" && (profile?.voice===false||target?.voice===false)) return NextResponse.json({error:'الصوت متوقف لهذا المكتب.'},{status:403,headers})
     // No ready-answer shortcuts (Haris 2026-12-21): even the voice
     // question is phrased by the AI from the record facts below.
@@ -734,6 +819,7 @@ export async function POST(request: NextRequest) {
         reviewTarget,libraryParameters,catalogParameters,academicParameters}=args
       const grantContext=args.publicGrantContext??context
       return async plan => {
+      requireTime()
       const requested = plan.request?.clauses ?? []
       const positiveQuestion = campusRequestParts(query.question).filter(part=>!campusIsRefusal(part)).join(' ')
       const invoiceWithoutPlan = requested.some(clause => clause.operation === 'invoice') &&
@@ -804,13 +890,13 @@ export async function POST(request: NextRequest) {
         return [...facts,...(unresolved?[{...grantFact('حدّد اسم البرنامج الآخر في الدليل الرسمي حتى أتحقق من منحه بصورة مستقلة.'),outcome:'clarify' as const}]:[])]
       })() : []
       const todayFacts = plan.tools.some(tool => tool.name === 'today.tasks')
-        ? await import('@/lib/campus-today-dialogue').then(({agendaFacts,agendaUsesProgramme}) => {
+        ? inTime(await import('@/lib/campus-today-dialogue').then(inTime).then(({agendaFacts,agendaUsesProgramme}) => {
             const scoped = boundScope ? boundScope.kind==='programme' : agendaUsesProgramme(query.question, previous ? [previous] : history)
             if (scoped && !query.programId) return [{type:'today_program_required',source:'campus-today',
               value:'حدّد البرنامج في المقر حتى أقدر أعرض تذكيراته لحاله.'}]
             return agendaFacts(async () => boundScope
-              ?(await import('@/lib/campus-today-reader')).campusTodayResponse(request,boundScope,todayInternalAllowance)
-              :(await import('@/app/api/campus/today/route')).GET(request),
+              ?(inTime(await import('@/lib/campus-today-reader'))).campusTodayResponse(request,boundScope,todayInternalAllowance)
+              :(inTime(await import('@/app/api/campus/today/route'))).GET(request),
               boundScope?.kind==='programme'?boundScope.programId:scoped?query.programId:undefined,boundScope?.actorId)
           })
           .catch(error => {
@@ -819,7 +905,7 @@ export async function POST(request: NextRequest) {
             effects.agendaReadFailed = true
             return [{type:'today_unavailable', source:'campus-today',
               value:'تعذّرت قراءة مهام اليوم، فلا أستطيع تأكيد وجود تذكيرات أو عدمها الآن.'}]
-          })
+          }))
         : []
       const adapter = financeFocus || focusedStaffInvoices || directorInquiry ||
         plan.strictSource ? [] : typedFactsFromAuthorizedReply(reply, plan)
@@ -890,18 +976,18 @@ export async function POST(request: NextRequest) {
       if(wantsSupport&&(supportTarget.kind==='specific'||supportTarget.kind==='clarify'))
         base=base.filter(fact=>fact.type!=='authorized_record'&&fact.type!=='support_status')
       const supportFacts = wantsSupport
-        ? await readCampusFactSection('support', async () => {
+        ? inTime(await readCampusFactSection('support', async () => {
             if(supportTarget.kind==='specific'||supportTarget.kind==='clarify'){
-              const {readCampusSupportTicketFacts,supportTicketFactsToTypedFacts}=await import('@/lib/campus-support-ticket-facts')
-              return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:await readCampusSupportTicketFacts(supportTarget,boundScope))
+              const {readCampusSupportTicketFacts,supportTicketFactsToTypedFacts}=inTime(await import('@/lib/campus-support-ticket-facts'))
+              return supportTicketFactsToTypedFacts(supportTarget.kind==='clarify'?{status:'clarify'}:inTime(await readCampusSupportTicketFacts(supportTarget,boundScope)))
             }
             const kind=serviceQualifier?.service==='support.status'&&serviceQualifier.kind==='aggregate'?serviceQualifier.category:plan.strictSource?campusSupportAggregateKind(query.question):'all'
-            return supportFactsToTypedFacts(await import('@/lib/campus-support-facts').then(m=>m.readCampusSupportFacts(boundScope,kind)),plan,kind)
-          })
+            return supportFactsToTypedFacts(inTime(await import('@/lib/campus-support-facts').then(inTime).then(m=>m.readCampusSupportFacts(boundScope,kind))),plan,kind)
+          }))
         : []
       const financeRead = wantsFinance
-        ? await safeCampusSourceResult(() => import('@/lib/campus-finance-facts')
-            .then(m => m.readCampusFinanceFacts(query.programId,boundScope)))
+        ? inTime(await safeCampusSourceResult(() => import('@/lib/campus-finance-facts').then(inTime)
+            .then(m => m.readCampusFinanceFacts(query.programId,boundScope))))
         : null
       effects.financeAccessDenied ||= financeRead?.status === 'not_accessible'
       const financeFacts = financeRead?.status === 'ok' && financeFocus === 'due-date'
@@ -931,9 +1017,9 @@ export async function POST(request: NextRequest) {
         base = [...base, ...adapter.filter(fact => fact.type === 'invoice')]
       }
       const admissionFacts = wantsAdmissions
-        ? await readCampusFactSection('admissions', async () => {
-            const read = await import('@/lib/campus-admission-facts')
-              .then(m => m.readCampusAdmissionFacts(query.programId,boundScope))
+        ? inTime(await readCampusFactSection('admissions', async () => {
+            const read = inTime(await import('@/lib/campus-admission-facts').then(inTime)
+              .then(m => m.readCampusAdmissionFacts(query.programId,boundScope)))
             if (read.status === 'ok') effects.admissionSnapshot = JSON.stringify(read.applications)
             return admissionFactsToTypedFacts(
               read,
@@ -942,7 +1028,7 @@ export async function POST(request: NextRequest) {
                 ? { field: serviceParameters.field, question: query.question }
                 : { question: query.question },
             )
-          })
+          }))
         : []
       // Public catalogue only, after the plan: no session, no
       // application record, and titles stay behind fact tokens.
@@ -955,14 +1041,14 @@ export async function POST(request: NextRequest) {
       // for the same pre-limit filter; a generic question
       // extracts neither and keeps the open list.
       const cohortFacts = wantsCohortLaunch ? plan.strictSource&&boundScope
-        ? await import('@/lib/campus-bound-cohort').then(async m=>{const current=await m.readBoundCohortLaunch(boundScope);if(current.status==='approved')effects.cohortStartsAt=current.startsAt;return m.boundCohortLaunchToFacts(current)})
+        ? inTime(await import('@/lib/campus-bound-cohort').then(inTime).then(async m=>{const current=inTime(await m.readBoundCohortLaunch(boundScope));if(current.status==='approved')effects.cohortStartsAt=current.startsAt;return m.boundCohortLaunchToFacts(current)}))
         : [campusCohortLaunchFact(context, query.programId)] : []
       const accountFacts = plan.strictSource&&boundScope&&plan.tools.some(tool=>tool.name==='account.context')
-        ? await import('@/lib/campus-account-status').then(m=>m.readBoundCampusAccount(
+        ? inTime(await import('@/lib/campus-account-status').then(inTime).then(m=>m.readBoundCampusAccount(
             boundScope,
             context,
             academicParameters?.service==='account.context'?academicParameters.focus:undefined,
-          ))
+          )))
         : []
       const catalogFocus = catalogParameters
         ? (catalogParameters.searchTitles ?? [])
@@ -974,34 +1060,34 @@ export async function POST(request: NextRequest) {
         ? catalogParameters.aspect === 'requirements' || catalogParameters.aspect === 'overview' || catalogParameters.aspect === 'comparison'
         : true
       const catalogFacts = wantsCatalog
-        ? await readCampusFactSection('catalog', async () => {
-          const read=await import('@/lib/campus-catalog-facts')
+        ? inTime(await readCampusFactSection('catalog', async () => {
+          const read=inTime(await import('@/lib/campus-catalog-facts').then(inTime)
               .then(m => m.readCampusCatalogFacts(
                 { includeAdmissionRequirements,...(catalogParameters?{aspect:catalogParameters.aspect}:{}),...(boundScope?.kind==='public'&&boundScope.programId?{focusProgramId:boundScope.programId}:{}),
                   ...(catalogFocus.length ? { focusTitles: catalogFocus } : {}),
-                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) }))
+                  ...(catalogCategories.length ? { focusCategories: catalogCategories } : {}) })))
           effects.catalogHasPublishedProgram=read.status==='ok'&&read.programs.length>0
           return catalogFactsToTypedFacts(read,plan,catalogParameters?.aspect)
-        })
+        }))
         : []
       const assignmentFacts = wantsAssignments
-        ? await readCampusFactSection('assignments', async () => {
-            const read = await import('@/lib/campus-assignment-facts')
-              .then(m => m.readCampusAssignmentFacts(query.programId,boundScope))
+        ? inTime(await readCampusFactSection('assignments', async () => {
+            const read = inTime(await import('@/lib/campus-assignment-facts').then(inTime)
+              .then(m => m.readCampusAssignmentFacts(query.programId,boundScope)))
             if (read.status === 'ok') effects.assignmentSnapshot = JSON.stringify(read.assignments)
             return assignmentFactsToTypedFacts(read, plan)
-          })
+          }))
         : []
       const certificateFacts = wantsCertificates
-        ? await readCampusFactSection('certificates', async () => {
-            const { extractExplicitCertificateReferences } = await import('@/lib/campus-explicit-references')
+        ? inTime(await readCampusFactSection('certificates', async () => {
+            const { extractExplicitCertificateReferences } = inTime(await import('@/lib/campus-explicit-references'))
             const serials = extractExplicitCertificateReferences(query.question)
             if (serviceQualifier?.service === 'certificates.status') {
               const fact = (value:string,outcome:CampusTypedFact['outcome']='answer'):CampusTypedFact =>
                 ({type:'certificate_status',source:'official-certificate-record',value,outcome})
               if (!boundScope || serials.length) return [fact('حدّد البرنامج المطلوب لمراجعة موعد الحفل.','clarify')]
-              const read = await import('@/lib/campus-graduation-ceremony-facts')
-                .then(m => m.readCampusGraduationCeremonyFacts(boundScope,query.programId))
+              const read = inTime(await import('@/lib/campus-graduation-ceremony-facts').then(inTime)
+                .then(m => m.readCampusGraduationCeremonyFacts(boundScope,query.programId)))
               if (read.status === 'unavailable') throw Error('CAMPUS_CEREMONY_UNAVAILABLE')
               if (read.status === 'not_accessible') return [fact('سجل الحفل غير متاح لهذه الجلسة.','denied')]
               if (read.truncated || read.ceremonies.length > 1)
@@ -1010,24 +1096,24 @@ export async function POST(request: NextRequest) {
               effects.ceremonySnapshot = JSON.stringify(read.ceremonies)
               return [fact(read.ceremonies[0].appointment)]
             }
-            const read = await import('@/lib/campus-certificate-facts')
-              .then(m => serials.length ? m.readCampusCertificateFacts(query.programId, boundScope, serials) : m.readCampusCertificateFacts(query.programId, boundScope))
+            const read = inTime(await import('@/lib/campus-certificate-facts').then(inTime)
+              .then(m => serials.length ? m.readCampusCertificateFacts(query.programId, boundScope, serials) : m.readCampusCertificateFacts(query.programId, boundScope)))
             if (read.status === 'ok') {
               effects.certificateSnapshot = JSON.stringify({certificates:read.certificates,pending:read.pending})
               if (serials.length) effects.certificateSerials = serials
             }
             return certificateFactsToTypedFacts(read, plan, { question: query.question })
-          })
+          }))
         : []
       // One study read serves both tools; unit titles are read
       // only when the plan actually asked for units. Installments
       // replace only the old installment adapter lines, so a
       // compound invoice question keeps its invoice facts.
       const studyFacts = wantsStudy
-        ? await readCampusFactSection('study', async () => {
+        ? inTime(await readCampusFactSection('study', async () => {
             const includeUnits = plan.tools.some(tool => tool.name === 'program.units')
-            const read = await import('@/lib/campus-study-facts')
-              .then(m => m.readCampusStudyFacts(query.programId, includeUnits, boundScope))
+            const read = inTime(await import('@/lib/campus-study-facts').then(inTime)
+              .then(m => m.readCampusStudyFacts(query.programId, includeUnits, boundScope)))
             if (read.status === 'ok') {
               effects.studySnapshot = JSON.stringify(read.programs)
               effects.studyIncludeUnits = includeUnits
@@ -1039,11 +1125,11 @@ export async function POST(request: NextRequest) {
                 ? { semester: academicParameters.semester, status: academicParameters.status }
                 : undefined,
             )
-          })
+          }))
         : []
       const installmentRead = wantsInstallments&&financeFocus!=='plan'
-        ? await safeCampusSourceResult(() => import('@/lib/campus-installment-facts')
-            .then(m => m.readCampusInstallmentFacts(query.programId,boundScope)))
+        ? inTime(await safeCampusSourceResult(() => import('@/lib/campus-installment-facts').then(inTime)
+            .then(m => m.readCampusInstallmentFacts(query.programId,boundScope))))
         : null
       effects.financeAccessDenied ||= installmentRead?.status === 'not_accessible'
       const installmentFacts = installmentRead?.status === 'unavailable'
@@ -1087,15 +1173,15 @@ export async function POST(request: NextRequest) {
         (!financeFocus || needsFocusedPlan) &&
         (!invoiceWithoutPlan || needsFocusedPlan) &&
         (wantsFinance || wantsInstallments) && context.role === 'STUDENT'
-        ? boundScope ? await (async()=>{
-              const {getCurrentUser}=await import('@/lib/auth')
-              const user=await getCurrentUser()
+        ? boundScope ? inTime(await (async()=>{
+              const {getCurrentUser}=inTime(await import('@/lib/auth'))
+              const user=inTime(await getCurrentUser())
               if(!campusBoundActorMatches(boundScope,user)||!user)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'denied' as const,value:'خطة الرسوم غير متاحة من حسابك الحالي.'}]
-              const {getAdmissionTuitionPlan}=await import('@/lib/tuition-installments')
+              const {getAdmissionTuitionPlan}=inTime(await import('@/lib/tuition-installments'))
               const ids=boundScope.admissionIds
               if(!ids.length)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'empty' as const,value:'لا يظهر طلب قبول مرتبط بخطة رسوم في النطاق المحدد.'}]
               if(ids.length>1)return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'clarify' as const,value:'يظهر أكثر من طلب قبول في النطاق. حدّد طلب القبول المقصود حتى لا أخلط الخطط.'}]
-              const planRecord=await getAdmissionTuitionPlan(ids[0],{scope:boundScope,email:user.email.trim().toLowerCase()})
+              const planRecord=inTime(await getAdmissionTuitionPlan(ids[0],{scope:boundScope,email:user.email.trim().toLowerCase()}))
               if(!planRecord||planRecord.admissionId!==ids[0])return [{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّر التحقق من خطة الرسوم المحددة الآن.'}]
               const linked = readBinding?.admissions.filter(row=>row.admissionId===ids[0])
               const planProgram = boundScope.kind==='programme' ? boundScope.programId : linked?.length===1 ? linked[0].programId : undefined
@@ -1103,8 +1189,8 @@ export async function POST(request: NextRequest) {
                 href:'/dashboard?tab=payments&plan='+encodeURIComponent(planRecord.admissionId),programId:planProgram})
               return [{type:'tuition_plan',source:'official-tuition-plan',value:'خطة رسوم «'+planRecord.program+'»: '+
                 (planPaid?'المسدّد أو المعفى '+planRecord.paidTuition+' من '+planRecord.totalTuition:'المتبقي '+planRecord.remainingTuition)+' دولار.'}]
-            })().catch(()=>[{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّرت قراءة خطة الرسوم الآن.'}])
-          : await import('@/lib/campus-context')
+            })().catch(()=>[{type:'tuition_plan',source:'official-tuition-plan',outcome:'unavailable' as const,value:'تعذّرت قراءة خطة الرسوم الآن.'}]))
+          : inTime(await import('@/lib/campus-context').then(inTime)
             .then(m => m.readCampusContext(query.programId, false, false, 'تقسيط'))
             .then(planContext => planContext.role !== 'STUDENT' ? [] :
               planContext.cards
@@ -1119,7 +1205,7 @@ export async function POST(request: NextRequest) {
                         financeFocus ? 'لا يتوفر رصيد متبقٍ مؤكد من سجل الخطة الآن' : card.detail)) }
                 }))
             .catch(() => [{ type: 'tuition_plan', source: 'official-tuition-plan',
-              value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }])
+              value: 'تعذّرت قراءة ملخص خطة الرسوم حاليًا، فلا أستطيع تأكيد المتبقي من السجل الآن' }]))
         : []
       if (planLedgerRequested && needsFocusedPlan && financeRead?.status === 'ok' && !tuitionPlanFacts.length) {
         tuitionPlanFacts.push({ type: 'tuition_plan', source: 'official-tuition-plan',
@@ -1137,34 +1223,34 @@ export async function POST(request: NextRequest) {
           ? []
           : financeFacts
       const supervisionFacts = wantsSupervision
-        ? await readCampusFactSection('supervision', async () => {
-            const read = await import('@/lib/campus-supervision-facts')
-              .then(m => m.readCampusSupervisionFacts(query.programId,boundScope))
+        ? inTime(await readCampusFactSection('supervision', async () => {
+            const read = inTime(await import('@/lib/campus-supervision-facts').then(inTime)
+              .then(m => m.readCampusSupervisionFacts(query.programId,boundScope)))
             if (read.status === 'ok') effects.supervisionSnapshot = JSON.stringify(read.supervision)
             return supervisionFactsToTypedFacts(read, plan)
-          })
+          }))
         : []
       if (plan.strictSource && (wantsLectures || wantsMeetings)) {
         effects.calendarDay = campusCalendarDay(query.question, startedAt)
       }
       const lectureFacts = wantsLectures
-        ? await readCampusFactSection('lectures', async () => {
-            const read = await import('@/lib/campus-lecture-facts')
-              .then(m => m.readCampusLectureFacts(query.programId,boundScope))
+        ? inTime(await readCampusFactSection('lectures', async () => {
+            const read = inTime(await import('@/lib/campus-lecture-facts').then(inTime)
+              .then(m => m.readCampusLectureFacts(query.programId,boundScope)))
             if (read.status === 'ok') effects.lectureSnapshot = JSON.stringify(read.sessions)
             if (read.status === 'ok' && effects.calendarDay)
               return effects.calendarDay.lectures(read, scoped => lectureFactsToTypedFacts(scoped, plan))
             return lectureFactsToTypedFacts(read, plan)
-          })
+          }))
         : []
       // Personal invites are never filtered by the selected
       // program (the source guarantees it); the kind follows what
       // the question explicitly asked for.
       const meetingFacts = wantsMeetings
-        ? await readCampusFactSection('meetings', async () => {
+        ? inTime(await readCampusFactSection('meetings', async () => {
             const kind = serviceQualifier?.service==='meetings.schedule'?serviceQualifier.kind:meetingKindForQuestion(query.question)
-            const read = await import('@/lib/campus-meeting-facts')
-              .then(m => m.readCampusMeetingFacts(query.programId, kind, boundScope))
+            const read = inTime(await import('@/lib/campus-meeting-facts').then(inTime)
+              .then(m => m.readCampusMeetingFacts(query.programId, kind, boundScope)))
             if (read.status === 'ok') {
               effects.meetingKind = kind
               effects.meetingSnapshot = JSON.stringify({
@@ -1175,7 +1261,7 @@ export async function POST(request: NextRequest) {
             if (read.status === 'ok' && effects.calendarDay)
               return effects.calendarDay.meetings(read, scoped => meetingFactsToTypedFacts(scoped, plan))
             return meetingFactsToTypedFacts(read, plan)
-          })
+          }))
         : []
       // Personal scholarship record only: a public offer line is a
       // separate fact (scholarship_offer) and stays untouched when
@@ -1184,8 +1270,8 @@ export async function POST(request: NextRequest) {
       // record (visitor), the public offer likewise stays.
       let scholarshipFacts: ReturnType<typeof scholarshipFactsToTypedFacts> = []
       if (wantsScholarships) {
-        const scholarshipRead = await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts')
-          .then(m => m.readCampusScholarshipFacts(query.programId, serverFirst,boundScope)))
+        const scholarshipRead = inTime(await safeCampusSourceResult(() => import('@/lib/campus-scholarship-facts').then(inTime)
+          .then(m => m.readCampusScholarshipFacts(query.programId, serverFirst,boundScope))))
         if (scholarshipRead.status === 'ok') {
           effects.scholarshipIncludeCoverage = serverFirst
           effects.scholarshipSnapshot = JSON.stringify({
@@ -1198,7 +1284,7 @@ export async function POST(request: NextRequest) {
           base = base.filter(fact => fact.type !== 'scholarship_status')
           scholarshipFacts = scholarshipFactsToTypedFacts(scholarshipRead, plan)
         } else {
-          scholarshipFacts = await readCampusFactSection('scholarships',async()=>scholarshipFactsToTypedFacts(scholarshipRead, plan))
+          scholarshipFacts = inTime(await readCampusFactSection('scholarships',async()=>scholarshipFactsToTypedFacts(scholarshipRead, plan)))
         }
       }
       // Graduation-research stage from the official bound record
@@ -1208,8 +1294,8 @@ export async function POST(request: NextRequest) {
       // separate and untouched, like the scholarship offer.
       let thesisFacts: ReturnType<typeof thesisFactsToTypedFacts> = []
       if (wantsThesis) {
-        const thesisRead = await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts')
-          .then(m => m.readCampusThesisFacts(query.programId,boundScope)))
+        const thesisRead = inTime(await safeCampusSourceResult(() => import('@/lib/campus-thesis-facts').then(inTime)
+          .then(m => m.readCampusThesisFacts(query.programId,boundScope))))
         if (thesisRead.status === 'ok') {
           effects.thesisSnapshot = JSON.stringify(thesisRead.research)
           base = base.filter(fact => fact.type !== 'thesis_status')
@@ -1223,28 +1309,28 @@ export async function POST(request: NextRequest) {
       // typed facts behind tokens reach composition, and an
       // active exam locks library help explicitly.
       const supervisorRead = wantsSupervisorStudents&&!plan.strictSource
-        ? await safeCampusSourceResult(() => import('@/lib/campus-supervisor-facts')
-            .then(m => m.readCampusSupervisorFacts(query.programId)))
+        ? inTime(await safeCampusSourceResult(() => import('@/lib/campus-supervisor-facts').then(inTime)
+            .then(m => m.readCampusSupervisorFacts(query.programId))))
         : null
       const supervisorStudentFacts = wantsSupervisorStudents&&plan.strictSource
-        ? await readCampusFactSection('supervision',async()=>{
+        ? inTime(await readCampusFactSection('supervision',async()=>{
             const fields=selectedField&&Object.hasOwn(supervisorCountLabels,selectedField)?[selectedField as keyof typeof supervisorCountLabels]:campusSupervisorCountFields(query.question)
             if(fields.length!==1||!boundScope)return [{type:'supervisor_students',source:'official-supervision-record',outcome:'clarify' as const,
               value:'حدّد السجل وحالته التي تريد عددها ضمن إشرافك.'}]
-            const read=await import('@/lib/campus-supervisor-facts').then(m=>m.readCampusSupervisorFields(fields,boundScope))
+            const read=inTime(await import('@/lib/campus-supervisor-facts').then(inTime).then(m=>m.readCampusSupervisorFields(fields,boundScope)))
             if(read.status!=='ok')return [{type:'supervisor_students',source:'official-supervision-record',
               outcome:read.status==='not_accessible'?'denied' as const:'unavailable' as const,
               value:read.status==='not_accessible'?'هذا السجل غير متاح من جلستك الحالية.':'تعذّرت قراءة السجل المحدد أو تغيّر نطاق إشرافك.'}]
             return fields.flatMap(field=>typeof read.counts[field]==='number'?[{type:'supervisor_students',source:'official-supervision-record',
               value:'ضمن إشرافك الحالي: '+read.counts[field]+' '+supervisorCountLabels[field]}]:[])
-          })
+          }))
         : supervisorRead
         ? [...(focusedStaffInvoices && supervisorRead.status === 'ok'
             ? context.staffFacts?.finance ? [] : [{ type: 'supervisor_students',
                 source: 'official-supervision-record',
                 value: 'تعذّرت قراءة عدد الفواتير غير المسدّدة في نطاق إشرافك الآن' }]
-            : await readCampusFactSection('supervision', async () =>
-                supervisorStudentsToTypedFacts(supervisorRead, plan))),
+            : inTime(await readCampusFactSection('supervision', async () =>
+                supervisorStudentsToTypedFacts(supervisorRead, plan)))),
             ...(supervisorRead.status === 'ok' && staffInvoiceCompanion === 'assigned-students'
               ? [{ type: 'supervisor_students', source: 'official-supervision-record',
                   value: 'عدد طلابك الحاليين المعيّنين: ' + supervisorRead.summary.currentStudents }] : []),
@@ -1268,83 +1354,83 @@ export async function POST(request: NextRequest) {
               : [])]
         : []
       const adminFacts = wantsAdmin
-        ? await readCampusFactSection('admin', async () => {
-            if(!plan.strictSource)return adminTransactionsToTypedFacts(await import('@/lib/campus-admin-facts')
-              .then(m=>m.readCampusAdminFacts()),plan,focusedStaffInvoices,staffInvoiceCompanion)
+        ? inTime(await readCampusFactSection('admin', async () => {
+            if(!plan.strictSource)return adminTransactionsToTypedFacts(inTime(await import('@/lib/campus-admin-facts').then(inTime)
+              .then(m=>m.readCampusAdminFacts())),plan,focusedStaffInvoices,staffInvoiceCompanion)
             const selected=campusAdminSelectedFields(selectedField)
             const fields=selected??(modelDirected?[]:campusAdminCountFields(query.question))
             if(!fields.length||!selected&&fields.length!==1)return [{type:'admin_transactions',source:'official-admin-record',outcome:'clarify' as const,
               value:'حدّد السجل وحالته التي تريد عددها في الإدارة.'}]
-            const read=await import('@/lib/campus-admin-facts').then(m=>m.readCampusAdminFields(fields,boundScope))
+            const read=inTime(await import('@/lib/campus-admin-facts').then(inTime).then(m=>m.readCampusAdminFields(fields,boundScope)))
             if(read.status!=='ok')return [{type:'admin_transactions',source:'official-admin-record',
               outcome:read.status==='not_accessible'?'denied' as const:'unavailable' as const,
               value:read.status==='not_accessible'?'معاملات الإدارة غير متاحة من جلستك الحالية.':'تعذّرت قراءة المعاملة المحددة الآن.'}]
             return fields.flatMap(field=>typeof read.counts[field]==='number'?[{type:'admin_transactions',source:'official-admin-record',
               value:'على مستوى المنصة: '+read.counts[field]+' '+adminCountLabels[field]}]:[])
-          })
+          }))
         : []
       const reviewFacts = wantsReviews
-        ? await readCampusFactSection('reviews', async () => {
-            if(!plan.strictSource)return reviewsToTypedFacts(await import('@/lib/campus-review-facts').then(m=>m.readCampusReviewFacts(query.programId)),plan)
+        ? inTime(await readCampusFactSection('reviews', async () => {
+            if(!plan.strictSource)return reviewsToTypedFacts(inTime(await import('@/lib/campus-review-facts').then(inTime).then(m=>m.readCampusReviewFacts(query.programId))),plan)
             const target=reviewTarget??(modelDirected?undefined:campusStudentReviewTarget(query.question))
             if(!target||!boundScope)return [{type:'reviews_status',outcome:'clarify',source:'official-review-record',
               value:'حدّد نوع الطلب أو المراجعة والبرنامج أو الفصل الذي تقصده.'}]
-            const read=await import('@/lib/campus-review-facts').then(m=>m.readCampusStudentReviewTarget(target,boundScope))
+            const read=inTime(await import('@/lib/campus-review-facts').then(inTime).then(m=>m.readCampusStudentReviewTarget(target,boundScope)))
             if(read.status!=='ok')return [{type:'reviews_status',outcome:read.status==='not_accessible'?'denied':read.status==='clarify'?'clarify':'unavailable',source:'official-review-record',
               value:read.status==='not_accessible'?'هذا السجل غير متاح في نطاق حسابك.':read.status==='clarify'?'يظهر أكثر من سجل من هذا النوع؛ حدّد الطلب أو الامتحان الذي تقصده.':'تعذّرت قراءة سجل المراجعة المحدّد الآن.'}]
             return read.facts.length?read.facts.map(value=>({type:'reviews_status',source:'official-review-record',value})):
               [{type:'reviews_status',outcome:'empty',source:'official-review-record',value:'لا يظهر طلب من هذا النوع في السجل المحدّد.'}]
-          })
+          }))
         : []
       // Dr Mohammed's case comes from the official eligibility
       // reader over this session's own rejected records only —
       // never from the catalogue or the admission area.
       const directorFacts = wantsDirectorCase
-        ? await readCampusFactSection('director', async () => {
+        ? inTime(await readCampusFactSection('director', async () => {
             if(plan.strictSource&&boundScope){
               const kind=serviceQualifier?.service==='director.case'?serviceQualifier.kind:directorInquiry??campusDirectorInquiry(query.question)
               if(!kind)return [{type:'director_case',source:'official-director-record',outcome:'clarify',value:'حدّد إن كنت تقصد القضية السابقة أو موعد المقابلة أو حالة التوصية.'}]
-              return import('@/lib/campus-bound-director').then(m=>m.readBoundDirectorFacts(boundScope,kind,plan))
+              return import('@/lib/campus-bound-director').then(inTime).then(m=>m.readBoundDirectorFacts(boundScope,kind,plan))
             }
             if (directorInquiry === 'booking' || directorInquiry === 'recommendation') {
-              const { readCampusDirectorStatus } = await import('@/lib/campus-director-status')
-              return directorStatusToTypedFacts(await readCampusDirectorStatus(directorInquiry, query.programId))
+              const { readCampusDirectorStatus } = inTime(await import('@/lib/campus-director-status'))
+              return directorStatusToTypedFacts(inTime(await readCampusDirectorStatus(directorInquiry, query.programId)))
             }
             if (directorInquiry === 'procedure') return directorCaseToTypedFacts({ status: 'procedure' }, plan)
             const [{ getCurrentUser }, { directorMayOwnCase, readDirectorCases }] =
-              await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')])
-            const user = await getCurrentUser()
+              inTime(await Promise.all([import('@/lib/auth'), import('@/lib/campus-director-read')]))
+            const user = inTime(await getCurrentUser())
             if (!user || !directorMayOwnCase(user))
               return directorCaseToTypedFacts({ status: 'not_accessible' }, plan)
-            const cases = await readDirectorCases(user)
+            const cases = inTime(await readDirectorCases(user))
             return directorCaseToTypedFacts({ status: 'ok',
               cases: cases.filter(item => !query.programId || item.programId === query.programId)
                 .map(item => ({ type: item.type,
                   ...('semester' in item && item.semester ? { semester: item.semester } : {}),
                   decidedAt: item.decidedAt })) }, plan)
-          })
+          }))
         : []
       // The student's remaining-work agenda carries his semester
       // deadline from his own stored semester state, beside the
       // assignment/lecture/progress facts.
       const semesterFacts = !plan.strictSource && wantsStudy && context.role === 'STUDENT' &&
         plan.tools.some(tool => tool.name === 'program.progress')
-        ? await (async () => {
+        ? inTime(await (async () => {
             const [{ getCurrentUser }, { db }] =
-              await Promise.all([import('@/lib/auth'), import('@/lib/db')])
-            const user = await getCurrentUser()
+              inTime(await Promise.all([import('@/lib/auth'), import('@/lib/db')]))
+            const user = inTime(await getCurrentUser())
             if (!user) return []
-            const enrollments = await db.enrollment.findMany({
+            const enrollments = inTime(await db.enrollment.findMany({
               where: { userId: user.id, ...(query.programId ? { programId: query.programId } : {}) },
               select: { id: true, programId: true },
-            })
+            }))
             if (!enrollments.length) return []
-            const states = await db.enrollmentSemesterState.findMany({
+            const states = inTime(await db.enrollmentSemesterState.findMany({
               where: { enrollmentId: { in: enrollments.map(row => row.id) },
                 status: 'OPEN', submissionDeadline: { not: null } },
               orderBy: [{ submissionDeadline: 'asc' }], take: 5,
               select: { enrollmentId: true, semester: true, submissionDeadline: true },
-            })
+            }))
             const date = new Intl.DateTimeFormat('ar',
               { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' })
             return states.map(state => {
@@ -1356,32 +1442,32 @@ export async function POST(request: NextRequest) {
                   ' تنتهي في ' + date.format(state.submissionDeadline!) + ' بتوقيت غزة' }
             })
           })().catch(() => [{ type: 'semester_deadline', source: 'official-semester-record',
-            value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }])
+            value: 'تعذّرت قراءة مهلة الفصل حاليًا، فلا أستطيع تأكيد موعدها من السجل الآن' }]))
         : []
       const libraryFacts = wantsLibrary
-        ? await readCampusFactSection('library', async () => {
+        ? inTime(await readCampusFactSection('library', async () => {
             const libraryQuery: import('@/lib/campus-library-facts').CampusLibraryQuery = {
               query:libraryParameters?(libraryParameters.topic??''):query.question,
               ...(libraryParameters?{kind:libraryParameters.kind}:{}),
               programId:query.programId,
               mode:libraryParameters?(libraryParameters.service==='library.explain'?'explain':'search'):plan.tools.some(tool=>tool.name==='library.explain')?'explain':'search'
             }
-            const read=await import('@/lib/campus-library-facts').then(m => m.readCampusLibraryFacts(libraryQuery,boundScope))
+            const read=inTime(await import('@/lib/campus-library-facts').then(inTime).then(m => m.readCampusLibraryFacts(libraryQuery,boundScope)))
             if(read.status==='ok'){
               effects.libraryEntitled=read.libraryEntitled
               effects.librarySnapshot=JSON.stringify(read.items)
               effects.libraryQuery=libraryQuery
             }
             return libraryToTypedFacts(read,plan)
-          })
+          }))
         : []
-      const trainingFacts = wantsTraining ? await (async()=>{
-        const {trainingPlanToFacts}=await import('@/lib/campus-academic-activity-facts')
+      const trainingFacts = wantsTraining ? inTime(await (async()=>{
+        const {trainingPlanToFacts}=inTime(await import('@/lib/campus-academic-activity-facts'))
         const trainingSection=academicParameters?.service==='training.plan'?academicParameters.section:'all'
         if(context.role!=='STUDENT')return trainingPlanToFacts(null,'denied',trainingSection)
         if(plan.strictSource&&boundScope){
           if(!boundScope.programId)return trainingPlanToFacts(null,'clarify',trainingSection)
-          const result=await import('@/lib/campus-study-plan').then(m=>m.readCampusStudyPlanResult(boundScope.programId!,boundScope))
+          const result=inTime(await import('@/lib/campus-study-plan').then(inTime).then(m=>m.readCampusStudyPlanResult(boundScope.programId!,boundScope)))
           if(result.status==='empty')effects.trainingSnapshot='empty'
           if(result.status!=='ok')return trainingPlanToFacts(null,result.status,trainingSection)
           effects.trainingSnapshot=JSON.stringify(result.plan)
@@ -1404,35 +1490,35 @@ export async function POST(request: NextRequest) {
         const selected=askerPrograms.find(p=>p.id===target)
         if(!selected)return trainingPlanToFacts(null,'denied')
         if(selected.state!=='active'||!selected.study)return trainingPlanToFacts(null,'empty')
-        const {readCampusStudyPlanResult}=await import('@/lib/campus-study-plan')
-        const result=await readCampusStudyPlanResult(target)
+        const {readCampusStudyPlanResult}=inTime(await import('@/lib/campus-study-plan'))
+        const result=inTime(await readCampusStudyPlanResult(target))
         return result.status==='ok'?trainingPlanToFacts(result.plan):trainingPlanToFacts(null,result.status)
-      })().catch(()=>[{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة خطة التدريب الآن.'}]):[]
-      const transcriptFacts = wantsTranscript ? await (async()=>{
+      })().catch(()=>[{type:'training_plan',source:'official-campus-study-plan',tool:{name:'training.plan' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة خطة التدريب الآن.'}])):[]
+      const transcriptFacts = wantsTranscript ? inTime(await (async()=>{
         const source='official-transcript',tool={name:'academic-record.transcript' as const}
         if(context.role!=='STUDENT')return [{type:'academic_transcript',source,tool,outcome:'denied' as const,value:'السجل الأكاديمي الشخصي غير متاح من دور حسابك الحالي.'}]
         if(boundScope&&plan.strictSource){
-          const read=await import('@/lib/campus-academic-record-reader').then(m=>m.readBoundAcademicRecord(
+          const read=inTime(await import('@/lib/campus-academic-record-reader').then(inTime).then(m=>m.readBoundAcademicRecord(
             boundScope,
             request.url,
             academicParameters?.service==='academic-record.transcript'?academicParameters.focus:undefined,
-          ))
+          )))
           if(!read.facts.some(f=>f.outcome==='denied'||f.outcome==='unavailable'))effects.transcriptSnapshot=JSON.stringify(read.facts)
           procedureActions.push(...read.actions)
           return read.facts
         }
-        const {GET}=await import('@/app/api/transcript/route')
-        const {academicTranscriptToFacts}=await import('@/lib/campus-academic-activity-facts')
+        const {GET}=inTime(await import('@/app/api/transcript/route'))
+        const {academicTranscriptToFacts}=inTime(await import('@/lib/campus-academic-activity-facts'))
         const transcriptFocus=academicParameters?.service==='academic-record.transcript'?academicParameters.focus:undefined
         const ids= query.programId ? [query.programId] : [...new Set(askerPrograms.filter(program=>!program.applicantOnly).map(program=>program.id))]
         if(!ids.length)return academicTranscriptToFacts({programs:[]},undefined,transcriptFocus)
-        const groups=await Promise.all(ids.slice(0,8).map(async id=>{
+        const groups=inTime(await Promise.all(ids.slice(0,8).map(async id=>{
           const url=new URL('/api/transcript',request.url)
           url.searchParams.set('programId',id)
-          const response=await GET(new NextRequest(url))
+          const response=inTime(await GET(new NextRequest(url)))
           if(!response.ok)return [{type:'academic_transcript',source,tool,outcome:response.status===401||response.status===403?'denied' as const:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي لأحد البرامج المطلوبة.'}]
-          return academicTranscriptToFacts(await response.json(),id,transcriptFocus)
-        }))
+          return academicTranscriptToFacts(inTime(await response.json()),id,transcriptFocus)
+        })))
         const readable=groups.map((facts,index)=>facts.some(fact=>!fact.outcome||fact.outcome==='answer')?ids[index]:null).filter((id):id is string=>!!id)
         if(query.programId&&readable.length || !query.programId&&readable.length===ids.length)
           procedureActions.push({label:'فتح السجل الأكاديمي داخل المقر',href:'/dashboard?tab=transcript'+(query.programId?'&programId='+encodeURIComponent(query.programId):'')})
@@ -1441,7 +1527,7 @@ export async function POST(request: NextRequest) {
           if(title)procedureActions.push({label:'فتح السجل الأكاديمي · '+title,href:'/dashboard?tab=transcript&programId='+encodeURIComponent(id)})
         }
         return [...groups.flat(),...(ids.length>8?[{type:'academic_transcript',source,tool,value:'هذه بعض البرامج؛ افتح السجل الأكاديمي لعرض الباقي.'}]:[])]
-      })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}]):[]
+      })().catch(()=>[{type:'academic_transcript',source:'official-transcript',tool:{name:'academic-record.transcript' as const},outcome:'unavailable' as const,value:'تعذّرت قراءة السجل الأكاديمي الآن.'}])):[]
       if(wantsTraining||wantsTranscript)base=base.filter(fact=>fact.type!=='authorized_record')
       const officialFacts = [...accountFacts,...procedureFacts, ...trainingFacts, ...transcriptFacts, ...cohortFacts, ...publicGrantFacts, ...todayFacts, ...catalogFacts, ...supervisorStudentFacts, ...adminFacts, ...reviewFacts, ...directorFacts, ...semesterFacts, ...libraryFacts, ...thesisFacts, ...scholarshipFacts, ...supervisionFacts, ...lectureFacts, ...meetingFacts, ...studyFacts, ...installmentFacts, ...tuitionPlanFacts, ...certificateFacts, ...assignmentFacts, ...admissionFacts, ...effectiveFinanceFacts, ...supportFacts]
       // An unmatched-service base line («ما طابقت سؤالك») must not
@@ -1460,9 +1546,9 @@ export async function POST(request: NextRequest) {
         enrollmentPairs:readBinding.enrolled.filter(r=>r.programId===query.programId),
         admissionIds:readBinding.admissions.filter(r=>r.programId===query.programId).map(r=>r.admissionId)
       }:undefined)
-      const read = await import('@/lib/campus-context')
+      const read = inTime(await import('@/lib/campus-context').then(inTime)
         .then(m => m.readCampusExamFacts(query.programId!,scopeForExam))
-        .catch(() => ({status:'unavailable' as const}))
+        .catch(() => ({status:'unavailable' as const})))
       if(scopeForExam){
         // Preserve the distinction between no active registration and
         // an authorized registration with no published exams.
@@ -1485,11 +1571,11 @@ export async function POST(request: NextRequest) {
       if (read.status !== 'ok') return nonExam
       const examTools = plan.tools.filter(tool => tool.name.startsWith('exams.'))
       const session = conversationId
-        ? await import('@/lib/auth').then(m => m.getVerifiedStudentCampusSession()).catch(() => null)
+        ? inTime(await import('@/lib/auth').then(inTime).then(m => m.getVerifiedStudentCampusSession()).catch(() => null))
         : null
       const pinnedConversation=conversationId&&scopeForExam
         ? scopeForExam.enrollmentIds.length===1&&session?.actorId===scopeForExam.actorId
-          ?await import('@/lib/campus-exam-conversation').then(m=>m.enrollmentBoundExamConversation(conversationId,scopeForExam.enrollmentIds[0])):undefined
+          ?inTime(await import('@/lib/campus-exam-conversation').then(inTime).then(m=>m.enrollmentBoundExamConversation(conversationId,scopeForExam.enrollmentIds[0]))):undefined
         :conversationId
       // An ordinal means the displayed list, never today's order:
       // with no handle, or no verified conversation to bind it to,
@@ -1515,12 +1601,12 @@ export async function POST(request: NextRequest) {
       if (read.facts.length && examTools.every(tool => !tool.ordinal)) {
         effects.displayedExams = { scope, facts: read.facts }
       }
-      const [{ loadCampusExamReference }, { resolveCampusExamTargets }, { db }] = await Promise.all([
+      const [{ loadCampusExamReference }, { resolveCampusExamTargets }, { db }] = inTime(await Promise.all([
         import('@/lib/campus-exam-reference-store'),
         import('@/lib/campus-exam-conversation'),
         import('@/lib/db'),
-      ])
-      const snapshot = await loadCampusExamReference(db, scope, examReference).catch(() => null)
+      ]))
+      const snapshot = inTime(await loadCampusExamReference(db, scope, examReference).catch(() => null))
       // Handle sent but snapshot gone/expired/mismatched: ordinal
       // tools get needs_target and ask — never reindex to today.
       const targets = resolveCampusExamTargets(scope, snapshot, read.facts, examTools)
@@ -1605,12 +1691,15 @@ export async function POST(request: NextRequest) {
           .map(entry=>entry.scope)
         return scopes.length?[[clause.index,scopes] as const]:[]
       }))
-      const results=await executeCampusClauseReads<CampusTypedFact>(orderedPlan.clauses,orderedPlan.allowed,orderedPlan.registry.verified,async(operation,scope)=>{
+      const timedOut = () => NextResponse.json({error:'انتهت مهلة الطلب. أعد المحاولة لاحقًا.'},{status:503,headers})
+      if (Date.now() >= deadlineMs) return timedOut()
+      const results=await beforeCampusDeadline(executeCampusClauseReads<CampusTypedFact>(orderedPlan.clauses,orderedPlan.allowed,orderedPlan.registry.verified,async(operation,scope)=>{
+        if (Date.now() >= deadlineMs) return {outcome:'unavailable',facts:[]}
         const invocation=orderedPlan.invocations.get(JSON.stringify(operation))
         if(!invocation)return {outcome:'unavailable',facts:[]}
         if(scope.kind!=='public'||invocation.actionRequest?.kind==='apply_program'){
-          const {getSessionUserForStatus}=await import('@/lib/auth')
-          const user=await getSessionUserForStatus({propagateLookupFailure:true})
+          const {getSessionUserForStatus}=inTime(await import('@/lib/auth'))
+          const user=inTime(await getSessionUserForStatus({propagateLookupFailure:true}))
           if(scope.kind!=='public'){
             if(!campusBoundActorMatches(scope,user))return {outcome:'denied',facts:[]}
           }else if(user&&(user.status!=='ACTIVE'||['ADMIN','SUPERVISOR'].includes(user.role))){
@@ -1629,7 +1718,7 @@ export async function POST(request: NextRequest) {
         }
         const localQuery={...invocation.query,question:invocation.operationText}
         const localReply=modelDirected?{desk:parseCampusQuestion({desk:staffOwnerOfTool(invocation.tool.name)?.desk,question:invocation.operationText})?.desk??query.desk,intent:'unknown' as const,answer:'',actions:[]}:answerCampusQuestion(localQuery,context)??{desk:query.desk,intent:'unknown' as const,answer:'',actions:[]}
-        const localProfile=localReply.desk===query.desk?profile:await deskProfile(localReply.desk).catch(restricted)
+        const localProfile=localReply.desk===query.desk?profile:inTime(await deskProfile(localReply.desk).catch(restricted))
         if(profileAiOff(profile)||profileAiOff(localProfile))return {outcome:'unavailable',facts:[]}
         // Finance wording heuristics may refine a proposed finance
         // reader only. They must not veto another authorized service
@@ -1638,18 +1727,18 @@ export async function POST(request: NextRequest) {
         if(modelDirected&&isCampusFinanceParameterService(invocation.tool.name)&&parameters?.service!==invocation.tool.name)return {outcome:'clarify',facts:[]}
         const localFinance=parameters?campusFinanceParameterFocus(parameters):modelDirected?undefined:context.role==='STUDENT'&&(invocation.tool.name==='finance.invoices'||invocation.tool.name==='finance.installments')
           ?campusFinanceFocus(invocation.operationText,undefined,localReply.desk==='finance-scholarships')??
-            (invocation.tool.name==='finance.installments'&&await import('@/lib/campus-semantic-fallback').then(m=>m.campusSemanticPlanBalance(invocation.operationText))?'plan':undefined)
+            (invocation.tool.name==='finance.installments'&&inTime(await import('@/lib/campus-semantic-fallback').then(inTime).then(m=>m.campusSemanticPlanBalance(invocation.operationText)))?'plan':undefined)
           :undefined
         if(localFinance==='clarify')return {outcome:'clarify',facts:[]}
         const localEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
         const actions:{href:string;label:string}[]=[]
         if(invocation.tool.name==='supervisor.students'&&(invocation.field==='openStudentRecord'||invocation.field==='openStudentAppeals')){
           const field=invocation.field
-          const {readBoundSupervisorServiceTarget}=await import('@/lib/campus-supervisor-service-target')
-          const target=await readBoundSupervisorServiceTarget(scope,invocation.operationText,field)
+          const {readBoundSupervisorServiceTarget}=inTime(await import('@/lib/campus-supervisor-service-target'))
+          const target=inTime(await readBoundSupervisorServiceTarget(scope,invocation.operationText,field))
           if(target.status!=='ok')return {outcome:target.status,facts:[]}
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const fresh=await readBoundSupervisorServiceTarget(scope,invocation.operationText,field)
+            const fresh=inTime(await readBoundSupervisorServiceTarget(scope,invocation.operationText,field))
             if(fresh.status!=='ok'||fresh.href!==target.href)return {outcome:fresh.status==='denied'?'denied':'unavailable',reason:'تغيّر نطاق الطالب أو البرنامج أثناء التحقق؛ أعد السؤال.'}
           })
           operationActions.set(JSON.stringify(operation),[{href:target.href,label:target.label}])
@@ -1671,7 +1760,7 @@ export async function POST(request: NextRequest) {
           reviewTarget:invocation.reviewTarget,libraryParameters:invocation.libraryParameters,catalogParameters:invocation.catalogParameters,academicParameters:invocation.academicParameters,
         })({tools:[invocation.tool],excluded:[],...(modelDirected?{}:{request:campusRequestPlan(invocation.operationText)}),strictSource:true})
         if(invocation.tool.name==='finance.invoices') localEffects.invoicePrivacyText=query.question
-        const facts=await readOfficialOnce(localEffects,actions)
+        const facts=inTime(await readOfficialOnce(localEffects,actions))
         if(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain'){
           registerCampusLibraryGuard(libraryPositions,orderedPlan.clauses,operation,{scope,entitled:localEffects.libraryEntitled===true})
         }
@@ -1693,13 +1782,13 @@ export async function POST(request: NextRequest) {
             snapshot,
             async()=>{
               if(scope.kind!=='public'){
-                const actor=await import('@/lib/auth').then(m=>m.getSessionUserForStatus({propagateLookupFailure:true}))
+                const actor=inTime(await import('@/lib/auth').then(inTime).then(m=>m.getSessionUserForStatus({propagateLookupFailure:true})))
                 if(!campusBoundActorMatches(scope,actor))return [{type:'scope',source:'official-account-status',value:'',outcome:'denied' as const}]
               }
               const freshEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
               const freshActions:{href:string;label:string}[]=[]
               freshEffects.invoicePrivacyText=localEffects.invoicePrivacyText
-              const fresh=await readOfficialOnce(freshEffects,freshActions)
+              const fresh=inTime(await readOfficialOnce(freshEffects,freshActions))
               // Masking must not make two different invoices with identical amounts equivalent.
               if(localEffects.maskedInvoiceRefs && !fresh.some(f=>f.outcome==='denied') &&
                 JSON.stringify(localEffects.maskedInvoiceRefs)!==JSON.stringify(freshEffects.maskedInvoiceRefs)) return []
@@ -1712,16 +1801,16 @@ export async function POST(request: NextRequest) {
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='supervisor.students'){
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const [{getSessionUserForStatus},{campusSupervisorRosterMatches,readCampusSupervisorFields}]=await Promise.all([import('@/lib/auth'),import('@/lib/campus-supervisor-facts')])
-            const actor=await getSessionUserForStatus({propagateLookupFailure:true})
+            const [{getSessionUserForStatus},{campusSupervisorRosterMatches,readCampusSupervisorFields}]=inTime(await Promise.all([import('@/lib/auth'),import('@/lib/campus-supervisor-facts')]))
+            const actor=inTime(await getSessionUserForStatus({propagateLookupFailure:true}))
             if(!actor||!campusBoundActorMatches(scope,actor))return {outcome:'denied',reason:'لم تعد صلاحية قراءة نطاق الإشراف متاحة.'}
-            if(!await campusSupervisorRosterMatches(scope,actor))return {outcome:'unavailable',reason:'تغيّر نطاق إشرافك أثناء قراءة السجل؛ أعد السؤال.'}
+            if(!inTime(await campusSupervisorRosterMatches(scope,actor)))return {outcome:'unavailable',reason:'تغيّر نطاق إشرافك أثناء قراءة السجل؛ أعد السؤال.'}
             const fields=invocation.field&&Object.hasOwn(supervisorCountLabels,invocation.field)?[invocation.field as keyof typeof supervisorCountLabels]:campusSupervisorCountFields(invocation.operationText)
             // Lecturer/series assignment is independent of admission
             // assignment. Re-read that exact enabled lecture set/count
             // rather than assuming the admission roster digest proves it.
             if(fields.includes('upcomingLectures')){
-              const current=await readCampusSupervisorFields(fields,scope)
+              const current=inTime(await readCampusSupervisorFields(fields,scope))
               if(current.status!=='ok'||JSON.stringify(fields.flatMap(field=>typeof current.counts[field]==='number'?['ضمن إشرافك الحالي: '+current.counts[field]+' '+supervisorCountLabels[field]]:[]))!==JSON.stringify(available.map(f=>f.value)))
                 return {outcome:'unavailable',reason:'تغيّر نطاق المحاضرات أو تعذّر التحقق منه؛ أعد السؤال.'}
             }
@@ -1730,15 +1819,15 @@ export async function POST(request: NextRequest) {
         if(exactOutcome==='answer'&&invocation.tool.name==='account.context'){
           const accountFocus=invocation.academicParameters?.service==='account.context'?invocation.academicParameters.focus:undefined
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const state=await import('@/lib/campus-account-status').then(m=>m.verifyCampusAccountScope(scope,available.map(f=>f.value),accountFocus))
+            const state=inTime(await import('@/lib/campus-account-status').then(inTime).then(m=>m.verifyCampusAccountScope(scope,available.map(f=>f.value),accountFocus)))
             if(state!=='allowed')return {outcome:state,reason:'لم تعد حالة الحساب أو ارتباط سجله مؤكدة؛ أعد السؤال.'}
           })
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='admissions.cohort_launch'){
           const startsAt=localEffects.cohortStartsAt
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const cohortSource=await import('@/lib/campus-bound-cohort')
-            const fresh=await cohortSource.readBoundCohortLaunch(scope)
+            const cohortSource=inTime(await import('@/lib/campus-bound-cohort'))
+            const fresh=inTime(await cohortSource.readBoundCohortLaunch(scope))
             if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية حجز الدفعة متاحة.'}
             if(fresh.status!=='approved'||!startsAt||fresh.startsAt!==startsAt)return {outcome:'unavailable',reason:'تغيّر موعد الدفعة أو تعذّر التحقق منه؛ أعد السؤال.'}
           })
@@ -1752,7 +1841,7 @@ export async function POST(request: NextRequest) {
           }
           const snapshot=localEffects.examSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const fresh=await import('@/lib/campus-context').then(m=>m.readCampusExamFacts(scope.programId!,scope))
+            const fresh=inTime(await import('@/lib/campus-context').then(inTime).then(m=>m.readCampusExamFacts(scope.programId!,scope)))
             if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية سجل الامتحان متاحة.'}
             if(fresh.status==='empty'&&snapshot==='empty')return
             if(fresh.status!=='ok'||!snapshot||JSON.stringify(fresh.facts)!==snapshot)
@@ -1763,7 +1852,7 @@ export async function POST(request: NextRequest) {
         if((exactOutcome==='answer'||(exactOutcome==='empty'&&localEffects.trainingSnapshot==='empty'))&&invocation.tool.name==='training.plan'&&scope.programId){
           const snapshot=localEffects.trainingSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-            const read=await import('@/lib/campus-study-plan').then(m=>m.readCampusStudyPlanResult(scope.programId!,scope))
+            const read=inTime(await import('@/lib/campus-study-plan').then(inTime).then(m=>m.readCampusStudyPlanResult(scope.programId!,scope)))
             if(read.status==='denied')return {outcome:'denied',reason:'لم تعد صلاحية خطة التدريب متاحة.'}
             if(read.status==='empty'&&snapshot==='empty')return
             if(read.status!=='ok'||!snapshot||JSON.stringify(read.plan)!==snapshot)
@@ -1775,7 +1864,7 @@ export async function POST(request: NextRequest) {
           if(kind&&kind!=='procedure'){
             const snapshot=JSON.stringify(available.map(f=>f.value))
             registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-              const current=await import('@/lib/campus-bound-director').then(m=>m.readBoundDirectorFacts(scope,kind,{tools:[invocation.tool],excluded:[],strictSource:true}))
+              const current=inTime(await import('@/lib/campus-bound-director').then(inTime).then(m=>m.readBoundDirectorFacts(scope,kind,{tools:[invocation.tool],excluded:[],strictSource:true})))
               if(current.some(f=>f.outcome==='denied'))return {outcome:'denied',reason:'لم تعد صلاحية سجل مكتب المدير متاحة.'}
               if(JSON.stringify(current.filter(f=>!f.outcome||f.outcome==='answer').map(f=>f.value))!==snapshot)
                 return {outcome:'unavailable',reason:'تغيّر سجل مكتب المدير أو تعذّر التحقق منه؛ أعد السؤال.'}
@@ -1787,7 +1876,7 @@ export async function POST(request: NextRequest) {
           const focus=invocation.academicParameters?.service==='academic-record.transcript'?invocation.academicParameters.focus:undefined
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             if(!snapshot)return 'unavailable'
-            return import('@/lib/campus-academic-record-reader').then(m=>m.verifyBoundAcademicRecordRead(scope,request.url,snapshot,focus))
+            return import('@/lib/campus-academic-record-reader').then(inTime).then(m=>m.verifyBoundAcademicRecordRead(scope,request.url,snapshot,focus))
           },{denied:'لم تعد صلاحية السجل الأكاديمي متاحة.',changed:'تغيّر السجل الأكاديمي بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من السجل الأكاديمي الحالي؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='reviews.status'){
@@ -1795,7 +1884,7 @@ export async function POST(request: NextRequest) {
           if(target&&(exactOutcome==='answer'||['reopen','unit-grade','final-grade'].includes(target.family))){
             const snapshot=JSON.stringify(available.map(f=>f.value))
             registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,async()=>{
-              const fresh=await import('@/lib/campus-review-facts').then(m=>m.readCampusStudentReviewTarget(target,scope))
+              const fresh=inTime(await import('@/lib/campus-review-facts').then(inTime).then(m=>m.readCampusStudentReviewTarget(target,scope)))
               if(fresh.status==='not_accessible')return {outcome:'denied',reason:'لم تعد صلاحية قراءة المراجعة متاحة.'}
               if(fresh.status!=='ok'||JSON.stringify(fresh.facts)!==snapshot)return {outcome:'unavailable',reason:'تغيّر سجل المراجعة أو تعذّر التحقق منه؛ أعد السؤال.'}
             })
@@ -1804,79 +1893,79 @@ export async function POST(request: NextRequest) {
         if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='lectures.schedule'&&localEffects.lectureSnapshot){
           const snapshot=localEffects.lectureSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-lecture-facts')
-            const result = typeof mod.verifyCampusLectureFacts==='function'?await mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope):'unavailable'
+            const mod=inTime(await import('@/lib/campus-lecture-facts'))
+            const result = typeof mod.verifyCampusLectureFacts==='function'?inTime(await mod.verifyCampusLectureFacts(snapshot,localQuery.programId,scope)):'unavailable'
             return result === 'ok' && localEffects.calendarDay && !localEffects.calendarDay.current() ? 'changed' : result
           },{denied:'لم تعد صلاحية جدول المحاضرات متاحة.',changed:'تغيّر موعد المحاضرات بعد قراءته؛ أعد السؤال لأقرأ الجدول المحدث.',unavailable:'تعذّر التحقق من جدول المحاضرات الآن؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||(localEffects.calendarDay&&exactOutcome==='empty'))&&invocation.tool.name==='meetings.schedule'&&localEffects.meetingSnapshot){
           const snapshot=localEffects.meetingSnapshot,kind=localEffects.meetingKind??'all'
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-meeting-facts')
-            const result = typeof mod.verifyCampusMeetingFacts==='function'?await mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope):'unavailable'
+            const mod=inTime(await import('@/lib/campus-meeting-facts'))
+            const result = typeof mod.verifyCampusMeetingFacts==='function'?inTime(await mod.verifyCampusMeetingFacts(snapshot,localQuery.programId,kind,scope)):'unavailable'
             return result === 'ok' && localEffects.calendarDay && !localEffects.calendarDay.current() ? 'changed' : result
           },{denied:'لم تعد صلاحية جدول المواعيد متاحة.',changed:'تغيّر الموعد بعد قراءته؛ أعد السؤال لأقرأ الموعد المحدث.',unavailable:'تعذّر التحقق من جدول المواعيد الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='admissions.status'&&localEffects.admissionSnapshot){
           const snapshot=localEffects.admissionSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-admission-facts')
+            const mod=inTime(await import('@/lib/campus-admission-facts'))
             return typeof mod.verifyCampusAdmissionFacts==='function'?mod.verifyCampusAdmissionFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل طلب الالتحاق متاحة.',changed:'تغيّر قرار أو حالة طلب الالتحاق بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل طلب الالتحاق الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='scholarships.status'&&localEffects.scholarshipSnapshot){
           const snapshot=localEffects.scholarshipSnapshot,includeCoverage=localEffects.scholarshipIncludeCoverage===true
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-scholarship-facts')
+            const mod=inTime(await import('@/lib/campus-scholarship-facts'))
             return typeof mod.verifyCampusScholarshipFacts==='function'?mod.verifyCampusScholarshipFacts(snapshot,localQuery.programId,includeCoverage,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل المنح والإعفاءات متاحة.',changed:'تغيّر قرار المنحة أو الإعفاء بعد قراءته؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل المنح الآن؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='thesis.status'&&localEffects.thesisSnapshot){
           const snapshot=localEffects.thesisSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-thesis-facts')
+            const mod=inTime(await import('@/lib/campus-thesis-facts'))
             return typeof mod.verifyCampusThesisFacts==='function'?mod.verifyCampusThesisFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل بحث التخرج متاحة.',changed:'تغيّرت حالة بحث التخرج بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة بحث التخرج الآن؛ أعد السؤال.'}))
         }
         if(exactOutcome==='answer'&&invocation.tool.name==='certificates.status'&&localEffects.ceremonySnapshot){
           const snapshot=localEffects.ceremonySnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-graduation-ceremony-facts')
+            const mod=inTime(await import('@/lib/campus-graduation-ceremony-facts'))
             return mod.verifyCampusGraduationCeremonyFacts(snapshot,scope,localQuery.programId)
           },{denied:'لم تعد صلاحية سجل الحفل متاحة.',changed:'تغيّر سجل الحفل، أعد السؤال.',unavailable:'تعذّر التحقق من الحفل الآن.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='certificates.status'&&localEffects.certificateSnapshot){
           const snapshot=localEffects.certificateSnapshot,serials=localEffects.certificateSerials
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-certificate-facts')
+            const mod=inTime(await import('@/lib/campus-certificate-facts'))
             return typeof mod.verifyCampusCertificateFacts==='function'?mod.verifyCampusCertificateFacts(snapshot,localQuery.programId,scope,serials):'unavailable'
           },{denied:'لم تعد صلاحية سجل الشهادات متاحة.',changed:'تغيّرت حالة الشهادة بعد قراءتها؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من حالة الشهادة الآن؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&(invocation.tool.name==='library.search'||invocation.tool.name==='library.explain')&&localEffects.librarySnapshot&&localEffects.libraryQuery){
           const snapshot=localEffects.librarySnapshot,libraryQuery=localEffects.libraryQuery
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-library-facts')
+            const mod=inTime(await import('@/lib/campus-library-facts'))
             return typeof mod.verifyCampusLibraryRead==='function'?mod.verifyCampusLibraryRead(snapshot,libraryQuery,scope):'unavailable'
           },{denied:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.',changed:'تغيّرت صلاحية نشر المادة أو محتواها بعد قراءتها؛ أعد السؤال لأتحقق من المنشور الحالي.',unavailable:'تعذّر التحقق من صلاحية نشر المادة الآن؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='supervisor.notes'&&localEffects.supervisionSnapshot){
           const snapshot=localEffects.supervisionSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-supervision-facts')
+            const mod=inTime(await import('@/lib/campus-supervision-facts'))
             return typeof mod.verifyCampusSupervisionFacts==='function'?mod.verifyCampusSupervisionFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية بيانات الإشراف متاحة.',changed:'تغيّر المشرف أو حالة الإشراف بعد القراءة؛ أعد السؤال لأقرأ السجل المحدث.',unavailable:'تعذّر التحقق من بيانات الإشراف الآن؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&(invocation.tool.name==='program.progress'||invocation.tool.name==='program.units')&&localEffects.studySnapshot){
           const snapshot=localEffects.studySnapshot,includeUnits=localEffects.studyIncludeUnits===true
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-study-facts')
+            const mod=inTime(await import('@/lib/campus-study-facts'))
             return typeof mod.verifyCampusStudyFacts==='function'?mod.verifyCampusStudyFacts(snapshot,localQuery.programId,includeUnits,scope):'unavailable'
           },{denied:'لم تعد صلاحية سجل الدراسة متاحة في هذه الجلسة.',changed:'تغيّرت حالة الانتساب أو التقدم الدراسي بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من سجل الدراسة الآن؛ أعد السؤال.'}))
         }
         if((exactOutcome==='answer'||exactOutcome==='empty')&&invocation.tool.name==='assignments.list'&&localEffects.assignmentSnapshot){
           const snapshot=localEffects.assignmentSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
-            const mod=await import('@/lib/campus-assignment-facts')
+            const mod=inTime(await import('@/lib/campus-assignment-facts'))
             return typeof mod.verifyCampusAssignmentFacts==='function'?mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope):'unavailable'
           },{denied:'لم تعد صلاحية قائمة الواجبات متاحة.',changed:'تغيّرت حالة الانتساب أو الواجبات بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من قائمة الواجبات الآن؛ أعد السؤال.'}))
         }
@@ -1915,11 +2004,11 @@ export async function POST(request: NextRequest) {
               const freshEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
               const freshActions:typeof actions=[]
               const isGrant=invocation.tool.name==='scholarships.offers'
-              const current=isGrant?await (freshPublicGrantContext??=import('@/lib/campus-minimal-binding')
-                .then(m=>m.readCampusMinimalBinding(sessionUser,['scholarships.offers'])).then(m=>m.context)):undefined
+              const current=isGrant?inTime(await (freshPublicGrantContext??=import('@/lib/campus-minimal-binding').then(inTime)
+                .then(m=>m.readCampusMinimalBinding(sessionUser,['scholarships.offers'])).then(m=>m.context))):undefined
               if(isGrant&&current?.grantStatus!=='verified')
                 return [{type:'scholarship_offer',source:'official-public-scholarships',value:'',outcome:'unavailable'}]
-              const freshFacts=await readOfficialOnce(freshEffects,freshActions,current)
+              const freshFacts=inTime(await readOfficialOnce(freshEffects,freshActions,current))
               if(!isGrant&&freshEffects.catalogHasPublishedProgram&&scope.programId)
                 freshActions.push({label:'فتح البرنامج المنشور داخل المقر',href:'/apply?program='+encodeURIComponent(scope.programId)})
               return withActions(freshFacts,freshActions)
@@ -1928,7 +2017,8 @@ export async function POST(request: NextRequest) {
         }
         operationActions.set(JSON.stringify(operation),exactOutcome==='answer'?actions.filter(action=>includeReadAction(action,invocation.tool.name)):[])
         return {outcome:exactOutcome,facts}
-      })
+      }), deadlineMs)
+      if (!results) return timedOut()
       const retrievalFailed=results.some(result=>result.missing.length>0||result.results.some(r=>r.outcome==='unavailable'))
       const agendaReadFailed=results.some(result=>result.results.some(r=>r.operation.tool==='today.tasks'&&r.outcome==='unavailable'))
       const verified:CampusVerifiedClause[]=results.flatMap(result=>{
@@ -1985,8 +2075,8 @@ export async function POST(request: NextRequest) {
       async function revalidatePrivate():Promise<'allowed'|'denied'|'unavailable'>{
         if(!privatePositions.size)return 'allowed'
         try{
-          const {getSessionUserForStatus}=await import('@/lib/auth')
-          const user=await getSessionUserForStatus({propagateLookupFailure:true})
+          const {getSessionUserForStatus}=inTime(await import('@/lib/auth'))
+          const user=inTime(await getSessionUserForStatus({propagateLookupFailure:true}))
           const scopes=[...privatePositions.values()].flat()
           if(!scopes.every(scope=>scope.kind==='public'
             ? !(user&&(user.status!=='ACTIVE'||['ADMIN','SUPERVISOR'].includes(user.role)))
@@ -1997,39 +2087,42 @@ export async function POST(request: NextRequest) {
       async function revalidateLibrary(){
         if(!libraryPositions.size)return new Map<number,CampusLibraryBlock>()
         try{
-          const {accessUser,libraryAllowedForUser}=await import('@/lib/campus-access')
-          const {hasActiveCampusExamLock}=await import('@/lib/campus-library-facts')
-          const actor=await accessUser()
-          const locked=await hasActiveCampusExamLock(actor)
+          const {accessUser,libraryAllowedForUser}=inTime(await import('@/lib/campus-access'))
+          const {hasActiveCampusExamLock}=inTime(await import('@/lib/campus-library-facts'))
+          const actor=inTime(await accessUser())
+          const locked=inTime(await hasActiveCampusExamLock(actor))
           let currentEntitled:Promise<boolean>|undefined
           return await blockedCampusLibraryPositions(libraryPositions,async({scope,entitled})=>{
+            requireTime()
             if(locked)return {outcome:'denied',reason:'مساعدة المكتبة مقفلة أثناء امتحانك الجاري؛ لا أبحث ولا أشرح حتى ينتهي الامتحان.'}
             if((scope.kind==='public'?(actor?.id??null)!==scope.actorId:!campusBoundActorMatches(scope,actor))||
-              entitled&&!await (currentEntitled??=libraryAllowedForUser(actor)))
+              entitled&&!inTime(await (currentEntitled??=libraryAllowedForUser(actor))))
               return {outcome:'denied',reason:'لم تعد صلاحية قراءة المكتبة متاحة في الجلسة الحالية.'}
           })
         }catch{
           return new Map([...libraryPositions.keys()].map(index=>[index,{outcome:'unavailable' as const,reason:'تعذّر التحقق من صلاحية المكتبة الآن.'}]))
         }
       }
-      const beforeComposition=await revalidatePrivate()
-      const libraryBefore=await revalidateLibrary()
+      const beforeComposition=inTime(await bounded(revalidatePrivate))
+      const libraryBefore=await bounded(revalidateLibrary)
       freshPublicGrantContext=undefined
-      const sourceBefore=await blockedCampusSourcePositions(sourcePositions)
+      const sourceBefore=await bounded(() => blockedCampusSourcePositions(sourcePositions, requireTime))
       const authorized=verified.map(part=>{
         const library=libraryBefore.get(part.index),source=sourceBefore.get(part.index)
         const failure=library??source
         const outcome=beforeComposition!=='allowed'&&privatePositions.has(part.index)?beforeComposition:failure?.outcome
         return outcome?{...part,outcome,facts:failure&&outcome===failure.outcome?[{type:library?'library_access':'record_source_unavailable',source:library?'official-library-record':'official-source-guard',outcome,value:failure.reason}]:[],actions:[]}:part
       })
+      requireTime()
       let composed=await composeCampusVerifiedClauses(query,authorized,{askerRole:context.role??null,
         privateValues:privateValues.filter((v):v is string=>!!v&&v.trim().length>=3),deadlineMs})
+      if (Date.now() >= deadlineMs) return timedOut()
       // Re-check exam lock as well as current actor/entitlement after
       // phrasing: a newly started exam cannot restore old excerpts.
-      const beforeDelivery=await revalidatePrivate()
-      const libraryAfter=await revalidateLibrary()
+      const beforeDelivery=await bounded(revalidatePrivate)
+      const libraryAfter=await bounded(revalidateLibrary)
       freshPublicGrantContext=undefined
-      const sourceAfter=await blockedCampusSourcePositions(sourcePositions)
+      const sourceAfter=await bounded(() => blockedCampusSourcePositions(sourcePositions, requireTime))
       if(beforeDelivery!=='allowed'&&beforeComposition==='allowed'||libraryAfter.size||sourceAfter.size){
         const parts=composed.parts.map(part=>{
           const failure=libraryAfter.get(part.index!)??sourceAfter.get(part.index!)
@@ -2044,8 +2137,8 @@ export async function POST(request: NextRequest) {
           (outcome==='denied'?parts.find(part=>part.outcome==='denied'&&part.reason)?.reason:undefined)
         composed={...composed,parts,answer:parts.map(part=>part.answer).join('\n'),source:any?composed.source:'records',outcome,reason}
       }
-      await countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
-        failure:composed.failureReason,agendaReadFailed,retrievalFailed}).catch(()=>null)
+      await bounded(() => countCampus(office,composed.source==='ai'?'ai':'records',{elapsedMs:Date.now()-startedAt,disabled:officeAiDisabled,
+        failure:composed.failureReason,agendaReadFailed,retrievalFailed}).catch(()=>null))
       const {failureReason,displayedExamRefsByClause,...visible}=composed
       // A model result may reorder a list. Only persist the validated
       // displayed facts of exactly one successful, authorized list clause.
@@ -2061,19 +2154,23 @@ export async function POST(request: NextRequest) {
         const index=presentedLists[0].index!,entries=examDisplays.get(index)!
         if(entries.length===1){
           const display=entries[0],ordered=orderDisplayedExamFacts(display.facts,displayedExamRefsByClause![index])
-          if(ordered)issuedReference=await (async()=>{
+          if(ordered)issuedReference=await bounded(() => (async()=>{
             const [{storeCampusExamReference},{makeCampusExamListSnapshot},{db}]=await Promise.all([
               import('@/lib/campus-exam-reference-store'),import('@/lib/campus-exam-conversation'),import('@/lib/db')])
             const snapshot=makeCampusExamListSnapshot(display.scope,ordered)
+            requireTime()
             return snapshot?await storeCampusExamReference(db,snapshot)??undefined:undefined
-          })().catch(()=>undefined)
+          })().catch(()=>undefined))
         }
       }
       const monitorReply=context.admin&&visible.outcome==='answer'?answerCampusQuestion(query,context):undefined
-      return NextResponse.json({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',...(monitorReply?.intent==='monitor'&&monitorReply.hallId?{hallId:monitorReply.hallId}:{}),
+      const gatedCompound = await bounded(() => gateDeliveredLinks({desk:query.desk,intent:'unknown',...visible,actions:[],contextAmbiguous:verified.length!==1||visible.outcome==='clarify',...(monitorReply?.intent==='monitor'&&monitorReply.hallId?{hallId:monitorReply.hallId}:{}),
         ...(recordListVisible?{examReference:null,examReferenceReset:true}:visible.source==='ai'&&presentedLists.length?{examReference:issuedReference??null}:{}),
-        ...(context.admin&&failureReason?{failureReason}:{})},{headers})
+        ...(context.admin&&failureReason?{failureReason}:{})}, !!sessionUser))
+      requireTime()
+      return NextResponse.json(gatedCompound,{headers})
     }
+    requireTime()
     const result = !officeAiDisabled
       ? await composeCampusReply(query, reply, previous, {
           // The current platform AI is only invoked after scoped records.
@@ -2091,19 +2188,20 @@ export async function POST(request: NextRequest) {
           toolExecutor: officialToolReader({query,reply,financeFocus,directorInquiry,focusedStaffInvoices,
             staffInvoiceCompanion,supportTarget,previous,history,procedureActions,effects:readEffects})})
       : {...reply,source:'records',answer:'تعذّر رد ذكاء المقر لأن ذكاء هذا المكتب متوقف في إعدادات الإدارة، فما راح أعطيك ردًا جاهزًا بدل جوابك. فعّل ذكاء المكتب من إعدادات المقر ثم أعد السؤال.'}
+    requireTime()
     agendaReadFailed=readEffects.agendaReadFailed
     financeAccessDenied=readEffects.financeAccessDenied
     if(readEffects.examScope?.programId&&readEffects.examSnapshot){
-      const fresh=await import('@/lib/campus-context').then(m=>m.readCampusExamFacts(readEffects.examScope!.programId!,readEffects.examScope)).catch(()=>({status:'unavailable' as const}))
+      const fresh=await bounded(() => import('@/lib/campus-context').then(inTime).then(m=>m.readCampusExamFacts(readEffects.examScope!.programId!,readEffects.examScope)).catch(()=>({status:'unavailable' as const})))
       if(fresh.status!=='ok'||JSON.stringify(fresh.facts)!==readEffects.examSnapshot)
         return NextResponse.json({desk:query.desk,intent:'unknown',source:'records',outcome:fresh.status==='not_accessible'?'denied':'unavailable',
           answer:'تغيّر سجل الامتحانات أو تعذّر التحقق منه؛ أعد السؤال.',actions:[]},{headers})
     }
     displayedExams=readEffects.displayedExams
-    await countCampus(office,result.source==='ai'?'ai':'records',{
+    await bounded(() => countCampus(office,result.source==='ai'?'ai':'records',{
       elapsedMs: Date.now()-startedAt, disabled: officeAiDisabled,
       failure: 'failureReason' in result ? result.failureReason : undefined, agendaReadFailed,
-    }).catch(()=>null)
+    }).catch(()=>null))
     // Safe failure class only (no question/facts/provider/model/key), and
     // only for the admin who owns the panel settings — it names where the
     // phrasing stopped instead of leaving a bare «تعذّر».
@@ -2117,15 +2215,16 @@ export async function POST(request: NextRequest) {
       // order. Incomplete presented order stores nothing.
       const presented = orderDisplayedExamFacts(displayedExams.facts, displayedExamRefs)
       if (presented) {
-        issuedReference = await (async () => {
+        issuedReference = await bounded(() => (async () => {
           const [{ storeCampusExamReference }, { makeCampusExamListSnapshot }, { db }] = await Promise.all([
             import('@/lib/campus-exam-reference-store'),
             import('@/lib/campus-exam-conversation'),
             import('@/lib/db'),
           ])
           const snapshot = makeCampusExamListSnapshot(displayedExams.scope, presented)
+          requireTime()
           return snapshot ? await storeCampusExamReference(db, snapshot) ?? undefined : undefined
-        })().catch(() => undefined)
+        })().catch(() => undefined))
       }
     }
     // Replace the handle only when a new list was actually shown and
@@ -2148,7 +2247,11 @@ export async function POST(request: NextRequest) {
     } : { ...withProcedure, outcome }
     const contextAmbiguous = requestPlan.clauses.filter(clause => clause.operation !== 'excluded').length > 1 ||
       !requestPlan.complete && campusRequestParts(query.question).length > 1
-    return NextResponse.json({ ...(context.admin && failureReason ? { ...response, failureReason } : response),
+    // Delivery gate: only the role verified now may keep an offered link. The
+    // facts beside a dropped link are delivered unchanged.
+    const gatedResponse = await bounded(() => gateDeliveredLinks(response, !!sessionUser))
+    requireTime()
+    return NextResponse.json({ ...(context.admin && failureReason ? { ...gatedResponse, failureReason } : gatedResponse),
       ...(contextAmbiguous ? { contextAmbiguous: true } : {}),
       ...(issuedReference ? { examReference: issuedReference }
         : shownUnpinnable ? { examReference: null } : {}) }, { headers })

@@ -3422,7 +3422,11 @@ export async function composeCampusVerifiedClauses(
     // A malformed answer does not grant another campus provider call.
     // This leaves authoritative records visible as an explicitly marked
     // fallback; the caller revalidates the source before delivery.
-    const checked=await generate(specs)
+    const { campusChatBudget, CAMPUS_CHAT_ATTEMPTS } = await import('./campus-chat-budget')
+    const exhausted = (campusChatBudget()?.attempts ?? 0) >= CAMPUS_CHAT_ATTEMPTS
+    const checked = exhausted
+      ? verifyCampusClauseDocument('',nonce,specs,validate)
+      : await generate(specs)
     for(const part of checked){
       const clause=byIndex.get(part.index)!
       if(part.outcome==='answer'){
@@ -3437,8 +3441,8 @@ export async function composeCampusVerifiedClauses(
         parts.set(part.index,{index:part.index,outcome:'clarify',answer:absent.clarify,actions:[]})
       }else parts.set(part.index,part.outcome==='answer'
         ? {index:part.index,outcome:'answer',answer:[stripMachineLabels(part.maskedText,clause.facts).replace(/\{\{F\d+\}\}/g,token=>values.get(token)!),...clause.facts.filter(f=>f.outcome&&f.outcome!=='answer').map(f=>f.value)].join('؛ '),actions:[...clause.actions,...(selected?.actions??[])]}
-        : {index:part.index,outcome:'unavailable',recordFallback:true,reason:failureReason==='provider_timeout'||failureReason==='campus_deadline'?'composition_timeout':'composition_rejected',answer:[formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value),...(groups?.size?[absent.clarify]:[])].join('\n'),actions:[...clause.actions]})
-      if(part.outcome!=='answer')failureReason??='token_rejected'
+        : {index:part.index,outcome:'unavailable',recordFallback:true,reason:exhausted?'temporarily_unavailable':failureReason==='provider_timeout'||failureReason==='campus_deadline'?'composition_timeout':'composition_rejected',answer:[exhausted?'بلغ الطلب حد المحاولات المتاحة للصياغة.':formulationFailure,'المعلومات التالية من السجل الرسمي، وليست جوابًا مصاغًا بالذكاء:',...clause.facts.filter(f=>!!f.value.trim()).map(f=>f.value),...(groups?.size?[absent.clarify]:[])].join('\n'),actions:[...clause.actions]})
+      if(!exhausted&&part.outcome!=='answer')failureReason??='token_rejected'
     }
     if(failureReason)logCampusReplyFailure(failureReason)
   }

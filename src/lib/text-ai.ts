@@ -1,3 +1,4 @@
+import { campusChatBudget, CAMPUS_CHAT_ATTEMPTS } from './campus-chat-budget'
 import { createHash, randomUUID } from 'crypto'
 import { readLocalQuotaHeadroom } from './ai-quota-headroom-adapter'
 import { createDeclaredQuotaDispatch, LocalQuotaAdmissionDenied, localQuotaClaims, localQuotaTokenReservation, type QuotaDispatch } from './ai-quota-admission'
@@ -5490,6 +5491,20 @@ function autoProbeCostTier(s: Settings, provider: ConcreteProvider, model: strin
 export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
+  const requestBudget = !visionCall && (opts.purpose ?? 'CHAT') === 'CHAT' &&
+    (opts.taskLevel ?? 'GENERAL') === 'GENERAL' && !opts.skipAutoSelection
+    ? campusChatBudget() : undefined
+  if (requestBudget) {
+    // Declarations bind the request even when this stage never visits the provider.
+    for (const [provider, cap] of Object.entries(opts.maxProviderModels ?? {})) {
+      if (typeof cap === 'number' && Number.isFinite(cap) && cap > 0)
+        requestBudget.limits.set(provider, Math.min(requestBudget.limits.get(provider) ?? Infinity, Math.floor(cap)))
+    }
+    const deadlineMs = Math.min(requestBudget.deadlineMs,
+      Number.isFinite(opts.deadlineMs) ? Number(opts.deadlineMs) : Infinity)
+    if (Date.now() >= deadlineMs) throw deadlineExceeded()
+    opts = { ...opts, deadlineMs }
+  }
   const effectiveOpts = visionCall ? { ...opts, attachments, purpose: opts.purpose || 'VISION', deadlineMs: opts.deadlineMs || Date.now() + VISION_ATTEMPT_TIMEOUT_MS } : opts
   const preserveDbError = effectiveOpts.preserveDbSettingsConnectionError === true
   const baseSettings = await settings(preserveDbError)
@@ -5854,7 +5869,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       }catch{/* An optional ordering hint never gates admission. */}finally{if(timer)clearTimeout(timer)}
     }
   }
-  const buildAutoBatches = (hint?:AutoBatchHeadroom)=>autoBatches(providers,autoResolution.autoCandidates,s.paidUsageMode,taskLevel==='ACADEMIC_CRITICAL',usableSticky,boundedAutoChat?1:3,hint)
+  const buildAutoBatches = (hint?:AutoBatchHeadroom)=>autoBatches(providers,autoResolution.autoCandidates,s.paidUsageMode,taskLevel==='ACADEMIC_CRITICAL',usableSticky,boundedAutoChat?1:3,hint,!!requestBudget && boundedAutoChat)
   const batches = autoResolution.autoOverride ? (()=>{
     if(!headroom)return buildAutoBatches()
     try{return buildAutoBatches(headroom)}catch{return buildAutoBatches()}
@@ -5862,17 +5877,18 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const readyUntil = autoResolution.autoOverride
     ? new Map(autoResolution.autoCandidates.filter(c => c.costTier === 'paid').map(c => [readinessKey(c), c.readiness?.until]))
     : null
-  const spentSlots = new Map<ConcreteProvider, number>()
-  const stoppedProvidersThisRequest = new Set<ConcreteProvider>()
-  const stoppedPoolsThisRequest: QuotaGroup[] = []
+  const shared = boundedAutoChat ? requestBudget : undefined
+  const spentSlots = shared?.spent ?? new Map<string, number>()
+  const stoppedProvidersThisRequest = shared?.stopped ?? new Set<string>()
+  const stoppedPoolsThisRequest: QuotaGroup[] = shared?.pools ?? []
   // Count dispatch slots including the existing single JSON repair. A
   // bounded CHAT request cannot burn the catalog in one rapid failure run.
   // Other task-specific/manual policies stay unchanged.
-  const maxChatAttempts = 20
-  let chatRouteAttempts = 0
+  const maxChatAttempts = CAMPUS_CHAT_ATTEMPTS
+  const counter = shared ?? { attempts: 0 }
   const consumeChatAttempt = boundedAutoChat ? () => {
-    if (chatRouteAttempts >= maxChatAttempts) throw new ChatAttemptLimitError('CHAT_ROUTE_ATTEMPT_LIMIT')
-    chatRouteAttempts++
+    if (counter.attempts >= maxChatAttempts) throw new ChatAttemptLimitError('CHAT_ROUTE_ATTEMPT_LIMIT')
+    counter.attempts++
   } : undefined
   batchLoop: for (const [batchIndex, batch] of batches.entries()) {
     const { provider } = batch
@@ -5946,7 +5962,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const nvidia = provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
       const limit = effectiveOpts.maxProviderModels?.[provider] ?? (nvidia ? NVIDIA_OPENAI_COMPAT_MODEL_LIMIT : 0)
       const used = spentSlots.get(provider) || 0
-      if (limit > 0) models = models.slice(0, Math.max(0, limit - used))
+      const cap = Math.min(shared?.limits.get(provider) ?? Infinity, limit > 0 ? limit : Infinity)
+      if (Number.isFinite(cap)) {
+        shared?.limits.set(provider, cap)
+        models = models.slice(0, Math.max(0, cap - used))
+      }
     }
     if (isVerifierCall(effectiveOpts) && candidateModels.length > 0 && models.length === 0) onlySameFamilyModelsExcluded = true
     if (!models.length) noteSkip(provider, '-', candidateModels.length ? 'ALL_MODELS_SKIPPED' : 'NO_MODELS')
@@ -6061,7 +6081,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           noteSkip(provider, model, 'PAID_BLOCKED')
           continue
         }
-        if (boundedAutoChat && chatRouteAttempts >= maxChatAttempts) {
+        if (boundedAutoChat && counter.attempts >= maxChatAttempts) {
           noteSkip(provider, model, 'CHAT_ROUTE_ATTEMPT_LIMIT')
           errors.push('CHAT_ROUTE_ATTEMPT_LIMIT')
           nonWaitFailure = true

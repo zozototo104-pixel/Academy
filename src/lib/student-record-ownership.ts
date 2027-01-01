@@ -8,13 +8,9 @@ type StudentLike = {
   emailVerifiedAt?: Date | string | null
 }
 
-export function normalizedEmail(value?: string | null) {
-  return String(value || '').trim().toLowerCase()
-}
+import { normalizedEmail, isVerifiedStudentFields as isVerifiedStudent } from './campus-role-fields'
 
-export function isVerifiedStudent(user: StudentLike | null | undefined) {
-  return !!user && user.role === 'STUDENT' && !!user.emailVerifiedAt && !!normalizedEmail(user.email)
-}
+export { normalizedEmail, isVerifiedStudent }
 
 export function studentAdmissionOwnershipWhere(user: StudentLike) {
   return {

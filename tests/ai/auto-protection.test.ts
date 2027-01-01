@@ -735,3 +735,98 @@ test('explicit account allowance takes priority only in bounded CHAT and admin c
     expect(textAi.accountRateLimitStopMessage({provider:'FIXTURE',model,message:perModel,status:429})).toBeNull()
   }
 })
+
+const { withCampusChatBudget } = await import('../../src/lib/campus-chat-budget')
+
+test('campus budget: exhaust eligible free before unknown, preserve paid gates', () => {
+  const now = Date.now()
+  const readiness = { state: 'READY' as const, source: 'task' as const, at: now - 100, until: now + 60000 }
+  const rows: import('../../src/lib/ai-auto-mode').AutoCandidate[] = [
+    { provider: 'GROQ', model: 'f1', costTier: 'free' as const, readiness },
+    { provider: 'GROQ', model: 'f2', costTier: 'free' as const, readiness },
+    { provider: 'OPENAI', model: 'u', costTier: 'unknown' as const, readiness, availability: 'worked' as const },
+    { provider: 'OPENAI', model: 'p', costTier: 'paid' as const, readiness },
+  ]
+  const order = (critical: boolean) => autoMode.autoBatches(['OPENAI','GROQ'], rows,
+    critical ? 'critical_first' : 'off', critical, null, 1, undefined, true).flatMap(b => b.models)
+  console.log('order', order(false))
+  expect(order(true)[0]).toBe('p')
+  expect(order(false)).toEqual(['f1','f2','u'])
+  delete rows[2].availability
+  expect(order(false)).toEqual(['f1','f2','u'])
+})
+
+function stageFixture(successAt: number) {
+  process.env.GROQ_API_KEY = 'gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_TEXT_PROVIDER','GROQ')
+  values.set('AI_PAID_USAGE_MODE','off')
+  setRanking('CHAT', Array.from({length:24},(_,i)=>({provider:'GROQ',model:'llama-fixture-'+i})))
+  let sends = 0
+  globalThis.fetch = mock(async () => jsonResponse({choices:[{message:{
+    content: ++sends === successAt ? '{"ok":true}' : 'not json',
+  }}]})) as any
+  const stage = () => textAi.textAiCompleteJson({ system:'fixture', history:[{role:'user',text:'synthetic'}],
+    purpose:'CHAT', deadlineMs:Date.now()+80000 })
+  return { stage, count: () => sends }
+}
+
+test('campus budget: review and JSON repair share remaining slot', async () => {
+  const {stage, count} = stageFixture(19)
+  await withCampusChatBudget(Date.now()+80000, async () => {
+    expect(JSON.parse(await stage())).toEqual({ok:true})
+    expect(count()).toBe(19)
+    await expect(stage()).rejects.toThrow()
+    console.log('total sends', count())
+    expect(count()).toBe(20)
+    await expect(stage()).rejects.toThrow()
+    expect(count()).toBe(20)
+  })
+})
+
+test('campus budget: later stage cannot extend deadline, next request independent', async () => {
+  const {stage, count} = stageFixture(1)
+  await withCampusChatBudget(Date.now()-1, async () => {
+    await stage().catch(()=>null)
+    console.log('expired sends', count())
+    expect(count()).toBe(0)
+  })
+  await withCampusChatBudget(Date.now()+80000, stage)
+  expect(count()).toBe(1)
+})
+
+test('campus budget: explicit stop survives stage transition', async () => {
+  process.env.OPENAI_API_KEY='sk-test-key'
+  process.env.GROQ_API_KEY='gsk-test-key'
+  values.set('AI_AUTO_MODE_ENABLED','1')
+  values.set('AI_PAID_USAGE_MODE','off')
+  values.set('AI_TEXT_PROVIDER','OPENAI')
+  values.set('AI_PROVIDER_FALLBACK_ORDER','OPENAI,GROQ')
+  const first='gpt-4o-mini', second='gpt-4.1-mini', backup='llama-3.3-70b-versatile'
+  setRanking('CHAT',[{provider:'OPENAI',model:first},{provider:'OPENAI',model:second},{provider:'GROQ',model:backup}])
+  const sent:string[]=[]
+  globalThis.fetch=mock(async(url:string,init?:RequestInit)=>{
+    if (!String(url).endsWith('/chat/completions')&&!String(url).endsWith('/responses')) throw new Error('unexpected mock URL '+String(url))
+    sent.push(JSON.parse(String(init?.body)).model)
+    if (String(url).includes('api.openai.com')) return new Response(JSON.stringify({error:{message:'Rate limit',code:'rate_limit_exceeded'}}),{status:429,headers:{'Content-Type':'application/json','x-should-retry':'false','retry-after':'5'}})
+    return jsonResponse({choices:[{message:{content:'{"ok":true}'}}]})
+  }) as any
+  const stage = () => textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],purpose:'CHAT',deadlineMs:Date.now()+80000})
+  await withCampusChatBudget(Date.now()+80000, async () => {
+    await stage()
+    await stage()
+  })
+  console.log('stop trace', sent)
+  expect(sent).toEqual([first,backup,backup])
+})
+
+test('campus budget: provider limit persists even when later stage omits it', async () => {
+  const {stage, count} = stageFixture(1)
+  await withCampusChatBudget(Date.now()+80000, async () => {
+    await textAi.textAiCompleteJson({system:'fixture',history:[{role:'user',text:'synthetic'}],
+      purpose:'CHAT',deadlineMs:Date.now()+80000,maxProviderModels:{GROQ:1}})
+    await stage().catch(()=>null)
+    console.log('provider sends', count())
+    expect(count()).toBe(1)
+  })
+})

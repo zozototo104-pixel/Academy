@@ -1618,3 +1618,33 @@ test('a genuine full provider timeout with caller time remaining still cools onl
     expect(sent).toEqual([model,sibling])
   } finally {setSystemTime()}
 })
+
+test('campus budget: eligible free reserve precedes unknown', async () => {
+  configureTwoProviders()
+  values.set('AI_AUTO_MODE_ENABLED', '1')
+  const first = 'llama-3.3-70b-versatile'
+  const reserve = 'openai/gpt-oss-120b'
+  const alternate = 'gemini-3.5-flash-lite'
+  values.set('AI_AUTO_RANKING:CHAT', JSON.stringify([
+    { provider: 'GROQ', model: first, costTier: 'free', costEvidence: 'zero_price' },
+    { provider: 'GROQ', model: reserve, costTier: 'free', costEvidence: 'zero_price' },
+    { provider: 'GEMINI', model: alternate },
+  ]))
+  values.set(`AI_AUTO_READINESS:GROQ:${first}`, readyFixture('gsk-test-key'))
+  values.set(`AI_AUTO_READINESS:GEMINI:${alternate}`, readyFixture('test-gemini-key'))
+  const sent: string[] = []
+  globalThis.fetch = mock(async (url: string, init?: RequestInit) => {
+    if (String(url).includes(':generateContent')) {
+      sent.push(alternate)
+      return jsonResponse({ candidates: [{ content: { parts: [{ text: '{"answer":"alternate"}' }] } }] })
+    }
+    const model = JSON.parse(String(init?.body)).model
+    sent.push(model)
+    if (model === first) return jsonResponse({ choices: [{ message: { content: '' } }] })
+    return jsonResponse({ choices: [{ message: { content: '{"answer":"untested"}' } }] })
+  }) as any
+  const {withCampusChatBudget} = await import('../../src/lib/campus-chat-budget')
+  const result = await withCampusChatBudget(Date.now()+32000, () => textAi.textAiCompleteJson({ system: 'fixture', history: [{ role: 'user', text: 'synthetic question' }], purpose: 'CHAT', deadlineMs: Date.now() + 32000, skipModelOnEmptyOrOversized: true }))
+  expect(JSON.parse(result)).toEqual({ answer: 'untested' })
+  expect(sent).toEqual([first, reserve])
+})

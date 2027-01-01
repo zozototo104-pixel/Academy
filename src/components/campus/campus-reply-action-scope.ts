@@ -2,7 +2,7 @@ import { isCampusPlanHref } from '../../lib/campus-dialogue-contract'
 import type { CampusContext } from '../../lib/campus-context'
 import { isAllowedCampusServiceHref } from '../../lib/campus-dialogue-actions'
 
-const STUDENT_ONLY_PATH = /^\/(?:dashboard(?:\/program\/|$)|campus\/(?:work|lectures)\/|campus\/counter\/(?:payments|certs|cohorts|researcher|thesis)(?:\/|$)|exam\/|unit\/)/
+import { roleAllowsDeliveredHref, type CampusFreshAccountState } from '../../lib/campus-delivered-href-role'
 
 // The server and each official destination remain the authority. At click
 // time, reject a previously offered academic link if its route is unapproved,
@@ -17,8 +17,9 @@ export function campusReplyActionScopeUnchanged(href: string, before: CampusCont
   if (url.origin !== 'https://campus.invalid') return false
   if ((url.pathname === '/admin' || url.pathname === '/campus/counter/admin') && role !== 'ADMIN') return false
   if ((url.pathname === '/supervisor' || url.pathname === '/campus/counter/supervisor' || href === '/campus#office') && role !== 'SUPERVISOR') return false
-  if (url.pathname === '/apply' && url.searchParams.has('program') && ['ADMIN', 'SUPERVISOR', 'DISABLED'].includes(role)) return false
-  if (STUDENT_ONLY_PATH.test(url.pathname) && role !== 'STUDENT') return false
+  // One shared rule with the server's delivery pass, never a second copy.
+  const accountState: CampusFreshAccountState = role === 'DISABLED' ? 'inactive' : 'active'
+  if (!roleAllowsDeliveredHref(href, role, accountState)) return false
   if (planProgramId !== undefined && !isCampusPlanHref(href)) return false
   if (isCampusPlanHref(href)) {
     const linked = before.cards.filter(card => card.href === href && card.programId)

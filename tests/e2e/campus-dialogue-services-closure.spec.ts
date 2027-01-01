@@ -511,6 +511,10 @@ test.describe.serial('Phase 2 — Official Service Handoff from Campus Dialogue 
     expect(await db.admissionApplication.count()).toBe(beforeApps)
 
     // Reopen Reception dialogue if guest useVisitData revoked on service return (documented for Codex King)
+    // The account guard temporarily hides both surfaces on service return.
+    await page.getByLabel('سؤال للدليل', { exact: true })
+      .or(page.getByRole('button', { name: /مسؤولة الاستقبال/ }))
+      .first().waitFor({ state: 'visible' })
     if (!(await page.getByLabel('سؤال للدليل', { exact: true }).isVisible())) {
       await page.getByRole('button', { name: /مسؤولة الاستقبال/ }).first().click()
       await page.getByRole('tab', { name: 'المحادثة', exact: true }).click()
@@ -533,6 +537,10 @@ test.describe.serial('Phase 2 — Official Service Handoff from Campus Dialogue 
     await modal.getByRole('button', { name: 'العودة للمقر' }).click()
     await expect(modal).toHaveCount(0)
     expect(new URL(page.url()).pathname).toBe('/campus')
+    // The account guard temporarily hides both surfaces on service return.
+    await page.getByLabel('سؤال للدليل', { exact: true })
+      .or(page.getByRole('button', { name: /مسؤولة الاستقبال/ }))
+      .first().waitFor({ state: 'visible' })
     if (!(await page.getByLabel('سؤال للدليل', { exact: true }).isVisible())) {
       await page.getByRole('button', { name: /مسؤولة الاستقبال/ }).first().click()
       await page.getByRole('tab', { name: 'المحادثة', exact: true }).click()
@@ -596,10 +604,12 @@ test.describe.serial('Phase 2 — Official Service Handoff from Campus Dialogue 
       await expect(log.getByRole('link', { name: forbiddenLabel })).toHaveCount(0)
       await expect(log.getByRole('button', { name: forbiddenLabel })).toHaveCount(0)
     }
-    // Non-public route clicked by GUEST must be blocked with notice and zero modal
-    await log.getByRole('link', { name: 'مالية غير مصرحة للزائر' }).click()
+    // Private finance must be absent for guests, even in an injected reply.
+    await expect(log.getByRole('link', { name: 'مالية غير مصرحة للزائر' })).toHaveCount(0)
+    await expect(log.getByRole('button', { name: 'مالية غير مصرحة للزائر' })).toHaveCount(0)
     await expect(modal).toHaveCount(0)
-    await expect(log).toContainText('هذه الخدمة تحتاج تسجيل الدخول بحساب موثّق.')
+    expect(await db.admissionApplication.count()).toBe(beforeApps)
+    expect(await db.paymentProof.count()).toBe(0)
     await page.unroute('**/api/campus/talk')
   })
 

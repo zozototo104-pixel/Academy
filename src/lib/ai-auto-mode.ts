@@ -149,6 +149,7 @@ export function autoBatches<P extends string>(
   sticky?: { provider: string; model: string; at?: number } | null,
   firstPassModels = 3,
   headroom?: AutoBatchHeadroom,
+  campusFreeFirst = false,
 ) {
   const batches: { provider: P; tier: AutoTier; models: string[] }[] = []
   const order = autoTierOrder(mode, critical)
@@ -252,6 +253,13 @@ export function autoBatches<P extends string>(
       if (last?.provider === provider && last.tier === item.tier) last.models.push(item.model)
       else rotated.push({ provider, tier: item.tier, models: [item.model] })
     }
+    // Stable partition after the final provider rotation: evidence and
+    // headroom order peers, never promote an unknown trial above free.
+    if (campusFreeFirst && !critical) return [
+      ...rotated.filter(b => b.tier === 'free'),
+      ...rotated.filter(b => b.tier === 'unknown'),
+      ...paid,
+    ]
     return order[0] === 'paid' ? [...paid, ...rotated] : [...rotated, ...paid]
   }
   return batches

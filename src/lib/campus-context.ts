@@ -27,7 +27,7 @@ import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-re
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { db } from '@/lib/db'
 import { getSessionUserForStatus } from '@/lib/auth'
-import { shouldRequireEmailVerification } from '@/lib/email-verification'
+import { effectiveCampusRole } from './campus-role-fields'
 import { isVerifiedStudent, studentAdmissionOwnershipWhere, studentPaymentOwnershipWhere } from '@/lib/student-record-ownership'
 import { excludeTrainerPayments } from '@/lib/trainer-portal-scope'
 import { isGenericAllSpecializationsProgram } from '@/lib/program-tracks'
@@ -375,8 +375,9 @@ export async function readCampusContext(selectedProgramId?: string, includeExams
         : 'حدّد ما تريد مراجعته ضمن نطاق إشرافك، مثل لقاءاتك أو التماسات طلابك أو تقدمهم.' }
   }
   if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) {
-    const role = !user ? 'GUEST' : user.status !== 'ACTIVE' ? 'DISABLED' :
-      user.role === 'VISITOR' && !shouldRequireEmailVerification(user) ? 'VISITOR' : 'UNVERIFIED'
+    const effective = effectiveCampusRole(user)
+    // The doors keep their previous reading of an unknown raw role.
+    const role = effective === 'UNKNOWN' ? 'UNVERIFIED' : effective
     // Claimed meeting invitations belong to the verified visitor's account, not to an enrolment.
     const personalMeetings = user && role === 'VISITOR'
       ? await readPersonalMeetingSchedule(user.id, new Date(), new Intl.DateTimeFormat('ar', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Gaza' }))

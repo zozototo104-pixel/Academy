@@ -27,11 +27,9 @@ export function emailVerificationUrl(_req: NextRequest, token: string) {
   return url.toString()
 }
 
-export function shouldRequireEmailVerification(user: { role?: string | null; emailVerifiedAt?: Date | string | null }) {
-  const role = String(user.role || 'STUDENT')
-  // الاستثناء لدعوة الاجتماع يُفحص عند تسجيل الضيف أو دخوله، لا حسب الدور وحده.
-  return (role === 'STUDENT' || role === 'VISITOR') && !user.emailVerifiedAt
-}
+import { shouldRequireEmailVerificationFields as shouldRequireEmailVerification } from './campus-role-fields'
+
+export { shouldRequireEmailVerification }
 
 export function shouldIssueNewVerification(user: { emailVerificationSentAt?: Date | string | null; emailVerificationExpiresAt?: Date | string | null }) {
   const sentAt = user.emailVerificationSentAt ? new Date(user.emailVerificationSentAt).getTime() : 0

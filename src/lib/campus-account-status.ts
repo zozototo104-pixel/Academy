@@ -1,6 +1,6 @@
 import {getSessionUserForStatus} from './auth'
-import {isVerifiedStudent,studentAdmissionOwnershipWhere} from './student-record-ownership'
-import {shouldRequireEmailVerification} from './email-verification'
+import {studentAdmissionOwnershipWhere} from './student-record-ownership'
+import {effectiveCampusRole} from './campus-role-fields'
 import {campusActorEmailDigest,campusBoundActorMatches,type CampusBoundScope,type CampusReadBinding} from './campus-read-binding'
 import type {CampusContext,CampusProgram} from './campus-context'
 import type {CampusTypedFact} from './campus-agent'
@@ -19,8 +19,9 @@ type AccountRead={status:'allowed';facts:CampusTypedFact[];context:CampusContext
 async function readAccountSnapshot(scope?:CampusBoundScope,focus?:CampusAccountContextFocus,expectedActor?:Pick<CampusReadBinding,'actorId'|'role'|'actorEmailDigest'>):Promise<AccountRead>{
  try{
    const user=await getSessionUserForStatus({propagateLookupFailure:true})
-   const role=!user?'GUEST':user.status!=='ACTIVE'?'DISABLED':user.role==='VISITOR'&&!shouldRequireEmailVerification(user)?'VISITOR':
-     user.role==='ADMIN'||user.role==='SUPERVISOR'||isVerifiedStudent(user)?user.role:'UNVERIFIED'
+   const effective=effectiveCampusRole(user)
+   // A raw role outside the known set keeps the door's previous reading.
+   const role=effective==='UNKNOWN'?'UNVERIFIED':effective
    if(expectedActor&&(role!==expectedActor.role||(user?.id??null)!==expectedActor.actorId||expectedActor.actorEmailDigest!==undefined&&(!user?.email||campusActorEmailDigest(user.email)!==expectedActor.actorEmailDigest)))return {status:'denied'}
    if(scope&&(role!==scope.role||(user?.id??null)!==scope.actorId))return {status:'denied'}
    if(scope&&scope.kind!=='public'&&!campusBoundActorMatches(scope,user))return {status:'denied'}
