@@ -1,4 +1,5 @@
 import { isCampusProgrammeRef, type CampusProgrammeRef } from './campus-dialogue-programme-scope'
+import type { CampusAssignmentParameters } from './campus-assignment-projection'
 
 export type CampusAcademicParameterService =
   | 'program.progress'
@@ -14,6 +15,7 @@ export type CampusTranscriptFocus = 'summary' | 'grade' | 'status'
 export type CampusAccountContextFocus = 'identity' | 'programs' | 'study_state' | 'waiting_duration'
 
 export type CampusAcademicParameters =
+  | CampusAssignmentParameters
   | { service: 'program.progress'; programmeRef?: CampusProgrammeRef }
   | { service: 'program.units'; semester: CampusUnitSemesterFilter; status: CampusUnitStatusFilter; programmeRef?: CampusProgrammeRef }
   | { service: 'training.plan'; section: CampusTrainingSection; programmeRef: CampusProgrammeRef }

@@ -35,6 +35,7 @@ import { campusCohortLaunchFact } from '@/lib/campus-cohort-launch'
 import { readCampusFactSection, safeCampusSourceResult } from '@/lib/campus-source-outcomes'
 import { campusDirectorInquiry, campusFinanceFocus } from '@/lib/campus-intents'
 import { countCampus, deskProfile } from '@/lib/campus-hub'
+import { assignmentWindowFromText, type CampusAssignmentParameters } from '@/lib/campus-assignment-projection'
 import { adminTransactionsToTypedFacts, admissionFactsToTypedFacts, bareAmountFollowUp, catalogFactsToTypedFacts, catalogFocusCategories, catalogFocusTitles, assignmentFactsToTypedFacts, certificateFactsToTypedFacts, composeCampusReply, directorCaseToTypedFacts, directorStatusToTypedFacts, examFactsToTypedFacts, financeFactsToTypedFacts, installmentFactsToTypedFacts, lectureFactsToTypedFacts, libraryToTypedFacts, meetingFactsToTypedFacts, meetingKindForQuestion, orderDisplayedExamFacts, reviewsToTypedFacts, scholarshipFactsToTypedFacts, staffInvoiceCountPair, staffInvoiceOnly, studyFactsToTypedFacts, supervisorStudentsToTypedFacts, supervisionFactsToTypedFacts, supportFactsToTypedFacts, thesisFactsToTypedFacts, typedFactsFromAuthorizedReply } from '@/lib/campus-agent'
 import { CAMPUS_DIALOGUE_REQUEST_TIMEOUT_MS, campusUnderstandingDeadlineMs } from '@/lib/campus-reply-timeout'
 import { NextRequest, NextResponse } from 'next/server'
@@ -802,6 +803,8 @@ async function handleTalk(request: NextRequest, startedAt: number, deadlineMs: n
       studySnapshot?:string
       studyIncludeUnits?:boolean
       assignmentSnapshot?:string
+      assignmentReferenceAt?:string
+      assignmentParameters?:CampusAssignmentParameters
       catalogHasPublishedProgram?:boolean
     }
     const readEffects:OfficialReadEffects={agendaReadFailed:false,financeAccessDenied:false,displayedExams:undefined}
@@ -1072,9 +1075,19 @@ async function handleTalk(request: NextRequest, startedAt: number, deadlineMs: n
         : []
       const assignmentFacts = wantsAssignments
         ? inTime(await readCampusFactSection('assignments', async () => {
+            const assignmentParameters=academicParameters?.service==='assignments.list'
+              ?academicParameters:boundScope&&plan.strictSource?assignmentWindowFromText(query.question):undefined
+            if(assignmentParameters)effects.assignmentParameters=assignmentParameters
             const read = inTime(await import('@/lib/campus-assignment-facts').then(inTime)
-              .then(m => m.readCampusAssignmentFacts(query.programId,boundScope)))
-            if (read.status === 'ok') effects.assignmentSnapshot = JSON.stringify(read.assignments)
+              .then(m => assignmentParameters
+                ? m.readCampusAssignmentFacts(query.programId,boundScope,assignmentParameters)
+                : m.readCampusAssignmentFacts(query.programId,boundScope)))
+            if (read.status === 'ok') {
+              effects.assignmentSnapshot=read.projection
+                ? JSON.stringify({scope:read.scope,truncated:read.truncated,assignments:read.assignments,projection:read.projection})
+                : JSON.stringify(read.assignments)
+              if(read.projection) effects.assignmentReferenceAt=read.projection.referenceAt
+            }
             return assignmentFactsToTypedFacts(read, plan)
           }))
         : []
@@ -1966,7 +1979,10 @@ async function handleTalk(request: NextRequest, startedAt: number, deadlineMs: n
           const snapshot=localEffects.assignmentSnapshot
           registerCampusSourceGuard(sourcePositions,orderedPlan.clauses,operation,campusVerifierGuard(async()=>{
             const mod=inTime(await import('@/lib/campus-assignment-facts'))
-            return typeof mod.verifyCampusAssignmentFacts==='function'?mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope):'unavailable'
+            if(typeof mod.verifyCampusAssignmentFacts!=='function')return 'unavailable'
+            return localEffects.assignmentParameters
+              ? mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope,localEffects.assignmentParameters,localEffects.assignmentReferenceAt)
+              : mod.verifyCampusAssignmentFacts(snapshot,localQuery.programId,scope)
           },{denied:'لم تعد صلاحية قائمة الواجبات متاحة.',changed:'تغيّرت حالة الانتساب أو الواجبات بعد القراءة؛ أعد السؤال لأقرأ الحالة المحدثة.',unavailable:'تعذّر التحقق من قائمة الواجبات الآن؛ أعد السؤال.'}))
         }
         // Service navigation belongs to this successful source only.

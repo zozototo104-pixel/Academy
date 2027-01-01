@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto'
+import type { AssignmentProjection } from './campus-assignment-projection'
 import {campusClauseFrame,verifyCampusClauseDocument,type CampusClauseSlots} from './campus-clause-phrasing'
 import { campusSupportTarget } from './campus-support-target'
 import { describeCampusDefense, type CampusDefenseFact } from './campus-defense-fact'
@@ -1543,7 +1544,7 @@ export function catalogFactsToTypedFacts(
 // submission or a revision request never by itself promises that the
 // student can submit or resubmit, and a status question submits nothing.
 export type CampusAssignmentRead =
-  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; assignments: readonly {
+  | { status: 'ok'; scope: 'account' | 'program'; truncated: boolean; projection?: AssignmentProjection; assignments: readonly {
       programTitle: string; title: string | null; semester: number
       opensAt: string | null; dueAt: string | null
       submissionStatus: 'NO_SUBMISSION' | 'SUBMITTED' | 'GRADED' | 'NEEDS_REVISION' | 'UNKNOWN' }[] }
@@ -1584,6 +1585,37 @@ export function assignmentFactsToTypedFacts(
     const due = assignment.title && assignment.dueAt
       ? '؛ موعد التسليم المسجل ' + date.format(new Date(assignment.dueAt)) : ''
     return head + (statusAr[assignment.submissionStatus] ?? statusAr.UNKNOWN) + opens + due
+  }
+  if (read.projection) {
+    const p=read.projection
+    const state=p.state==='unsubmitted'?'الواجبات التي لا يظهر لها تسليم مسجل':p.state==='needs_revision'?'الواجبات ذات طلب تعديل مسجل':'الواجبات المسجلة'
+    const range=p.toDay?'من '+p.fromDay+' إلى '+p.toDay+' (بتوقيت غزة)':'ابتداءً من وقت السؤال في '+p.fromDay+' (بتوقيت غزة)'
+    const parts:string[]=[]
+    if(p.focus==='due_range'){
+      parts.push(p.matches.length
+        ? 'في نطاق المواعيد '+range+'، '+(p.complete?'عدد ':'عدد ما ظهر من ')+state+' المطابقة: '+p.matchCount
+        : p.complete?'لا يظهر موعد تسليم مسجل لـ'+state+' في النطاق '+range
+          :'لا تظهر مواعيد مطابقة في البيانات المرئية '+range+'؛ لا يمكن الجزم بالغياب في السجل كله')
+      parts.push(...p.matches.map(describe))
+      if(p.matchesTruncated)parts.push('عُرضت بعض النتائج فقط من هذا العدد.')
+      if(p.nearestAfter&&!p.matches.length){
+        parts.push(p.nearest.length
+          ? (p.complete?'أقرب موعد مسجل بعد هذا النطاق: ':'أقرب موعد ظاهر بعد هذا النطاق، وليس حكمًا على السجل كله: ')
+          : p.complete?'لا يظهر موعد تسليم لاحق مسجل لهذه الحالة.':'تعذّر تحديد أقرب موعد لاحق بصورة مؤكدة من البيانات المرئية.')
+        parts.push(...p.nearest.map(describe))
+        if(p.nearestTruncated)parts.push('توجد نتائج أخرى لها نفس الموعد لم تُعرض هنا.')
+      }
+    }else{
+      parts.push(p.matches.length
+        ? (p.complete?'أقرب موعد تسليم مسجل لـ':'أقرب موعد تسليم ظاهر لـ')+state+' '+range
+        : p.complete?'لا يظهر موعد تسليم لاحق مسجل لـ'+state+' '+range
+          :'لا يمكن تحديد أقرب موعد تسليم بصورة مؤكدة من البيانات المرئية.')
+      parts.push(...p.matches.map(describe))
+      if(p.matchesTruncated)parts.push('توجد نتائج أخرى لها نفس الموعد لم تُعرض هنا.')
+    }
+    if(!p.complete)parts.push('بعض العناوين أو المواعيد أو حالات التسليم غير متاحة في السجل المقروء؛ لا يُستنتج منها عدم وجود واجبات أخرى.')
+    parts.push('هذا موعد أو حالة مسجلة فقط؛ لا يعني أهلية التسليم أو إعادة التسليم.')
+    return [{type:'assignment_status',source:'official-assignment-record',value:parts.join('؛ ')}]
   }
   const out: CampusTypedFact[] = read.assignments.map(assignment => ({
     type: 'assignment_status', source: 'official-assignment-record', value: describe(assignment),
@@ -1727,7 +1759,9 @@ export function studyFactsToTypedFacts(
       value: 'تقدمك في «' + program.programTitle + '» (' +
         (stateAr[program.studyState] ?? 'حالة مسجلة') + '): أكملت ' +
         program.progress.completed + ' من ' + program.progress.total +
-        ' وحدة (' + program.progress.percent + '٪)؛ هذا تقدم مسجل فقط، ولا يعني فتح وحدة أو تعليم إكمال' })
+        ' وحدة (' + program.progress.percent + '٪)؛ عدد الوحدات المتبقية في المنهج نفسه: ' +
+        (program.progress.total - program.progress.completed) +
+        '؛ هذا تقدم مسجل فقط، ولا يعني فتح وحدة أو تعليم إكمال' })
     if (!wantsUnits) continue
     if (!program.visibleUnits) {
       out.push({ type: 'program_units', source: 'official-study-record',

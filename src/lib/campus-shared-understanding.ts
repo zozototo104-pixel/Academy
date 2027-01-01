@@ -5,6 +5,7 @@ import {
   type CampusAcademicParameters,
 } from './campus-dialogue-academic-parameters'
 import { classifyCampusProviderFailure } from './campus-provider-failure'
+import { CAMPUS_ASSIGNMENT_PARAMETER_GUIDE, parseCampusAssignmentParameters } from './campus-assignment-projection'
 import {
   CAMPUS_OFFICIAL_ACTION_KINDS,
   allowedCampusActions,
@@ -149,7 +150,7 @@ const isParameterizedService = (tool: CampusToolName) =>
   tool === 'reviews.status' ||
   isCampusFinanceParameterService(tool) ||
   isCampusLibraryParameterService(tool) ||
-  tool === 'programs.catalog' ||
+  tool === 'programs.catalog' || tool === 'assignments.list' ||
   isCampusAcademicParameterService(tool)
 
 function supportedScopes(tool: CampusToolName, role: string): readonly string[] {
@@ -214,6 +215,7 @@ function parameterGuideFor(tool: CampusToolName) {
     const guide = CAMPUS_CATALOG_PARAMETER_GUIDE
     return { required: { aspect: guide.aspect }, optional: { categories: guide.optionalCategories, searchTitles: guide.optionalSearchTitles }, constraints: guide.constraints }
   }
+  if (tool === 'assignments.list') return CAMPUS_ASSIGNMENT_PARAMETER_GUIDE
   if (isCampusAcademicParameterService(tool)) return CAMPUS_ACADEMIC_PARAMETER_GUIDE[tool]
   return undefined
 }
@@ -224,8 +226,8 @@ function intentContract(tool: CampusToolName, role: string): string {
   const descriptions:Record<CampusToolName,string>={
     'today.tasks':role==='STUDENT'?'أجندتي الفعلية للدراسة والتذكيرات، لا حالة الدراسة':'أجندة صاحب الجلسة، لا عمل المكتب أو عدادات المنصة',
     'account.context':'نوع الحساب، برامج أو حالة دراسة أو مدة انتظار حسب focus',
-    'program.progress':'تقدم الدراسة الرسمي', 'program.units':'وحدات دراسية حسب الفصل والحالة',
-    'assignments.list':'واجبات الطالب وحالة التسليم', 'exams.list':'الامتحانات المتاحة والمواعيد',
+    'program.progress':'تقدم الدراسة الرسمي: المكتمل والإجمالي والمتبقي من المنهج نفسه والنسبة', 'program.units':'عناوين الوحدات الظاهرة حسب الفصل والحالة، لا العدد الكلي للمنهج',
+    'assignments.list':'واجبات الطالب وحالة التسليم؛ اختر focus next_due لأقرب موعد أو due_range لنطاق تاريخ صريح، مع state وnearestAfter عند طلب الموعد التالي بعد النطاق؛ اترك parameters إذا أراد القائمة العامة', 'exams.list':'الامتحانات المتاحة والمواعيد',
     'exams.attempts':'محاولات ونتائج الامتحانات', 'exams.appeal_eligibility':'أهلية اعتراض على محاولة بعينها',
     'finance.invoices':'فاتورة/فاتوراتي وحالة الدفع والاستحقاق', 'finance.installments':'خطة التقسيط والمسدد/الباقي وطلباته',
     'scholarships.offers':'المنح العامة المتاحة', 'scholarships.status':'حالة منحة أو إعفاء شخصي',
@@ -970,6 +972,8 @@ export async function selectCampusSharedUnderstanding(
           if (!parseCampusLibraryParameters(tool, evalScope, d.parameters)) return 'parameters'
         } else if (tool === 'programs.catalog') {
           if (!parseCampusCatalogParameters(evalScope, d.parameters)) return 'parameters'
+        } else if (tool === 'assignments.list' && d.parameters !== undefined) {
+          if (!parseCampusAssignmentParameters(evalRole, evalScope, d.parameters, clause)) return 'parameters'
         } else if (isCampusAcademicParameterService(tool)) {
           if (!parseCampusAcademicParameters(evalRole, tool, evalScope, d.parameters)) return 'parameters'
         } else if (d.parameters !== undefined) return 'parameters'
@@ -1020,7 +1024,7 @@ export async function selectCampusSharedUnderstanding(
           if (!validOrdinals(d, tool)) return reject('ordinal')
           if (!needsQualifier(tool, d.qualifier) && d.qualifier !== undefined) return reject('qualifier')
           const takesParams = tool === 'reviews.status' || isCampusFinanceParameterService(tool) ||
-            isCampusLibraryParameterService(tool) || tool === 'programs.catalog' || isCampusAcademicParameterService(tool)
+            isCampusLibraryParameterService(tool) || tool === 'programs.catalog' || tool === 'assignments.list' || isCampusAcademicParameterService(tool)
           if (!takesParams && d.parameters !== undefined) return reject('parameters')
           firstRecoverableReason ??= 'service_scope'
           continue
@@ -1542,6 +1546,9 @@ export async function selectCampusSharedUnderstanding(
     } else if (service === 'programs.catalog') {
       catalogParameters = parseCampusCatalogParameters(scope, decision.parameters)
       if (!catalogParameters) { block('clarify'); continue }
+    } else if (service === 'assignments.list' && decision.parameters !== undefined) {
+      academicParameters = parseCampusAssignmentParameters(role, scope, decision.parameters, text)
+      if (!academicParameters) { block('clarify'); continue }
     } else if (isCampusAcademicParameterService(service)) {
       academicParameters = parseCampusAcademicParameters(role, service, scope, decision.parameters)
       if (!academicParameters) { block('clarify'); continue }
