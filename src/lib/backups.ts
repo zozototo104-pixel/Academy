@@ -265,6 +265,34 @@ export async function restoreStoredDatabaseBackup(input: { provider?: string | n
   const byName = new Map(parsed.tables.map((table) => [table.name, table]))
   const ordered = BACKUP_TABLES.map((spec) => byName.get(spec.name)).filter((t): t is ParsedBackupTable => !!t)
   const results: Array<{ table: string; rows: number; processed: number }> = []
+  const modelFieldKinds = new Map<string, { bytes: Set<string>; bigints: Set<string> }>()
+  for (const model of Prisma.dmmf.datamodel.models) {
+    const bytes = new Set<string>()
+    const bigints = new Set<string>()
+    for (const field of model.fields) {
+      if (field.type === 'Bytes') bytes.add(field.name)
+      if (field.type === 'BigInt') bigints.add(field.name)
+    }
+    if (bytes.size || bigints.size) modelFieldKinds.set(model.name, { bytes, bigints })
+  }
+  const reviveRow = (tableName: string, row: Record<string, unknown>) => {
+    const kinds = modelFieldKinds.get(tableName)
+    if (!kinds) return row
+    const out: Record<string, unknown> = { ...row }
+    for (const col of kinds.bytes) {
+      const val = out[col] as any
+      if (val && typeof val === 'object' && val.type === 'Buffer' && Array.isArray(val.data)) {
+        out[col] = Buffer.from(val.data)
+      }
+    }
+    for (const col of kinds.bigints) {
+      const val = out[col]
+      if (typeof val === 'string' && /^-?\d+$/.test(val)) {
+        out[col] = BigInt(val)
+      }
+    }
+    return out
+  }
   // Atomic restore into a completely empty target. Any FK error or missing row
   // rolls the entire operation back; no skipDuplicates or partial-success audit.
   await db.$transaction(async (tx) => {
@@ -278,13 +306,40 @@ export async function restoreStoredDatabaseBackup(input: { provider?: string | n
       const delegate = (tx as any)[table.delegate]
       let processed = 0
       for (let index = 0; index < table.rows.length; index += 300) {
-        const batch = table.rows.slice(index, index + 300)
+        const batch = table.rows.slice(index, index + 300).map((row) => reviveRow(table.name, row as Record<string, unknown>))
         const inserted = await delegate.createMany({ data: batch })
         processed += Number(inserted?.count || 0)
       }
       if (processed !== table.rows.length) throw new Error(`RESTORE_ROW_COUNT_MISMATCH:${table.name}`)
       results.push({ table: table.name, rows: table.rows.length, processed })
     }
+    // Advance PostgreSQL serial/number sequences past restored max values so new rows do not collide.
+    await tx.$executeRawUnsafe(`
+      DO $restore_seq$
+      DECLARE
+        highest numeric;
+        next_reserved numeric;
+      BEGIN
+        SELECT COALESCE(MAX(substring("receiptNo" FROM '-([0-9]+)$')::numeric), 0)
+          INTO highest FROM "Payment"
+          WHERE "receiptNo" ~ '^AACT-REC-[0-9]{4}-[0-9]+$';
+        SELECT last_value::numeric + CASE WHEN is_called THEN 1 ELSE 0 END
+          INTO next_reserved FROM payment_receipt_no_seq;
+        IF highest >= next_reserved THEN
+          EXECUTE format('ALTER SEQUENCE payment_receipt_no_seq RESTART WITH %s', (highest + 1)::bigint);
+        END IF;
+
+        SELECT COALESCE(MAX(substring("serial" FROM '-([0-9]+)$')::numeric), 0)
+          INTO highest FROM "Certificate"
+          WHERE "serial" ~ '^AACT-C-[0-9]{4}-[0-9]{5,}$';
+        SELECT last_value::numeric + CASE WHEN is_called THEN 1 ELSE 0 END
+          INTO next_reserved FROM "Certificate_serial_seq";
+        IF highest >= next_reserved THEN
+          EXECUTE format('ALTER SEQUENCE "Certificate_serial_seq" RESTART WITH %s', (highest + 1)::bigint);
+        END IF;
+      END
+      $restore_seq$;
+    `)
   }, { maxWait: 30000, timeout: 300000 })
 
   await audit(null, 'DB_RESTORE_SUCCESS', 'Backup', key,
@@ -411,6 +466,7 @@ export async function createDatabaseBackup(trigger: BackupTrigger) {
     } catch (e: any) {
       errors.push({ table: table.name, error: e?.message || String(e) })
       chunks.push(line({ type: 'table_error', name: table.name, error: e?.message || String(e) }))
+      throw new Error(`BACKUP_SNAPSHOT_FAILED:${table.name}:${e?.message || String(e)}`)
     }
   }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 30000, timeout: 300000 })

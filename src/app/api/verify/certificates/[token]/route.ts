@@ -13,7 +13,12 @@ type RouteContext = { params: Promise<{ token: string }> }
 export async function GET(req: NextRequest, context: RouteContext) {
   try {
     const { token } = await Promise.resolve(context.params)
-    const clean = decodeURIComponent(token || '').trim()
+    let clean = ''
+    try {
+      clean = decodeURIComponent(token || '').trim()
+    } catch {
+      return NextResponse.json({ error: 'رمز التحقق غير صالح' }, { status: 400 })
+    }
     if (!clean) return NextResponse.json({ error: 'رمز التحقق مطلوب' }, { status: 400 })
 
     if (req.headers.get('accept')?.includes('text/html')) {

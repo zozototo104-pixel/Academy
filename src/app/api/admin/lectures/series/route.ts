@@ -36,7 +36,9 @@ const createSeriesSchema = z.object({
   durationMin: z.number().int().min(5).max(600),
   deliveryMode: z.enum(['EXTERNAL_LINK', 'RECORDED_ONLY']).default('EXTERNAL_LINK'),
   provider: z.enum(['ZOOM', 'ZOOM_EXTERNAL', 'MEET', 'TEAMS', 'OTHER']).default('OTHER'),
-  meetingUrl: z.string().url().max(1000).optional(),
+  meetingUrl: z.string().url().max(1000).refine((v) => {
+    try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+  }, 'يجب أن يكون رابط الاجتماع بصيغة HTTPS').optional(),
   meetingPasscode: z.string().max(100).optional(),
   recurring: z.boolean().default(false),
   startDate: z.string().refine(isValidDateYmd, 'تاريخ غير صالح'),

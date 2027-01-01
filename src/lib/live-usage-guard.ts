@@ -357,7 +357,7 @@ export async function reserveGeminiLiveUsage(input: {
     // معرّف جلسة وارد من العميل لا يُقبل على عماه: جلسة غيرك = تعارض،
     // وجلستك المنتهية/المسوّاة لا تُبعث من جديد — تُحجز جلسة جديدة بمعرّف جديد.
     let effectiveSessionId = sessionId
-    const existing = await tx.aiLiveSession.findUnique({ where: { sessionId } }).catch(() => null)
+    const existing = await tx.aiLiveSession.findUnique({ where: { sessionId } })
     if (existing) {
       if (existing.userId !== input.userId) {
         return {
@@ -378,7 +378,7 @@ export async function reserveGeminiLiveUsage(input: {
       }
       const unexpired = existing.expiresAt ? new Date(existing.expiresAt).getTime() > now.getTime() : false
       if (existing.status === 'RESERVED' && unexpired) {
-        const usage = await tx.aiLiveUsage.findUnique({ where: { userId_month_purpose: { userId: existing.userId, month: existing.month, purpose: existing.purpose } } }).catch(() => null)
+        const usage = await tx.aiLiveUsage.findUnique({ where: { userId_month_purpose: { userId: existing.userId, month: existing.month, purpose: existing.purpose } } })
         return {
           ok: true,
           status: 200,

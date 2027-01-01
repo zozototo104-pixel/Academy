@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'crypto'
 import { after, NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { transcribeWhatsAppVoiceBase64 } from '@/lib/asr'
@@ -832,7 +833,10 @@ export async function GET(req: NextRequest) {
   const challenge = url.searchParams.get('hub.challenge') || ''
   const expected = process.env.WHATSAPP_VERIFY_TOKEN || ''
 
-  if (mode === 'subscribe' && expected && token === expected) {
+  const validToken = Boolean(
+    token && expected && timingSafeEqual(createHash('sha256').update(token).digest(), createHash('sha256').update(expected).digest()),
+  )
+  if (mode === 'subscribe' && validToken) {
     await auditWhatsAppWebhook('WHATSAPP_WEBHOOK_VERIFIED', { mode, hasExpectedToken: Boolean(expected), challengeLength: challenge.length })
     return new NextResponse(challenge, {
       status: 200,

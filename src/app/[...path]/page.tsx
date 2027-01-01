@@ -29,7 +29,12 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   if (!isKnownAppPath(`/${parts.map(encodeURIComponent).join('/')}`)) notFound()
 
   if (parts[0] === 'programs' && parts[1]) {
-    const key = decodeURIComponent(parts[1])
+    let key = ''
+    try {
+      key = decodeURIComponent(parts[1])
+    } catch {
+      notFound()
+    }
     const program = await db.program.findFirst({
       where: { OR: [{ slug: key }, { id: key }], active: true },
       select: { slug: true, id: true, titleAr: true, titleEn: true, description: true, category: true, price: true, hours: true },

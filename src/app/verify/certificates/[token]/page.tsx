@@ -33,7 +33,12 @@ const QR_TOKEN_SHAPE = /^[0-9a-f]{32}$/i
 
 export default async function CertificateVerifyPage({ params }: PageProps) {
   const { token } = await Promise.resolve(params)
-  const clean = decodeURIComponent(token || '').trim()
+  let clean = ''
+  try {
+    clean = decodeURIComponent(token || '').trim()
+  } catch {
+    clean = ''
+  }
 
   if (clean && !QR_TOKEN_SHAPE.test(clean)) {
     const ip = clientIpFromHeaders(await headers())

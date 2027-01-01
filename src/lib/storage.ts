@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID } from 'crypto'
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto'
 import { promises as dns } from 'dns'
 import { promises as fs } from 'fs'
 import { createReadStream } from 'node:fs'
@@ -311,7 +311,9 @@ export function verifyLocalStorageDownloadSignature(key: string, expires: string
   const expiresMs = Number(expires || 0)
   if (!Number.isFinite(expiresMs) || expiresMs <= Date.now() || !signature) return false
   const expected = createHmac('sha256', signedDownloadSecret()).update(`${cleanKey}.${Math.floor(expiresMs)}`).digest('hex')
-  return createHash('sha256').update(signature).digest('hex') === createHash('sha256').update(expected).digest('hex')
+  const a = createHash('sha256').update(signature).digest()
+  const b = createHash('sha256').update(expected).digest()
+  return timingSafeEqual(a, b)
 }
 
 export function createSignedStorageUrlForKey(key: string, expiresSeconds = 300, method: 'GET' | 'PUT' = 'GET'): string | null {
@@ -571,11 +573,15 @@ export async function readStoredFile(input: ReadStoredFileInput): Promise<{ buff
   }
 
   if (provider === 'local' && key) {
-    const roots = isPrivateStorageKey(key)
+    let safeKey: string
+    try { safeKey = cleanStorageKey(key) } catch { return null }
+    const roots = isPrivateStorageKey(safeKey)
       ? [path.join(process.cwd(), '.data', 'private-uploads'), path.join(process.cwd(), 'public', 'uploads')]
       : [path.join(process.cwd(), 'public', 'uploads')]
     for (const root of roots) {
-      const absolutePath = path.join(root, key)
+      const resolvedRoot = path.resolve(root)
+      const absolutePath = path.resolve(resolvedRoot, safeKey)
+      if (!absolutePath.startsWith(`${resolvedRoot}${path.sep}`)) return null
       try {
         const stat = await fs.stat(absolutePath)
         if (Number(input.maxBytes || 0) > 0 && stat.size > Number(input.maxBytes)) throw new Error('STORAGE_FILE_TOO_LARGE')
@@ -662,11 +668,15 @@ export async function getFileStreamFromStorageOrBase64(input: ReadStoredFileInpu
   }
 
   if (provider === 'local' && key) {
-    const roots = isPrivateStorageKey(key)
+    let safeKey: string
+    try { safeKey = cleanStorageKey(key) } catch { return null }
+    const roots = isPrivateStorageKey(safeKey)
       ? [path.join(process.cwd(), '.data', 'private-uploads'), path.join(process.cwd(), 'public', 'uploads')]
       : [path.join(process.cwd(), 'public', 'uploads')]
     for (const root of roots) {
-      const absolutePath = path.join(root, key)
+      const resolvedRoot = path.resolve(root)
+      const absolutePath = path.resolve(resolvedRoot, safeKey)
+      if (!absolutePath.startsWith(`${resolvedRoot}${path.sep}`)) return null
       try {
         const stat = await fs.stat(absolutePath)
         if (Number(input.maxBytes || 0) > 0 && stat.size > Number(input.maxBytes)) throw new Error('STORAGE_FILE_TOO_LARGE')

@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
           const balance = await readTuitionCollectionBalance(app.id, tx)
           if (!balance || amount > balance.remaining) throw new Error('TUITION_BALANCE_CHANGED')
           const installmentInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
-            invoiceNo: await nextInvoiceNo(),
+            invoiceNo: await nextInvoiceNo(tx),
             purpose: 'TUITION_INSTALLMENT',
             description: `دفعة جزئية من الرسوم الدراسية — ${app.program}`,
             amount,

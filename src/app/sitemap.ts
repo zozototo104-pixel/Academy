@@ -26,7 +26,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   const programRoutes: MetadataRoute.Sitemap = programs.map((program) => ({
-    url: absoluteUrl(`/programs/${program.slug || program.id}`),
+    url: absoluteUrl(`/programs/${encodeURIComponent(program.slug || program.id)}`),
     lastModified: now,
     changeFrequency: 'monthly' as const,
     priority: 0.82,
@@ -46,7 +46,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   }
 
   const representativeRoutes: MetadataRoute.Sitemap = representatives.map((representative) => ({
-    url: absoluteUrl(`/representatives/${representative.slug}`),
+    url: absoluteUrl(`/representatives/${encodeURIComponent(representative.slug)}`),
     lastModified: now,
     changeFrequency: 'monthly' as const,
     priority: 0.6,

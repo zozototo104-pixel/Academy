@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { db } from '@/lib/db'
+import { siteUrl } from '@/lib/seo'
 import { serializeRepresentativePublicCard } from '@/lib/academy-representatives'
 import ExpandedRepresentativeVerifier from './ExpandedRepresentativeVerifier'
 
@@ -9,7 +10,7 @@ export const dynamic = 'force-dynamic'
 type PageProps = { params: Promise<{ token: string }> }
 
 function appOrigin() {
-  return String(process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/+$/, '')
+  return siteUrl()
 }
 
 async function findRepresentative(token: string) {
@@ -142,7 +143,7 @@ export default async function RepresentativeVerifyPage({ params }: PageProps) {
             </div>
             <div className="rounded-2xl border border-slate-100 bg-slate-50 p-4">
               <p className="text-[11px] font-black text-slate-500">الأكاديمية</p>
-              <a href={rep.academy.url || 'https://aact.academy'} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-sm font-black text-[#bf1646]">
+              <a href={rep.academy.url || siteUrl()} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-sm font-black text-[#bf1646]">
                 {rep.academy.name}
               </a>
             </div>

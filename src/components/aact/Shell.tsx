@@ -832,7 +832,7 @@ export function Header() {
     return (
       <div className="relative" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
         <button
-          onClick={() => setOpen(true)}
+          onClick={() => setOpen((prev) => !prev)}
           className={`flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-bold transition-colors ${
             active ? 'text-[#e0b83a]' : 'text-[#f5f0e1]/85 hover:bg-white/10 hover:text-[#f5f0e1]'
           }`}
@@ -1177,7 +1177,7 @@ export function Header() {
               <>
                 <button
                   type="button"
-                  onClick={() => goMobile(user.role === 'STUDENT' ? 'dashboard' : user.role === 'ADMIN' ? 'admin' : 'supervisor')}
+                  onClick={() => goMobile(user.role === 'STUDENT' ? 'dashboard' : user.role === 'ADMIN' ? 'admin' : user.role === 'VISITOR' ? 'visitor' : 'supervisor')}
                   className="mt-3 rounded-xl border border-[#c9a227]/35 bg-white/8 px-4 py-3 text-right text-sm font-bold text-[#f5f0e1] hover:bg-white/12"
                 >
                   <span className="flex items-center gap-2"><UserRound className="h-4 w-4 text-[#e0b83a]" /> {user.name}</span>
@@ -1288,7 +1288,7 @@ export function Footer() {
           </p>
         </div>
       </div>
-      <div className="border-t border-white/10 py-4 text-center text-[11px] text-[#f5f0e1]/60">
+      <div className="border-t border-white/10 py-4 text-center text-[11px] text-[#f5f0e1]/60" suppressHydrationWarning>
         © {new Date().getFullYear()} American Academy for Consulting and Training — جميع الحقوق محفوظة
       </div>
     </footer>

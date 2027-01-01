@@ -69,12 +69,15 @@ function ChartContainer({
   )
 }
 
+const SAFE_CSS_IDENT = /^[a-zA-Z0-9_-]+$/
+const SAFE_CSS_COLOR = /^[#a-zA-Z0-9(),.%\s/-]+$/
+
 const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
   const colorConfig = Object.entries(config).filter(
     ([, config]) => config.theme || config.color
   )
 
-  if (!colorConfig.length) {
+  if (!colorConfig.length || !SAFE_CSS_IDENT.test(id)) {
     return null
   }
 
@@ -90,8 +93,10 @@ ${colorConfig
     const color =
       itemConfig.theme?.[theme as keyof typeof itemConfig.theme] ||
       itemConfig.color
-    return color ? `  --color-${key}: ${color};` : null
+    if (!color || !SAFE_CSS_IDENT.test(key) || !SAFE_CSS_COLOR.test(color)) return null
+    return `  --color-${key}: ${color};`
   })
+  .filter(Boolean)
   .join("\n")}
 }
 `

@@ -29,21 +29,23 @@ async function run(request: NextRequest) {
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   }
+  const deadline = Date.now() + 48_000
+  const remainingBudget = (cap: number) => Math.max(0, Math.min(cap, deadline - Date.now()))
   const stage = <T,>(name: string, work: () => Promise<T>, errorsOf?: (result: T) => number) =>
     runCronStage(db, `academic-lifecycle:${name}`, work, errorsOf)
-  const dispatch = await stage('dispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
+  const dispatch = await stage('dispatch', () => dispatchOutboxBatch(db, 50, undefined, deadline), (r) => r.errors + r.emailsFailed)
   // Checkpointed scans share the route's 60s budget with dispatch and
   // database overhead. Each resumes at its durable cursor on the next tick.
-  const scanBudget = { budgetMs: 4_000 }
-  const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db, new Date(), scanBudget))
-  const deadlineRaises = await stage('deadlineRaises', () => materializeDeadlineRaises(db, scanBudget))
+  const scanBudget = () => ({ budgetMs: Math.max(1, remainingBudget(4_000)) })
+  const escalated = await stage('escalated', () => escalateOverdueReopenAppeals(db, new Date(), scanBudget()))
+  const deadlineRaises = await stage('deadlineRaises', () => materializeDeadlineRaises(db, scanBudget()))
   // A ready graduation record may predate the student's last-semester
   // raise; reconcile the official admin notice only AFTER that gate.
-  const readyGraduationNotices = await stage('readyGraduationNotices', () => reconcileReadyGraduationNotices(db, scanBudget))
-  const lapsed = await stage('lapsed', () => lapseOverdueMercy(db, new Date(), scanBudget))
-  const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), scanBudget))
-  const defenseReminders = await stage('defenseReminders', () => scanDefenseCommitteeReminders(db, new Date(), scanBudget))
-  const overdueLearningMaterials = await stage('overdueLearningMaterials', () => scanOverdueLearningMaterials(db, new Date(), scanBudget))
+  const readyGraduationNotices = await stage('readyGraduationNotices', () => reconcileReadyGraduationNotices(db, scanBudget()))
+  const lapsed = await stage('lapsed', () => lapseOverdueMercy(db, new Date(), scanBudget()))
+  const warnings = await stage('warnings', () => scanDeadlineWarnings(db, new Date(), scanBudget()))
+  const defenseReminders = await stage('defenseReminders', () => scanDefenseCommitteeReminders(db, new Date(), scanBudget()))
+  const overdueLearningMaterials = await stage('overdueLearningMaterials', () => scanOverdueLearningMaterials(db, new Date(), scanBudget()))
   // Purge only expired temporary recording bytes, never finalized archives.
   // Bound each pass to avoid a large deletion monopolizing the cron budget.
   const recordingCleanup = await stage('recordingCleanup', async () => {
@@ -58,31 +60,31 @@ async function run(request: NextRequest) {
     })
   })
   // Dispatch newly queued deadline/graduation notices in this round.
-  const finalDispatch = (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result || defenseReminders.result?.added)
-    ? await stage('finalDispatch', () => dispatchOutboxBatch(db), (r) => r.errors + r.emailsFailed)
+  const finalDispatch = (Date.now() < deadline && (warnings.result?.warned || deadlineRaises.result || readyGraduationNotices.result || escalated.result || lapsed.result || defenseReminders.result?.added))
+    ? await stage('finalDispatch', () => dispatchOutboxBatch(db, 50, undefined, deadline), (r) => r.errors + r.emailsFailed)
     : null
-  const learningMonitorReports = await stage('learningMonitorReports', () => scanLearningMonitorReports(db, new Date(), { budgetMs: 2_000 }))
-  const lectureEvidenceReviews = await stage('lectureEvidenceReviews', () => scanLectureEvidenceReviews(db, new Date(), { budgetMs: 2_000 }))
-  const resultRecommendationNotices = await stage('resultRecommendationNotices', () => scanUnnotifiedResultRecommendations(db, new Date(), { budgetMs: 2_000 }))
+  const learningMonitorReports = await stage('learningMonitorReports', () => scanLearningMonitorReports(db, new Date(), { budgetMs: Math.max(1, remainingBudget(2_000)) }))
+  const lectureEvidenceReviews = await stage('lectureEvidenceReviews', () => scanLectureEvidenceReviews(db, new Date(), { budgetMs: Math.max(1, remainingBudget(2_000)) }))
+  const resultRecommendationNotices = await stage('resultRecommendationNotices', () => scanUnnotifiedResultRecommendations(db, new Date(), { budgetMs: Math.max(1, remainingBudget(2_000)) }))
   const gradingNow = new Date()
   // Result recommendation follow-up has no approved default interval.
   const recommendationCutoff = assignmentGradingCutoff(process.env.AACT_RESULT_RECOMMENDATION_FOLLOWUP_DAYS, gradingNow)
   const overdueResultRecommendationNotices = recommendationCutoff
-    ? await stage('overdueResultRecommendationNotices', () => scanOverdueResultRecommendations(db, gradingNow, recommendationCutoff, { budgetMs: 1_500 }))
+    ? await stage('overdueResultRecommendationNotices', () => scanOverdueResultRecommendations(db, gradingNow, recommendationCutoff, { budgetMs: Math.max(1, remainingBudget(1_500)) }))
     : null
   // Approved policy (2026-12-07): the 7-day grading alert is on by default.
   // The environment setting only overrides the number of days.
   const gradingCutoff = assignmentGradingCutoff(process.env.AACT_ASSIGNMENT_GRADING_ALERT_DAYS ?? '7', gradingNow)
   const assignmentGradingNotices = gradingCutoff
-    ? await stage('assignmentGradingNotices', () => scanAssignmentGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 2_000 }))
+    ? await stage('assignmentGradingNotices', () => scanAssignmentGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: Math.max(1, remainingBudget(2_000)) }))
     : null
   const unitExamGradingNotices = gradingCutoff
-    ? await stage('unitExamGradingNotices', () => scanUnitExamGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 1_500 }))
+    ? await stage('unitExamGradingNotices', () => scanUnitExamGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: Math.max(1, remainingBudget(1_500)) }))
     : null
   const programExamGradingNotices = gradingCutoff
-    ? await stage('programExamGradingNotices', () => scanProgramExamGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: 1_500 }))
+    ? await stage('programExamGradingNotices', () => scanProgramExamGradingNotices(db, gradingNow, gradingCutoff, { budgetMs: Math.max(1, remainingBudget(1_500)) }))
     : null
-  const lateAssignmentNotices = await stage('lateAssignmentNotices', () => scanLateAssignmentNotices(db, new Date(), { budgetMs: 2_000 }))
+  const lateAssignmentNotices = await stage('lateAssignmentNotices', () => scanLateAssignmentNotices(db, new Date(), { budgetMs: Math.max(1, remainingBudget(2_000)) }))
   const stages = { dispatch, escalated, deadlineRaises, readyGraduationNotices, lapsed, warnings, defenseReminders, overdueLearningMaterials, recordingCleanup, finalDispatch, learningMonitorReports, lectureEvidenceReviews, resultRecommendationNotices, overdueResultRecommendationNotices, assignmentGradingNotices, unitExamGradingNotices, programExamGradingNotices, lateAssignmentNotices }
   const errors = Object.values(stages).reduce((sum, value) => sum + (value?.errors || 0), 0)
   const busy = Object.values(stages).some((value) => value?.busy)

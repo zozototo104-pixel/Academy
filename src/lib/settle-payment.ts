@@ -661,17 +661,19 @@ async function applySettlementEffects(args: {
       }
       if (canActivate) {
         await initializeAcademicEnrollment(db, enrollment)
-        await db.enrollment.update({ where: { id: enrollment.id }, data: { status: 'ACTIVE' } })
-        await notify(
-          enrollment.userId,
-          'PAYMENT',
-          'تم تفعيل تسجيلك في البرنامج',
-          `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
-          'dashboard'
-        )
-        const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
-        if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
-        await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
+        const activated = await db.enrollment.updateMany({ where: { id: enrollment.id, status: 'PENDING_PAYMENT' }, data: { status: 'ACTIVE' } })
+        if (activated.count === 1) {
+          await notify(
+            enrollment.userId,
+            'PAYMENT',
+            'تم تفعيل تسجيلك في البرنامج',
+            `مبروك! بعد سداد الفاتورة أصبح تسجيلك في «${enrollment.program.titleAr}» فعالاً — يمكنك الآن الوصول لجميع الوحدات والاختبارات والمشرف الذكي.`,
+            'dashboard'
+          )
+          const student = await db.user.findUnique({ where: { id: enrollment.userId }, select: { email: true, name: true } })
+          if (student) await emailFinalRegistration(student.email, student.name, enrollment.program.titleAr)
+          await audit(actor, 'ACTIVATE_ENROLLMENT', 'Enrollment', enrollment.id, `${enrollment.program.titleAr} — ${receiptNo}`)
+        }
       }
     }
   }

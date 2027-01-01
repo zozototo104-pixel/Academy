@@ -5,7 +5,10 @@ import { createHmac, randomBytes } from 'crypto'
 const STATE_COOKIE = 'aact_google_oauth_state'
 
 function oauthSecret() {
-  return process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || process.env.GOOGLE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_ID || 'aact-google-oauth'
+  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || process.env.GOOGLE_CLIENT_SECRET
+  if (secret) return secret
+  if (process.env.NODE_ENV === 'production') throw new Error('OAUTH_SECRET_REQUIRED')
+  return process.env.GOOGLE_CLIENT_ID || 'aact-google-oauth'
 }
 
 function signState(nonce: string, ts: number) {

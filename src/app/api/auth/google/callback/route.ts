@@ -7,7 +7,10 @@ import { createSession, hashPassword } from '@/lib/auth'
 const STATE_COOKIE = 'aact_google_oauth_state'
 
 function oauthSecret() {
-  return process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || process.env.GOOGLE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_ID || 'aact-google-oauth'
+  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || process.env.GOOGLE_CLIENT_SECRET
+  if (secret) return secret
+  if (process.env.NODE_ENV === 'production') throw new Error('OAUTH_SECRET_REQUIRED')
+  return process.env.GOOGLE_CLIENT_ID || 'aact-google-oauth'
 }
 
 function signState(nonce: string, ts: number) {
@@ -124,7 +127,7 @@ async function fetchGoogleProfile(accessToken: string) {
   return {
     email: String(data.email).toLowerCase().trim(),
     name: String(data.name || data.email).trim(),
-    emailVerified: data.email_verified !== false,
+    emailVerified: data.email_verified === true,
   }
 }
 
@@ -158,17 +161,38 @@ export async function GET(_req: NextRequest) {
     }
     const verifiedAt = new Date()
     const user = existing
-      ? await db.user.update({
-          where: { id: existing.id },
-          data: {
-            name: existing.name || profile.name,
-            authProvider: 'GOOGLE',
-            emailVerifiedAt: existing.emailVerifiedAt || verifiedAt,
-            emailVerificationTokenHash: null,
-            emailVerificationExpiresAt: null,
-            emailVerificationSentAt: null,
-          },
-        })
+      ? !existing.emailVerifiedAt
+        ? await db.$transaction(async (tx) => {
+            await tx.session.deleteMany({ where: { userId: existing.id } })
+            return tx.user.update({
+              where: { id: existing.id },
+              data: {
+                name: profile.name || existing.name,
+                password: hashPassword(`google:${randomBytes(32).toString('hex')}`),
+                authProvider: 'GOOGLE',
+                emailVerifiedAt: verifiedAt,
+                emailVerificationTokenHash: null,
+                emailVerificationExpiresAt: null,
+                emailVerificationSentAt: null,
+                passwordResetTokenHash: null,
+                passwordResetExpiresAt: null,
+                passwordResetUsedAt: null,
+                pendingEmail: null,
+                pendingEmailPurpose: null,
+              },
+            })
+          })
+        : await db.user.update({
+            where: { id: existing.id },
+            data: {
+              name: existing.name || profile.name,
+              authProvider: 'GOOGLE',
+              emailVerifiedAt: existing.emailVerifiedAt,
+              emailVerificationTokenHash: null,
+              emailVerificationExpiresAt: null,
+              emailVerificationSentAt: null,
+            },
+          })
       : await db.user.create({
           data: {
             email: profile.email,

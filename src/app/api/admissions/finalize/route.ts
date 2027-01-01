@@ -122,7 +122,7 @@ export async function POST(req: NextRequest) {
         data: {
           admissionId: app.id,
           userId: owner?.id || null,
-          invoiceNo: await nextInvoiceNo(),
+          invoiceNo: await nextInvoiceNo(tx),
           purpose: 'APPLICATION_FEE',
           description: `رسوم التقديم وحجز المقعد (غير مستردة) — ${selectedTitle}`,
           amount: appFee,

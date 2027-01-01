@@ -574,7 +574,14 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
         } else if (zoomInAcademy) {
           toast({ title: 'تعذر الانضمام', description: 'قاعة Zoom داخل الأكاديمية غير متاحة حاليًا. تواصل مع إدارة الأكاديمية.', variant: 'destructive' })
         } else {
-          window.open(res.meetingUrl, '_blank', 'noopener')
+          const isHttps = (() => {
+            try { return new URL(res.meetingUrl).protocol === 'https:' } catch { return false }
+          })()
+          if (!isHttps) {
+            toast({ title: 'تعذر الانضمام', description: 'رابط المحاضرة غير آمن أو غير صالح.', variant: 'destructive' })
+            return
+          }
+          window.open(res.meetingUrl, '_blank', 'noopener,noreferrer')
           toast({
             title: 'تم تسجيل دخولك إلى المحاضرة',
             description: res.meetingPasscode ? `رمز الدخول: ${res.meetingPasscode}` : 'انضممت بنجاح. المشرف يؤكد الحضور الفعلي.',
@@ -902,7 +909,7 @@ export function StudentLectures({ programId }: { programId?: string } = {}) {
                   className="overflow-hidden rounded-lg border border-slate-200 text-right transition hover:border-blue-300 hover:shadow-sm"
                 >
                   <div className="relative aspect-video bg-slate-100">
-                    {v.thumbnailUrl ? (
+                    {v.thumbnailUrl && /^https:\/\//i.test(v.thumbnailUrl) ? (
                       <img src={v.thumbnailUrl} alt={v.title} className="h-full w-full object-cover" />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-slate-400">

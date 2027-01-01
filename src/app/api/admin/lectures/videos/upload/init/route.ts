@@ -61,6 +61,10 @@ export async function POST(req: NextRequest) {
     if (audience.cohortId ? !(await canManageCohortAudience(actor, {programId:input.programId,cohortId:audience.cohortId})) : !(await canManageProgram(actor, input.programId))) {
       return NextResponse.json({ error: 'لا تملك صلاحية إدارة فيديوهات هذا البرنامج' }, { status: 403 })
     }
+    if (input.unitId) {
+      const unit = await db.unit.findFirst({ where: { id: input.unitId, programId: input.programId }, select: { id: true } })
+      if (!unit) return NextResponse.json({ error: 'الوحدة لا تنتمي لهذا البرنامج' }, { status: 400 })
+    }
     const key = newLectureUploadKey(input.mimeType)
     if (!key) return NextResponse.json({ error: 'نوع الملف غير مدعوم' }, { status: 400 })
     const uploadUrl = createLectureUploadUrl(key)

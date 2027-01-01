@@ -14,7 +14,9 @@ const createSessionSchema = z.object({
   description: z.string().max(2000).optional(),
   deliveryMode: z.enum(['EXTERNAL_LINK', 'RECORDED_ONLY']).optional(),
   provider: z.enum(['ZOOM', 'ZOOM_EXTERNAL', 'MEET', 'TEAMS', 'OTHER']).optional(),
-  meetingUrl: z.string().url().max(1000).optional(),
+  meetingUrl: z.string().url().max(1000).refine((v) => {
+    try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+  }, 'يجب أن يكون رابط الاجتماع بصيغة HTTPS').optional(),
   meetingPasscode: z.string().max(100).optional(),
 })
 

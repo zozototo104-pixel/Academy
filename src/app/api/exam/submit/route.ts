@@ -10,7 +10,8 @@ import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts, shouldRevealCorrectAnswers } from '@/lib/exam-attempt-policy'
 
-const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
+const RAW_UNIT_EXAM_DURATION_MIN = Number(process.env.AACT_UNIT_EXAM_DURATION_MIN)
+const UNIT_EXAM_DURATION_MIN = Number.isFinite(RAW_UNIT_EXAM_DURATION_MIN) && RAW_UNIT_EXAM_DURATION_MIN >= 1 ? RAW_UNIT_EXAM_DURATION_MIN : 60
 const UNIT_EXAM_SUBMIT_GRACE_MS = 2 * 60 * 1000
 const COMPLETED_UNIT_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const HIDDEN_CORRECT_ANSWER_FEEDBACK = 'إجابة غير صحيحة — راجع هذا المفهوم في الوحدة'

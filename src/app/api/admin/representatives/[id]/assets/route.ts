@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { extractDocumentText } from '@/lib/document-extract'
 import { storeFileBuffer, storageErrorMessage } from '@/lib/storage'
+import { validateAdmissionFileSignature } from '@/lib/file-signature'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -40,8 +41,16 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const externalUrl = text(form.get('externalUrl'), 800)
 
   if (externalUrl && assetType === 'file') {
+    let validExternalUrl: string
+    try {
+      const parsed = new URL(externalUrl)
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('INVALID_URL')
+      validExternalUrl = parsed.toString()
+    } catch {
+      return NextResponse.json({ error: 'INVALID_EXTERNAL_URL', message: 'يرجى إدخال رابط HTTPS صالح.' }, { status: 400 })
+    }
     const created = await db.academyRepresentativeFile.create({
-      data: { representativeId: id, kind: kind || 'LINK', title, description, externalUrl, fileUrl: externalUrl, storageProvider: 'external-url', storageKey: externalUrl },
+      data: { representativeId: id, kind: kind || 'LINK', title, description, externalUrl: validExternalUrl, fileUrl: validExternalUrl, storageProvider: 'external-url', storageKey: validExternalUrl },
     })
     await audit(user.id, 'ADD_REPRESENTATIVE_LINK', id, `${representative.fullName} — ${title}`)
     return NextResponse.json({ file: created })
@@ -52,12 +61,23 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (uploaded.file.size > MAX_FILE_SIZE) {
     return NextResponse.json({ error: 'FILE_TOO_LARGE', message: 'حجم الملف يتجاوز الحد المسموح (4 MB).' }, { status: 413 })
   }
+  const signature = validateAdmissionFileSignature({
+    buffer: uploaded.buffer,
+    fileName: uploaded.name,
+    mimeType: uploaded.mimeType,
+  })
+  if (!signature.ok) {
+    return NextResponse.json({ error: 'INVALID_FILE_TYPE', message: signature.error }, { status: 400 })
+  }
+  if ((assetType === 'profilePhoto' || assetType === 'officialCard') && !['jpeg', 'png', 'webp', 'heic'].includes(signature.kind)) {
+    return NextResponse.json({ error: 'INVALID_IMAGE_TYPE', message: 'يرجى رفع صورة بصيغة JPG أو PNG أو WEBP أو HEIC.' }, { status: 400 })
+  }
 
   try {
     const stored = await storeFileBuffer({
       buffer: uploaded.buffer,
       fileName: uploaded.name,
-      mimeType: uploaded.mimeType,
+      mimeType: signature.mimeType,
       namespace: `representatives/${id}`,
     })
 

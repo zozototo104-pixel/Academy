@@ -41,7 +41,9 @@ async function resolveActivity(kind:StudyKind,activityId:string,userId:string){
     const started=exam?await db.examAttempt.findFirst({where:attemptWhere,orderBy,select:{createdAt:true}}):null
     const attempt=final?await db.programExamAttempt.findFirst({where:attemptWhere,orderBy,select:{startedAt:true,createdAt:true}}):null
     const start=started?.createdAt??attempt?.startedAt??attempt?.createdAt
-    const minutes=final?final.durationMin+2:Math.max(1,Number(process.env.AACT_UNIT_EXAM_DURATION_MIN||60))
+    const rawUnitMinutes=Number(process.env.AACT_UNIT_EXAM_DURATION_MIN)
+    const unitMinutes=Number.isFinite(rawUnitMinutes)&&rawUnitMinutes>=1?rawUnitMinutes:60
+    const minutes=final?final.durationMin+2:unitMinutes
     if(!start||!Number.isFinite(minutes)||start.getTime()+minutes*60000<=Date.now())return null
   }
   const item=unit??guide??assignment??book??final??exam?.unit

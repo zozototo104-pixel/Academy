@@ -62,6 +62,8 @@ export async function GET(request: NextRequest) {
   }
   let emailedStudents = 0
   let emailedMessages = 0
+  let failedStudents = 0
+  let lostClaims = 0
   for (const group of groups.values()) {
     const unread = await db.notification.findFirst({
       where: { userId: group.studentId, type: 'ADMIN_MESSAGE', read: false, link: `admin-messages:${group.admissionId}` },
@@ -97,6 +99,7 @@ export async function GET(request: NextRequest) {
     }
     if (!sent) {
       // فشل الإرسال يحرّر المطالبة فيُعاد على التشغيل التالي كما كان.
+      failedStudents += 1
       await releaseClaim()
       continue
     }
@@ -108,12 +111,14 @@ export async function GET(request: NextRequest) {
       data: { emailSentAt: new Date(), emailClaimId: null, emailClaimLeaseUntil: null },
     })
     if (finalized.count !== messageIds.length) {
+      lostClaims += 1
       console.error('Admin digest finalization lost its email claim', { count: finalized.count, wanted: messageIds.length })
       continue
     }
     emailedStudents += 1
     emailedMessages += group.messages.length
   }
-  await audit({ name: 'cron' }, 'ADMIN_MESSAGE_DIGEST', 'SupervisorChannelMessage', null, `students=${emailedStudents} messages=${emailedMessages} overdue=${overdue.length}`).catch(() => {})
-  return NextResponse.json(redactDeep({ ok: true, emailedStudents, emailedMessages, overdue: overdue.length }))
+  await audit({ name: 'cron' }, 'ADMIN_MESSAGE_DIGEST', 'SupervisorChannelMessage', null, `students=${emailedStudents} messages=${emailedMessages} overdue=${overdue.length} failed=${failedStudents} lostClaims=${lostClaims}`).catch(() => {})
+  const ok = failedStudents === 0 && lostClaims === 0
+  return NextResponse.json(redactDeep({ ok, emailedStudents, emailedMessages, overdue: overdue.length, failedStudents, lostClaims }), { status: ok ? 200 : 503 })
 }

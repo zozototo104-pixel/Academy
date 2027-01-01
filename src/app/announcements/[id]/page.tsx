@@ -6,7 +6,12 @@ import { getActiveSiteAnnouncementsCached } from '@/lib/site-announcements'
 
 export default async function AnnouncementDetailsPage({ params }: { params: Promise<{ id: string }> }) {
   const resolved = await params
-  const id = decodeURIComponent(resolved.id || '')
+  let id = ''
+  try {
+    id = decodeURIComponent(resolved.id || '')
+  } catch {
+    notFound()
+  }
   const announcements = await getActiveSiteAnnouncementsCached()
   const announcement = announcements.find((item) => item.id === id)
   if (!announcement) notFound()

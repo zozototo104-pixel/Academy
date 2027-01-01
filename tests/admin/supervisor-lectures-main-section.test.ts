@@ -20,25 +20,26 @@ const MAIN_BUTTONS = [
   "{ key: 'students', label: 'طلابي والمتابعة' },",
   "{ key: 'lectures', label: 'محاضراتي' },",
   "{ key: 'content', label: 'المحتوى والوحدات' },",
+  "{ key: 'learning-plans', label: 'الخطط والدفعات الدراسية' },",
   "{ key: 'review', label: 'مراجعة الدرجات والالتماسات' },",
 ]
 
 describe('supervisor lectures main section', () => {
-  test('the main-section buttons are exactly four, in order, with the lectures button second', () => {
+  test('the main-section buttons include lectures second in order', () => {
     const v = view()
-    // Exactly four entries in the main-section buttons array.
     expect(count(v, "{ key: 'students', label: 'طلابي والمتابعة' },")).toBe(1)
     expect(count(v, "{ key: 'lectures', label: 'محاضراتي' },")).toBe(1)
     expect(count(v, "{ key: 'content', label: 'المحتوى والوحدات' },")).toBe(1)
+    expect(count(v, "{ key: 'learning-plans', label: 'الخطط والدفعات الدراسية' },")).toBe(1)
     expect(count(v, "{ key: 'review', label: 'مراجعة الدرجات والالتماسات' },")).toBe(1)
-    // Order: students, lectures, content, review.
     const at = MAIN_BUTTONS.map((line) => v.indexOf(line))
     at.forEach((pos) => expect(pos).toBeGreaterThan(-1))
     expect(at[0]).toBeLessThan(at[1])
     expect(at[1]).toBeLessThan(at[2])
     expect(at[2]).toBeLessThan(at[3])
+    expect(at[3]).toBeLessThan(at[4])
     // The button rendering is shared — the new button uses the same
-    // styling and active/inactive states as the other three.
+    // styling and active/inactive states as the other buttons.
     expect(v).toContain("onClick={() => setMainSection(s.key)}")
     expect(v).toContain("className={`rounded-2xl px-4 py-2 text-xs font-black transition ${mainSection === s.key ? 'bg-[#0f2b46] text-[#e0b83a] shadow' : 'border border-slate-200 bg-white text-slate-600 hover:border-[#c9a227]/60'}`}")
   })
@@ -53,17 +54,19 @@ describe('supervisor lectures main section', () => {
     // the students block closes and before the content branch.
     const studentsClose = v.indexOf("{mainSection === 'students' && (<>")
     const lecturesBranch = v.indexOf("{mainSection === 'lectures' && <AdminLectures surface=\"supervisor\" />}")
-    const contentBranch = v.indexOf("{mainSection === 'content' && <SupervisorContentTab />}")
+    const contentBranch = v.indexOf("{mainSection === 'content' && <><BookSubmissionWorkspace /><ManualUnitWorkspace /><SupervisorContentTab /></>}")
+    const learningPlansBranch = v.indexOf("{mainSection === 'learning-plans' && <LearningPlansWorkspace surface=\"supervisor\" />}")
     const reviewBranch = v.indexOf("{mainSection === 'review' && <SupervisorGradeReviewTab focus={reviewFocus} />}")
     expect(studentsClose).toBeGreaterThan(-1)
     expect(lecturesBranch).toBeGreaterThan(studentsClose)
     expect(contentBranch).toBeGreaterThan(lecturesBranch)
-    expect(reviewBranch).toBeGreaterThan(contentBranch)
+    expect(learningPlansBranch).toBeGreaterThan(contentBranch)
+    expect(reviewBranch).toBeGreaterThan(learningPlansBranch)
   })
 
   test('the main-section state type includes lectures', () => {
     const v = view()
-    expect(v).toContain("const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review'>('students')")
+    expect(v).toContain("const [mainSection, setMainSection] = useState<'students' | 'lectures' | 'content' | 'review' | 'learning-plans'>('students')")
   })
 
   test('the per-student محاضراتي tab is still present and unchanged', () => {

@@ -12,7 +12,9 @@ const metaSchema = z.object({
   title: z.string().trim().min(1, 'عنوان الوثيقة مطلوب').max(220),
   kind: z.enum(['LICENSE', 'PARTNERSHIP', 'OTHER']).default('LICENSE'),
   description: z.string().trim().max(1200).optional().default(''),
-  verifyUrl: z.string().trim().url().or(z.literal('')).optional().default(''),
+  verifyUrl: z.string().trim().url().refine((v) => {
+    try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+  }, 'رابط التحقق يجب أن يكون بصيغة HTTPS').or(z.literal('')).optional().default(''),
   partnershipId: z.string().trim().optional().default(''),
   displayOrder: z.coerce.number().int().min(0).max(100000).optional().default(0),
 })

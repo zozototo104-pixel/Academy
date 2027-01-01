@@ -13,7 +13,9 @@ const patchSessionSchema = z.object({
   description: z.string().max(2000).nullable().optional(),
   deliveryMode: z.enum(['EXTERNAL_LINK', 'RECORDED_ONLY']).optional(),
   provider: z.enum(['ZOOM', 'ZOOM_EXTERNAL', 'MEET', 'TEAMS', 'OTHER']).optional(),
-  meetingUrl: z.string().url().max(1000).nullable().optional(),
+  meetingUrl: z.string().url().max(1000).refine((v) => {
+    try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+  }, 'يجب أن يكون رابط الاجتماع بصيغة HTTPS').nullable().optional(),
   meetingPasscode: z.string().max(100).nullable().optional(),
   // المشرف المحاضر لهذا اللقاء وحده (إدارة فقط): قيمة = محاضر خاص،
   // و null = إرجاعه لمشرف السلسلة. تغييره ينقل اللقاء فورًا لصفحة محاضره.

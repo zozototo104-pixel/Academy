@@ -14,7 +14,9 @@ const patchVideoSchema = z.object({
   order: z.number().int().min(0).optional(),
   unitId: z.string().min(1).nullable().optional(),
   sessionId: z.string().min(1).nullable().optional(),
-  thumbnailUrl: z.string().url().max(2000).nullable().optional(),
+  thumbnailUrl: z.string().url().max(2000).refine((v) => {
+    try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+  }, 'رابط HTTPS صالح مطلوب').nullable().optional(),
   durationSec: z.number().int().min(0).nullable().optional(),
 })
 

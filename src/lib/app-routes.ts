@@ -150,7 +150,12 @@ export function isKnownAppPath(pathname: string): boolean {
 
 export function routeStateFromLocation(pathname: string, search: string): AppRouteState {
   const q = new URLSearchParams(search || '')
-  const parts = pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p))
+  let parts: string[]
+  try {
+    parts = pathname.split('/').filter(Boolean).map((p) => decodeURIComponent(p))
+  } catch {
+    return { view: 'home' }
+  }
   const first = parts[0] || ''
   const second = parts[1] || ''
   const third = parts[2] || ''

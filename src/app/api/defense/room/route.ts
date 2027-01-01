@@ -266,7 +266,7 @@ export async function POST(req: NextRequest) {
           update: { name: invite.name, role: invite.role, tz, userId: null, guestInviteId: invite.id, guestSecretHash: secretHash, lastSeenAt: new Date() },
           create: { thesisId, peerId: currentPeerId, userId: null, guestInviteId: invite.id, guestSecretHash: secretHash, name: invite.name, role: invite.role, tz },
         })
-        await tx.defenseGuestInvite.update({ where: { id: invite.id }, data: { lastJoinedAt: new Date() } }).catch(() => {})
+        await tx.defenseGuestInvite.update({ where: { id: invite.id }, data: { lastJoinedAt: new Date() } })
         await tx.defenseParticipant.deleteMany({
           where: { thesisId, sessionId: null, lastSeenAt: { lt: new Date(Date.now() - 5 * 60000) } },
         })

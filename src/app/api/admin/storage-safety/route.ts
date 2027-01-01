@@ -18,7 +18,18 @@ function asNumber(value: unknown) {
   return 0
 }
 
+const ALLOWED_HEAVY_COLUMNS = new Set([
+  'Book.data',
+  'AssignmentSubmission.data',
+  'ThesisSubmission.recordingData',
+  'SupervisorChannelMessage.audioData',
+  'ProgramExamAttempt.proctoringSnapshot',
+])
+
 async function heavyColumnReport(label: string, table: string, column: string, note: string) {
+  if (!ALLOWED_HEAVY_COLUMNS.has(`${table}.${column}`)) {
+    throw new Error(`Disallowed heavy column check: ${table}.${column}`)
+  }
   const rows = await db.$queryRawUnsafe<{ rows: bigint; chars: bigint }[]>(
     `SELECT COUNT(*)::bigint AS rows, COALESCE(SUM(LENGTH("${column}")), 0)::bigint AS chars FROM "${table}" WHERE "${column}" IS NOT NULL AND LENGTH("${column}") > 0`
   )

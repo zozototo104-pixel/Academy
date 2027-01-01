@@ -7,6 +7,7 @@ import { cleanupExpiredAgentUploads } from '@/lib/agent-upload-token'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
+export const maxDuration = 60
 
 function authorized(req: NextRequest) {
   const secret = process.env.CRON_SECRET || process.env.BACKUP_CRON_SECRET || ''
@@ -19,7 +20,12 @@ function authorized(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   if (!authorized(req)) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
-  const result = await cleanupOldAiConversations()
+  let aiCleanupFailed = false
+  const result = await cleanupOldAiConversations().catch((error) => {
+    aiCleanupFailed = true
+    console.error('[ai-retention] conversation cleanup failed', error)
+    return { deleted: 0, error: 'AI_CLEANUP_FAILED' }
+  })
   // Existing authenticated daily retention job also reclaims expired agent
   // staging objects (token TTL 24h). This never touches saved documents.
   const agentUploads = await cleanupExpiredAgentUploads().catch((error) => {
@@ -27,6 +33,6 @@ export async function GET(req: NextRequest) {
     return { checked: 0, removed: 0, linked: 0, failed: 1 }
   })
   const proofUploads = await reconcileProofUploads(db, (key) => deleteStoredFile(key, true))
-  const ok = proofUploads.failed === 0 && agentUploads.failed === 0
+  const ok = !aiCleanupFailed && proofUploads.failed === 0 && agentUploads.failed === 0
   return NextResponse.json({ ...result, ok, agentUploads, proofUploads }, { status: ok ? 200 : 503 })
 }

@@ -112,9 +112,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
     })
 
     const privateHeaders = { 'Cache-Control': 'private, no-store' }
+    const safeMeetingUrl = (() => {
+      if (!session.meetingUrl) return null
+      try {
+        const parsed = new URL(session.meetingUrl)
+        return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.toString() : null
+      } catch {
+        return null
+      }
+    })()
+    if (!clientView && !safeMeetingUrl) {
+      return NextResponse.json({ error: 'رابط المحاضرة غير صالح' }, { status: 422, headers: privateHeaders })
+    }
     if (clientView) return NextResponse.json({ zoomSdk }, { headers: privateHeaders })
     return NextResponse.json({
-      meetingUrl: session.meetingUrl,
+      meetingUrl: safeMeetingUrl,
       meetingPasscode: session.meetingPasscode,
       provider: session.provider,
       ...(zoomSdk ? { zoomSdk } : {}),

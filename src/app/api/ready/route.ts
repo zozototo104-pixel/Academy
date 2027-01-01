@@ -44,7 +44,8 @@ async function databaseCheck(): Promise<CheckResult> {
     await db.$queryRaw`SELECT 1`
     return { ok: true, ms: Date.now() - startedAt }
   } catch (error: any) {
-    return { ok: false, ms: Date.now() - startedAt, error: error?.message || String(error) }
+    console.error('readiness database check failed', error)
+    return { ok: false, ms: Date.now() - startedAt, error: 'database check failed' }
   }
 }
 

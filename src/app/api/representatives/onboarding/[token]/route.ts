@@ -454,6 +454,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
   if (file.size > (assetType === 'profilePhoto' ? IMAGE_MAX_BYTES : DOCUMENT_MAX_BYTES)) {
     return NextResponse.json({ error: 'FILE_TOO_LARGE' }, { status: 413 })
   }
+  const safeOnboardingFile = (row: {
+    id: string; kind: string; title: string; description: string | null; fileName: string | null; mimeType: string | null; size: number | null; fileUrl: string | null; reviewStatus: string; createdAt: Date; updatedAt: Date
+  }) => ({
+    id: row.id,
+    kind: row.kind,
+    title: row.title,
+    description: row.description,
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    size: row.size,
+    fileUrl: row.fileUrl,
+    reviewStatus: row.reviewStatus,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  })
   try {
     const buffer = Buffer.from(await file.arrayBuffer())
     const detected = detectAllowedUpload(buffer, file.name || 'file', file.type || 'application/octet-stream', assetType)
@@ -462,31 +477,33 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
       if (String(rep.status || '').toUpperCase() === 'ACTIVE') {
         const created = await db.academyRepresentativeFile.create({ data: { representativeId: rep.id, kind: 'PROFILE_PHOTO', title: 'صورة شخصية بانتظار اعتماد الإدارة', fileName: file.name, mimeType: stored.mimeType, size: stored.size, storageProvider: stored.provider, storageKey: stored.key, fileUrl: stored.url, reviewStatus: 'PENDING_REVIEW' } })
         await db.academyRepresentative.update({ where: { id: rep.id }, data: { onboardingStatus: rep.onboardingStatus === 'SUBMITTED_REVIEW' ? 'SUBMITTED_REVIEW' : 'WAITING_PROFILE' } })
-        return NextResponse.json({ file: created })
+        return NextResponse.json({ file: safeOnboardingFile(created) })
       }
       const updated = await db.academyRepresentative.update({
         where: { id: rep.id },
         data: { profilePhotoUrl: stored.url, profilePhotoName: file.name, profilePhotoMime: stored.mimeType, profilePhotoSize: stored.size, profilePhotoStorageProvider: stored.provider, profilePhotoStorageKey: stored.key, onboardingStatus: rep.onboardingStatus === 'SUBMITTED_REVIEW' ? 'SUBMITTED_REVIEW' : 'WAITING_PROFILE' },
+        include: { files: true },
       })
-      return NextResponse.json({ representative: updated })
+      return NextResponse.json({ representative: serializeRepresentative(updated, originFrom(req), false) })
     }
     if (assetType === 'officialCard') {
       if (String(rep.status || '').toUpperCase() === 'ACTIVE') {
         const created = await db.academyRepresentativeFile.create({ data: { representativeId: rep.id, kind: 'OFFICIAL_CARD', title: 'بطاقة رسمية بانتظار اعتماد الإدارة', fileName: file.name, mimeType: stored.mimeType, size: stored.size, storageProvider: stored.provider, storageKey: stored.key, fileUrl: stored.url, reviewStatus: 'PENDING_REVIEW' } })
         await db.academyRepresentative.update({ where: { id: rep.id }, data: { onboardingStatus: rep.onboardingStatus === 'SUBMITTED_REVIEW' ? 'SUBMITTED_REVIEW' : 'WAITING_PROFILE' } })
-        return NextResponse.json({ file: created })
+        return NextResponse.json({ file: safeOnboardingFile(created) })
       }
       const updated = await db.academyRepresentative.update({
         where: { id: rep.id },
         data: { officialCardUrl: stored.url, officialCardName: file.name, officialCardMime: stored.mimeType, officialCardSize: stored.size, officialCardStorageProvider: stored.provider, officialCardStorageKey: stored.key, onboardingStatus: rep.onboardingStatus === 'SUBMITTED_REVIEW' ? 'SUBMITTED_REVIEW' : 'WAITING_PROFILE' },
+        include: { files: true },
       })
-      return NextResponse.json({ representative: updated })
+      return NextResponse.json({ representative: serializeRepresentative(updated, originFrom(req), false) })
     }
-    const extracted = await extractDocumentText(buffer, file.type || 'application/octet-stream', file.name || 'file', 50000).catch(() => null)
+    const extracted = await extractDocumentText(buffer, detected.mimeType, file.name || 'file', 50000).catch(() => null)
     const created = await db.academyRepresentativeFile.create({
       data: { representativeId: rep.id, kind, title, description, fileName: file.name, mimeType: stored.mimeType, size: stored.size, storageProvider: stored.provider, storageKey: stored.key, fileUrl: stored.url, extractedText: extracted?.readable ? extracted.text : null, reviewStatus: 'PENDING_REVIEW' },
     })
-    return NextResponse.json({ file: created, extraction: extracted ? { readable: extracted.readable, reader: extracted.reader, note: extracted.note } : null })
+    return NextResponse.json({ file: safeOnboardingFile(created), extraction: extracted ? { readable: extracted.readable, reader: extracted.reader, note: extracted.note } : null })
   } catch (error) {
     return uploadErrorResponse(error)
   }

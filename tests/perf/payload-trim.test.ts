@@ -38,6 +38,7 @@ describe('admin payload trimming contracts', () => {
       remaining = remaining.replace(preview, '')
       expect(remaining).not.toContain(`"${field}"`)
     }
-    expect(remaining).not.toMatch(/\*|correctRationale|distractorRationales/)
+    expect(remaining).not.toMatch(/\*|correctRationale/)
+    expect(questionBankRoute).toContain('rawItems.map(({ distractorRationales, ...item }) => ({')
   })
 })

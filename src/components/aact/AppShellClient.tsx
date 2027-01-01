@@ -188,7 +188,7 @@ export default function AppShellClient({ initialView }: { initialView: import('@
     const routeState = routeStateFromLocation(window.location.pathname, window.location.search)
     const currentView = routeState.view || view
     const oauthReturn = q.get('oauth') || ''
-    const protectedViews = ['dashboard', 'unit', 'exam', 'chat', 'admin', 'supervisor', 'student-preview', 'agent-preview']
+    const protectedViews = ['dashboard', 'unit', 'exam', 'chat', 'admin', 'supervisor', 'visitor', 'student-preview', 'agent-preview']
     const routeForUser = (u: any) => u?.role === 'ADMIN' ? 'admin' : u?.role === 'SUPERVISOR' ? 'supervisor' : u?.role === 'VISITOR' ? 'visitor' : 'dashboard'
     const loadMe = async () => {
       const maxAttempts = oauthReturn ? 6 : 1

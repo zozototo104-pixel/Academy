@@ -38,13 +38,17 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   })
   if (!stored) return NextResponse.json({ error: 'تعذر تحميل الوثيقة' }, { status: 404 })
 
-  const download = req.nextUrl.searchParams.get('download') === '1'
+  const mimeType = String(stored.mimeType || doc.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+  const safeInline = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']).has(mimeType)
+  const download = req.nextUrl.searchParams.get('download') === '1' || !safeInline
   const fileName = safeDownloadName(doc.fileName || doc.title)
   return new NextResponse(new Uint8Array(stored.buffer), {
     headers: {
-      'Content-Type': stored.mimeType || doc.mimeType || 'application/octet-stream',
+      'Content-Type': mimeType,
       'Content-Length': String(stored.buffer.byteLength),
       'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${fileName}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'",
       'Cache-Control': 'private, max-age=60',
     },
   })

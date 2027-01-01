@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { db } from '@/lib/db'
+import { siteUrl } from '@/lib/seo'
 import { buildAcademicCitations, effectiveResearcherStatus } from '@/lib/academic-research'
 import { ResearchCitationBox } from '@/components/aact/ResearchCitationBox'
 import { Badge } from '@/components/ui/badge'
@@ -16,11 +17,16 @@ export const dynamic = 'force-dynamic'
 type PageProps = { params: Promise<{ id: string }> }
 
 function getBaseUrl(): string {
-  return String(process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || 'https://aact-edu.com').trim().replace(/\/+$/, '')
+  return siteUrl()
 }
 
 async function fetchPublishedPaper(idOrSerial: string) {
-  const key = decodeURIComponent(String(idOrSerial || '').trim())
+  let key = ''
+  try {
+    key = decodeURIComponent(String(idOrSerial || '').trim())
+  } catch {
+    return null
+  }
   if (!key) return null
   const submission = await db.academicResearchSubmission.findFirst({
     where: {
@@ -81,7 +87,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 
   return {
-    title: `${paper.title} — البحوث الأكاديمية | AACT`,
+    title: `${paper.title} — البحوث الأكاديمية`,
     description: paper.abstract.slice(0, 160),
     alternates: { canonical: canonicalUrl },
     openGraph: {

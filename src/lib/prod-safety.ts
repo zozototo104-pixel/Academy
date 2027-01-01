@@ -63,7 +63,7 @@ export function qaProdFixturesAllowed(env: NodeJS.ProcessEnv = process.env): boo
 }
 
 export function unsignedWebhookTestsAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.VERCEL_ENV !== 'production' && env.WHATSAPP_ALLOW_UNSIGNED_WEBHOOK_TESTS === '1'
+  return env.VERCEL_ENV !== 'production' && env.NODE_ENV !== 'production' && env.WHATSAPP_ALLOW_UNSIGNED_WEBHOOK_TESTS === '1'
 }
 
 export function deadlineFromNow(ms: number): number {
