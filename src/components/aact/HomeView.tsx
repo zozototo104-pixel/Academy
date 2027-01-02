@@ -513,10 +513,10 @@ export function HomeView() {
               <button onClick={() => navigate('agent')} className="aact-home-path-link-2027">الوكالة الدولية <ChevronLeft className="h-4 w-4" /></button>
             </div>
           </article>
-          <article className="aact-card aact-home-path-2027">
+          <article className="aact-card aact-home-path-2027 aact-campus-card-beacon-2027">
             <span className="aact-home-path-icon-2027"><Monitor className="h-8 w-8" /></span>
             <div>
-              <h2>المقر الافتراضي</h2>
+              <h2><span className="aact-campus-card-title-2027">المقر الافتراضي{' '}<span dir="ltr" className="aact-campus-card-badge-2027">3D</span></span></h2>
               <p>انتقل إلى بوابة المقر الافتراضي للأكاديمية.</p>
               <a href="/campus" className="aact-home-path-link-2027">ادخل المقر <ChevronLeft className="h-4 w-4" /></a>
             </div>

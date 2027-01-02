@@ -1193,3 +1193,49 @@ main,
   .aact-home-2027 .aact-home-actions-2027 { order: 1; margin-top: .85rem; }
   .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) { order: 2; margin-top: .85rem; }
 }
+
+/* Spotlight only the existing 3D campus card on the 2027 home page. */
+.aact-home-2027 .aact-campus-card-beacon-2027 {
+  border-color: #b38b42;
+  box-shadow: 0 5px 20px #b38b4229, inset 0 0 0 1px #e7d2a24d;
+}
+.aact-home-2027 .aact-campus-card-beacon-2027 .aact-home-path-icon-2027 {
+  box-shadow: 0 0 11px #c79c4d80;
+}
+.aact-home-2027 .aact-campus-card-title-2027 {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .38rem;
+  max-width: 100%;
+  color: #6c4a15;
+  transform-origin: right center;
+  animation: aact-campus-card-pulse-2027 2.8s ease-in-out infinite;
+}
+.aact-home-2027 .aact-campus-card-badge-2027 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: .15rem .42rem;
+  border-radius: .38rem;
+  background: #10233f;
+  color: #ffe3a3;
+  font-size: .72em;
+  font-weight: 900;
+  letter-spacing: .045em;
+  line-height: 1.35;
+  box-shadow: 0 0 8px #d5a34b90;
+  animation: aact-campus-card-glow-2027 2.8s ease-in-out infinite;
+}
+@keyframes aact-campus-card-pulse-2027 {
+  0%, 100% { transform: translateY(0) scale(1); text-shadow: 0 0 1px #e2ab4e35; }
+  50% { transform: translateY(-2px) scale(1.035); text-shadow: 0 0 7px #edb74d99; }
+}
+@keyframes aact-campus-card-glow-2027 {
+  0%, 100% { box-shadow: 0 0 5px #d5a34b77; }
+  50% { box-shadow: 0 0 13px #d5a34be0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aact-home-2027 .aact-campus-card-title-2027,
+  .aact-home-2027 .aact-campus-card-badge-2027 { animation: none; }
+}
