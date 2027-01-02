@@ -1228,12 +1228,12 @@ main,
   animation: aact-campus-card-glow-2027 2.8s ease-in-out infinite;
 }
 @keyframes aact-campus-card-pulse-2027 {
-  0%, 100% { transform: translateY(0) scale(1); text-shadow: 0 0 1px #e2ab4e35; }
-  50% { transform: translateY(-2px) scale(1.035); text-shadow: 0 0 7px #edb74d99; }
+  0%, 100% { color: #6c4a15; transform: translateY(0) scale(1); text-shadow: 0 0 1px #e2ab4e35; }
+  50% { color: #b32632; transform: translateY(-4px) scale(1.07); text-shadow: 0 0 10px #e8505f77; }
 }
 @keyframes aact-campus-card-glow-2027 {
-  0%, 100% { box-shadow: 0 0 5px #d5a34b77; }
-  50% { box-shadow: 0 0 13px #d5a34be0; }
+  0%, 100% { color: #ffe3a3; box-shadow: 0 0 5px #d5a34b77; }
+  50% { color: #ff8592; box-shadow: 0 0 18px #e8505fc0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .aact-home-2027 .aact-campus-card-title-2027,
@@ -1244,13 +1244,13 @@ main,
 .aact-home-2027 .aact-home-campus-2027.aact-campus-cta-beacon-2027 {
   color: #ffedc0;
   border-color: #edc47a;
-  background: linear-gradient(120deg, #172c48, #34455c);
+  background: linear-gradient(120deg, #172c48, #263750);
   box-shadow: 0 0 12px #e2b65e66, inset 0 0 10px #e2b65e20;
   font-weight: 900;
   text-align: center;
 }
 .aact-home-2027 .aact-home-campus-2027.aact-campus-cta-beacon-2027:hover {
-  background: linear-gradient(120deg, #263d5d, #475973);
+  background: linear-gradient(120deg, #20304a, #283b54);
 }
 .aact-home-2027 .aact-campus-cta-badge-2027 {
   display: inline-block;
@@ -1268,9 +1268,18 @@ main,
   animation: aact-campus-cta-breathe-2027 2.9s ease-in-out 1s infinite;
 }
 @keyframes aact-campus-cta-breathe-2027 {
-  0%, 100% { translate: 0 0; scale: 1; box-shadow: 0 0 9px #e2b65e66, inset 0 0 9px #e2b65e20; }
-  50% { translate: 0 -2px; scale: 1.018; box-shadow: 0 0 21px #ffd480b0, inset 0 0 14px #ffd48030; }
+  0%, 100% { color: #ffedc0; translate: 0 0; scale: 1; box-shadow: 0 0 9px #e2b65e66, inset 0 0 9px #e2b65e20; }
+  50% { color: #ff8592; translate: 0 -4px; scale: 1.04; text-shadow: 0 0 8px #ff647f65; box-shadow: 0 0 27px #f85b73b0, inset 0 0 16px #ffd48030; }
+}
+/* Synchronize the 3D lettering with the entire button's color pulse. */
+.aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view .aact-campus-cta-badge-2027 {
+  animation: aact-campus-cta-badge-color-2027 2.9s ease-in-out 1s infinite;
+}
+@keyframes aact-campus-cta-badge-color-2027 {
+  0%, 100% { color: #10233f; box-shadow: 0 0 8px #ffdfa080; }
+  50% { color: #a11f2b; box-shadow: 0 0 14px #e8505fb0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view { animation: none; }
+  .aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view,
+  .aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view .aact-campus-cta-badge-2027 { animation: none; }
 }
