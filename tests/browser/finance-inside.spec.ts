@@ -250,7 +250,18 @@ for (const mode of ['acknowledged', 'lost-response', 'close-before-ack'] as cons
       const record = await readLedger(ledgerResponse)
       const ledgerReadyAt = Date.now()
       try {
-        await expect(panel).toBeInViewport()
+        const responsePanel = responseFrame.locator('[data-waiver-invoice="' + number + '"] [data-proof-panel]')
+        const currentFrame = async () => {
+          await expect(modal.locator('iframe')).toHaveCount(1)
+          const handle = await modal.locator('iframe').elementHandle()
+          expect(await handle?.contentFrame()).toBe(responseFrame)
+          expect(responseFrame.url()).toBe(frameURL)
+          expect(responseFrame.isDetached()).toBe(false)
+        }
+        await currentFrame()
+        await expect(responsePanel).toBeInViewport()
+        await expect(responsePanel).toHaveCount(1)
+        await currentFrame()
       } catch (failure) {
         // A successful official ledger response is not proof that WebKit has
         // rendered the selected invoice. Capture present DOM/geometry and
