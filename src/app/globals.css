@@ -1239,3 +1239,38 @@ main,
   .aact-home-2027 .aact-campus-card-title-2027,
   .aact-home-2027 .aact-campus-card-badge-2027 { animation: none; }
 }
+
+/* Keep the existing hero link and reveal; make its entire 3D CTA glow. */
+.aact-home-2027 .aact-home-campus-2027.aact-campus-cta-beacon-2027 {
+  color: #ffedc0;
+  border-color: #edc47a;
+  background: linear-gradient(120deg, #172c48, #34455c);
+  box-shadow: 0 0 12px #e2b65e66, inset 0 0 10px #e2b65e20;
+  font-weight: 900;
+  text-align: center;
+}
+.aact-home-2027 .aact-home-campus-2027.aact-campus-cta-beacon-2027:hover {
+  background: linear-gradient(120deg, #263d5d, #475973);
+}
+.aact-home-2027 .aact-campus-cta-badge-2027 {
+  display: inline-block;
+  padding: .14rem .34rem;
+  margin-inline-start: .2rem;
+  border-radius: .3rem;
+  background: #ffdfa0;
+  color: #10233f;
+  font-size: .78em;
+  font-weight: 900;
+  line-height: 1.25;
+  box-shadow: 0 0 8px #ffdfa080;
+}
+.aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view {
+  animation: aact-campus-cta-breathe-2027 2.9s ease-in-out 1s infinite;
+}
+@keyframes aact-campus-cta-breathe-2027 {
+  0%, 100% { translate: 0 0; scale: 1; box-shadow: 0 0 9px #e2b65e66, inset 0 0 9px #e2b65e20; }
+  50% { translate: 0 -2px; scale: 1.018; box-shadow: 0 0 21px #ffd480b0, inset 0 0 14px #ffd48030; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view { animation: none; }
+}

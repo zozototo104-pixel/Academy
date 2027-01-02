@@ -479,8 +479,9 @@ export function HomeView() {
                 استكشف برامجنا
                 <ChevronLeft className="mr-1 h-4 w-4" />
               </Button>
-              <a href="/campus" className="aact-home-campus-2027 aact-reveal-manual">
-                <Monitor className="h-5 w-5" /> ادخل المقر الافتراضي
+              <a href="/campus" className="aact-home-campus-2027 aact-campus-cta-beacon-2027 aact-reveal-manual">
+                <Monitor className="h-5 w-5 shrink-0" />
+                <span>ادخل المقر الافتراضي <span dir="ltr" className="aact-campus-cta-badge-2027">3D</span></span>
               </a>
               <Button size="lg" variant="outline" onClick={() => navigate('apply')} className="rounded-xl border-white/35 bg-white/5 px-8 text-white hover:bg-white/10 hover:text-white">
                 قدّم طلب الالتحاق
