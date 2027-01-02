@@ -323,7 +323,7 @@ describe('legacy graduate creation', () => {
     expect(result.certificate.userId).toBe(result.user.id)
     expect(result.certificate.enrollmentId).toBe(result.enrollment.id)
     expect(result.certificate.legacy).toBe(true)
-    expect(result.certificate.serial).toBe('AACT-C-2026-00001')
+    expect(result.certificate.serial).toBe(`AACT-C-${new Date().getFullYear()}-00001`)
     expect(enrollments.get(enrollmentKey(result.user.id, 'program-1'))?.certificateNo).toBe(result.certificate.serial)
   })
 
