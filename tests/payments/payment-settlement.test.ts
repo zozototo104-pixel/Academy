@@ -649,6 +649,16 @@ const db: any = {
       Object.assign(entry[1], data)
       return { academicStartedAt: null, admissionId: null, cohortCurriculumVersionId: null, ...entry[1] }
     },
+    updateMany: async ({ where, data }: { where: Record<string, any>; data: Record<string, any> }) => {
+      let count = 0
+      for (const value of enrollments.values()) {
+        if (where.id && value.id !== where.id) continue
+        if (where.status && value.status !== where.status) continue
+        Object.assign(value, data)
+        count++
+      }
+      return { count }
+    },
   },
   program: {
     findUnique: async () => ({ id: 'program-1', category: 'DIPLOMA', admissionRules: null, semestersCount: 2, maxStudyDays: 90 }),

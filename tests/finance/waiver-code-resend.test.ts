@@ -31,6 +31,17 @@ const calls: Record<string, any[]> = {
 
 const tx: any = {
   $queryRaw: async () => [],
+  payment: {
+    findUnique: async () => paymentFixture,
+    updateMany: async (args: any) => {
+      if (!paymentFixture) return { count: 0 }
+      if (args.where?.id && paymentFixture.id !== args.where.id) return { count: 0 }
+      if (args.where?.status && paymentFixture.status !== args.where.status) return { count: 0 }
+      Object.assign(paymentFixture, args.data)
+      calls.paymentUpdate.push(args)
+      return { count: 1 }
+    },
+  },
   paymentWaiverCode: {
     findFirst: async (args: any) => {
       let list = waivers.filter((w) => w.paymentId === args.where.paymentId && (args.where.status === undefined || w.status === args.where.status))
