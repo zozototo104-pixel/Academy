@@ -783,3 +783,503 @@ main,
 }
 /* ملاحظة: لا نعطّل الحركة مع prefers-reduced-motion — الشريط عنصر دعائي أساسي
    يطلبه صاحب الموقع بشكل دائم، والمحرك الاحتياطي في JS يضمن الحركة على كل الأجهزة. */
+
+/* Academy 2027: visual refresh of the existing public home only.
+   Keep animation, interaction, data loading and navigation contracts intact. */
+.aact-home-2027 { background: #f7f6f2; }
+.aact-header-2027 { background-color: #0d1b30; border-bottom: 1px solid #c9a66a66; }
+.aact-header-2027 .aact-header-home-link-2027 { background: transparent; color: #e8c27b; box-shadow: inset 0 -2px #e8c27b; border-radius: 0; }
+.aact-home-2027 .aact-home-ticker-2027 { border-color: #c9a66a55; }
+.aact-home-2027 .aact-home-ticker-2027 button:hover { background-color: #dcb36a20; }
+.aact-home-2027 .aact-hero { background: radial-gradient(ellipse at 83% 17%, #33405466, transparent 49%), radial-gradient(ellipse at 10% 80%, #b18a3729, transparent 42%), linear-gradient(115deg, #233750 0%, #101e34 49%, #081426 100%); }
+.aact-home-2027 .aact-hero::before { background: linear-gradient(90deg, transparent, #fff1 50%, transparent), radial-gradient(ellipse at 83% 17%, #d9b77218, transparent 45%); }
+.aact-home-2027 .aact-home-hero-grid-2027 { max-width: 86rem; }
+.aact-home-2027 .aact-home-hero-copy-2027 h1 { text-wrap: balance; font-size: clamp(2rem, 4.4vw, 3.9rem); }
+.aact-home-2027 .aact-home-title-gold-2027 { color: #e6bf77; }
+.aact-home-2027 .aact-home-eyebrow-2027,
+.aact-home-2027 .aact-home-eyebrow-2027:hover { border-color: #ddb46866; background: #ddb46814; color: #f7e2b6; }
+.aact-home-2027 .aact-home-cta-2027 { border-color: #dcb36a; background: #dcb36a; color: #102039; box-shadow: 0 10px 25px -14px #e6bf7799; }
+.aact-home-2027 .aact-home-cta-2027:hover { background: #efcc8c; color: #102039; }
+.aact-home-2027 .aact-home-hero-art-2027 { max-width: min(100%, 36rem); }
+.aact-home-2027 .aact-home-photo-glow-2027 { background-color: #dcb36a35; }
+.aact-home-2027 .aact-home-photo-2027 { border-color: #dbbc8077; border-radius: 1.65rem; box-shadow: 0 22px 60px -28px #000a; }
+.aact-home-2027 .aact-home-photo-accent-2027 { border-color: #f0d9ad; }
+.aact-home-2027 .aact-home-stat-2027 { border-color: #d7b57142; background: #14263fce; border-radius: 1rem; box-shadow: 0 14px 28px -24px #000c; }
+.aact-home-2027 .aact-home-stat-2027 svg { color: #e6bf77; }
+.aact-home-2027 .aact-home-service-2027 { border-color: #dfdcd3; border-radius: 1.25rem; box-shadow: 0 12px 35px -28px #152740; }
+.aact-home-2027 .aact-home-service-icon-2027 { background: #f1e7d4; color: #805b19; }
+.aact-home-2027 .aact-home-service-badge-2027 { color: #805b19; }
+.aact-home-2027 .aact-home-service-2027 h3 { font-size: 1.05rem; }
+@media (min-width: 1024px) {
+  .aact-home-2027 .aact-home-hero-grid-2027 { column-gap: clamp(2rem, 5vw, 5rem); }
+}
+.aact-home-2027 .aact-home-cta-2027:focus-visible { outline: 3px solid #f7e2b6; outline-offset: 4px; }
+.aact-header-2027 .aact-header-home-link-2027:focus-visible { outline: 3px solid #f7e2b6; outline-offset: 2px; }
+.aact-home-2027 .aact-home-service-2027:hover { box-shadow: 0 14px 36px -12px rgba(15,43,70,.28); border-color: rgba(201,162,39,.55); }
+
+/* Academy 2027 editorial design: scoped only to the public HomeView.
+   Keep the shared animation rules, CountUp, marquee and focus behaviour untouched. */
+.aact-home-2027 {
+  --aact-editorial-ink: #10233f;
+  --aact-editorial-accent: #dcb36a;
+  --aact-editorial-paper: #faf8f3;
+  background-color: var(--aact-editorial-paper);
+}
+.aact-home-2027 .aact-home-hero-2027 {
+  background: radial-gradient(ellipse at 88% 12%, #213956 0, transparent 45%), #0b192d;
+}
+.aact-home-2027 .aact-home-hero-2027::before {
+  background:
+    repeating-linear-gradient(45deg, transparent 0 58px, #dcb36a14 59px 60px, transparent 61px 82px),
+    repeating-linear-gradient(-45deg, transparent 0 58px, #dcb36a0e 59px 60px, transparent 61px 82px);
+  mask-image: linear-gradient(to left, #000, transparent 57%);
+}
+.aact-home-2027 .aact-home-hero-grid-2027 {
+  position: relative;
+  display: grid;
+  align-items: stretch;
+  gap: 0;
+  max-width: none;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.aact-home-2027 .aact-home-hero-copy-2027 {
+  min-width: 0;
+  position: relative;
+  z-index: 2;
+  text-align: right;
+  padding: clamp(2rem, 5.2vw, 5.4rem) clamp(1.25rem, 5.3vw, 6.7rem) clamp(2rem, 4.6vw, 4.7rem);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.aact-home-2027 .aact-home-hero-copy-2027 > p {
+  margin-inline: 0;
+  text-align: right;
+}
+.aact-home-2027 .aact-home-hero-copy-2027 > .aact-home-eyebrow-2027 { align-self: flex-start; }
+.aact-home-2027 .aact-home-name-2027 {
+  color: #e2e8f0;
+  margin-bottom: 0.65rem;
+  font-size: clamp(.8rem, 1.3vw, 1.02rem);
+  font-weight: 750;
+  line-height: 1.75;
+}
+.aact-home-2027 .aact-home-hero-copy-2027 h1 {
+  text-wrap: balance;
+  font-size: clamp(2.15rem, 4.6vw, 4.35rem);
+  line-height: 1.24;
+  letter-spacing: -.03em;
+}
+.aact-home-2027 .aact-home-subtitle-2027 {
+  color: #f0f4fb;
+  margin-top: 1rem;
+  font-size: clamp(1rem, 2vw, 1.55rem);
+  line-height: 1.65;
+  font-weight: 600;
+}
+.aact-home-2027 .aact-home-subtitle-2027::after {
+  content: "";
+  display: block;
+  height: 3px;
+  width: 3.5rem;
+  background: #dcb36a;
+  border-radius: 99px;
+  margin-top: .95rem;
+}
+.aact-home-2027 .aact-home-actions-2027 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem;
+  margin-top: 1.75rem;
+}
+.aact-home-2027 .aact-home-actions-2027 > * { min-height: 3rem; }
+.aact-home-2027 .aact-home-campus-2027 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  border: 1px solid #f1e6d3;
+  border-radius: .75rem;
+  padding: .75rem 1.15rem;
+  color: #fff;
+  background: #ffffff08;
+  font-size: .92rem;
+  font-weight: 750;
+}
+.aact-home-2027 .aact-home-campus-2027:hover { background: #ffffff15; }
+.aact-home-2027 .aact-home-campus-2027:focus-visible { outline: 3px solid #f7e2b6; outline-offset: 4px; }
+.aact-home-2027 .aact-home-hero-visual-2027 {
+  margin: 0;
+  min-width: 0;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #102039;
+  aspect-ratio: 3 / 2;
+  max-height: 560px;
+}
+.aact-home-2027 .aact-home-hero-visual-2027 img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 40% center;
+}
+.aact-home-2027 .aact-home-hero-visual-2027::after {
+  position: absolute;
+  content: "";
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(0deg, #07162b95, transparent 35%);
+}
+.aact-home-2027 .aact-home-hero-visual-2027 figcaption,
+.aact-home-2027 .aact-home-about-visual-2027 figcaption {
+  position: absolute;
+  bottom: .65rem;
+  left: .75rem;
+  z-index: 1;
+  padding: .35rem .55rem;
+  border-radius: .4rem;
+  color: white;
+  background: #081426bc;
+  font-size: .68rem;
+  line-height: 1.65;
+}
+.aact-home-2027 .aact-home-paths-2027 {
+  background-color: #f7f5ef;
+  background-image: repeating-linear-gradient(45deg, transparent 0 42px, #aa82330a 43px 44px, transparent 45px 60px);
+  padding: clamp(1.25rem, 3vw, 3rem) clamp(1rem, 3.5vw, 4rem);
+}
+.aact-home-2027 .aact-home-path-grid-2027 {
+  max-width: 86rem;
+  margin-inline: auto;
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.aact-home-2027 .aact-home-path-2027 {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  min-width: 0;
+  padding: clamp(1.25rem, 2.15vw, 2rem);
+  border: 1px solid #e0ddd5;
+  border-radius: 1.2rem;
+  background: #fff;
+  box-shadow: 0 1px 3px #0c1c2b08, 0 14px 24px -20px #0c1c2b4f;
+}
+.aact-home-2027 .aact-home-path-icon-2027 {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 3.6rem;
+  height: 3.6rem;
+  border-radius: 1rem;
+  color: #815817;
+  background: #f3ebdc;
+}
+.aact-home-2027 .aact-home-path-2027 > div { min-width: 0; flex: 1; }
+.aact-home-2027 .aact-home-path-2027 h2 { color: var(--aact-editorial-ink); font-size: clamp(1.03rem, 1.7vw, 1.4rem); font-weight: 900; line-height: 1.5; }
+.aact-home-2027 .aact-home-path-2027 h2::after { content: ""; display: block; width: 1.9rem; height: 2px; margin-top: .65rem; background: #c39a50; }
+.aact-home-2027 .aact-home-path-2027 p { color: #485569; margin-top: .75rem; font-size: .86rem; line-height: 1.8; }
+.aact-home-2027 .aact-home-path-link-2027 {
+  color: #805819;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  margin: .75rem 0 0 .8rem;
+  padding: .25rem 0;
+  font-size: .82rem;
+  font-weight: 850;
+  text-align: right;
+}
+.aact-home-2027 .aact-home-path-link-2027:hover { text-decoration: underline; }
+.aact-home-2027 .aact-home-path-link-2027:focus-visible { outline: 2px solid #805819; outline-offset: 3px; }
+.aact-home-2027 .aact-home-stats-2027 {
+  border-block: 1px solid #e3ddd2;
+  background: #fff;
+  padding: .5rem clamp(1rem, 4vw, 4rem);
+}
+.aact-home-2027 .aact-home-stats-grid-2027 { max-width: 80rem; margin-inline: auto; }
+.aact-home-2027 .aact-home-stat-2027 {
+  color: #12243c;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.aact-home-2027 .aact-home-stat-2027 svg { color: #8b611f; }
+.aact-home-2027 .aact-home-stat-2027:nth-child(even) { border-inline-start: 1px solid #e4ddd0; }
+.aact-home-2027 .aact-home-about-2027 { max-width: 84rem; margin-inline: auto; padding: clamp(2.5rem, 6vw, 5.5rem) clamp(1rem, 3vw, 3rem); }
+.aact-home-2027 .aact-home-about-grid-2027 { display: grid; align-items: center; grid-template-columns: minmax(0,1fr); gap: clamp(1.5rem, 4.5vw, 5rem); }
+.aact-home-2027 .aact-home-about-points-2027 { display: grid; gap: .8rem; margin-top: 1.5rem; }
+.aact-home-2027 .aact-home-about-visual-2027 {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  position: relative;
+  overflow: hidden;
+  background: #152941;
+  border-radius: 1rem;
+  aspect-ratio: 3 / 2;
+  box-shadow: 0 18px 34px -24px #10233f65;
+}
+.aact-home-2027 .aact-home-about-visual-2027 img { width: 100%; height: 100%; object-fit: cover; }
+.aact-home-2027 .aact-home-about-year-2027 {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  display: grid;
+  gap: .2rem;
+  border-radius: .65rem;
+  padding: .65rem 1rem;
+  background: #0d2034eb;
+  color: #fff;
+  font-size: .8rem;
+}
+.aact-home-2027 .aact-home-about-year-2027 strong { font-size: 1.3rem; color: #e6bf77; }
+.aact-home-2027 .aact-home-services-2027 {
+  background: #fff;
+  border-block: 1px solid #e8e3d8;
+  padding: clamp(2.8rem, 5vw, 5rem) clamp(1rem, 3.5vw, 4rem);
+}
+.aact-home-2027 .aact-home-section-heading-2027 { max-width: 86rem; margin: 0 auto 2rem; text-align: right; }
+.aact-home-2027 .aact-home-section-heading-2027 h2 { font-size: clamp(1.6rem, 3vw, 2.6rem); }
+.aact-home-2027 .aact-home-section-heading-2027 p { max-width: 43rem; line-height: 1.85; }
+.aact-home-2027 .aact-home-services-grid-2027 {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 1.25rem;
+  max-width: 86rem;
+  margin-inline: auto;
+  align-items: stretch;
+}
+.aact-home-2027 .aact-home-service-2027 {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  padding: 0;
+  border-radius: 1rem;
+  background: #fcfbf8;
+  box-shadow: 0 10px 30px -26px #10233f70;
+}
+.aact-home-2027 .aact-home-service-image-2027 { height: auto; aspect-ratio: 16 / 9; }
+.aact-home-2027 .aact-home-ai-2027 { padding: clamp(1.5rem, 4vw, 4rem) clamp(1rem, 3.5vw, 4rem); background: #f7f5ee; }
+.aact-home-2027 .aact-home-ai-grid-2027 {
+  max-width: 84rem;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 2.2rem;
+  align-items: center;
+  padding: clamp(1.25rem, 4vw, 3.5rem);
+  border: 1px solid #e4dbc9;
+  border-radius: 1.5rem;
+  background: #fff;
+}
+.aact-home-2027 .aact-home-featured-2027 { background: #f7f5ee; }
+.aact-home-2027 .aact-home-catalog-2027 > h2,
+.aact-home-2027 .aact-home-catalog-2027 > p { text-align: right; }
+.aact-home-2027 .aact-home-guide-2027 { background: #ede5d4; border-block: 1px solid #e4dbc9; }
+.aact-home-2027 .aact-home-stories-2027 { background: #fff; }
+.aact-home-2027 .aact-home-agent-2027 {
+  background-color: #0b192d;
+  background-image: radial-gradient(ellipse at 30% 85%, #32415c 0, transparent 55%);
+}
+.aact-home-2027 .aact-home-last-links-2027 { background: #f4efe4; }
+@media (min-width: 640px) {
+  .aact-home-2027 .aact-home-path-grid-2027 { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .aact-home-2027 .aact-home-services-grid-2027 { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .aact-home-2027 .aact-home-about-points-2027 { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (min-width: 1024px) {
+  .aact-home-2027 .aact-home-hero-grid-2027 { grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); min-height: 31rem; }
+  .aact-home-2027 .aact-home-hero-visual-2027 { aspect-ratio: auto; }
+  .aact-home-2027 .aact-home-hero-visual-2027::after {
+    background: linear-gradient(270deg, #0b192d 0%, #0b192d60 15%, transparent 38%), linear-gradient(0deg, #07162b80, transparent 24%);
+  }
+  .aact-home-2027 .aact-home-path-grid-2027 { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .aact-home-2027 .aact-home-stat-2027 + .aact-home-stat-2027 { border-inline-start: 1px solid #e4ddd0; }
+  .aact-home-2027 .aact-home-about-grid-2027 { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .aact-home-2027 .aact-home-services-grid-2027 { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .aact-home-2027 .aact-home-ai-grid-2027 { grid-template-columns: minmax(0,1.1fr) minmax(0,.9fr); }
+}
+@media (min-width: 1500px) {
+  .aact-home-2027 .aact-home-services-grid-2027 { grid-template-columns: repeat(4,minmax(0,1fr)); }
+}
+@media (max-width: 479px) {
+  .aact-home-2027 .aact-home-actions-2027 { display: grid; grid-template-columns: minmax(0,1fr); }
+  .aact-home-2027 .aact-home-actions-2027 > * { width: 100%; }
+  .aact-home-2027 .aact-home-path-2027 { gap: .75rem; }
+  .aact-home-2027 .aact-home-path-icon-2027 { width: 2.75rem; height: 2.75rem; }
+  .aact-home-2027 .aact-home-path-icon-2027 svg { width: 1.5rem; height: 1.5rem; }
+}
+
+/* Keep the desktop image/hero aligned within the established 560px image guard. */
+@media (min-width: 1024px) {
+  .aact-home-2027 .aact-home-hero-copy-2027 {
+    padding-block: clamp(1.6rem, 2.7vw, 2.8rem);
+    padding-inline: clamp(1.25rem, 3.4vw, 4.7rem);
+  }
+  .aact-home-2027 .aact-home-hero-copy-2027 h1 {
+    font-size: clamp(2.25rem, 3.65vw, 3.65rem);
+    line-height: 1.18;
+  }
+  .aact-home-2027 .aact-home-subtitle-2027 { margin-top: .65rem; font-size: clamp(1.05rem, 1.65vw, 1.35rem); }
+  .aact-home-2027 .aact-home-subtitle-2027::after { margin-top: .65rem; }
+  .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) { margin-top: .75rem; line-height: 1.75; }
+  .aact-home-2027 .aact-home-actions-2027 { margin-top: 1rem; gap: .6rem; }
+  .aact-home-2027 .aact-home-actions-2027 > * { min-height: 2.65rem; padding-inline: 1.05rem; }
+}
+@media (max-width: 767px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 { grid-row: 1; aspect-ratio: 16 / 9; max-height: 260px; }
+  .aact-home-2027 .aact-home-hero-copy-2027 { padding-block: 1.45rem 1.8rem; }
+  .aact-home-2027 .aact-home-hero-copy-2027 h1 { font-size: clamp(1.85rem, 6vw, 2.45rem); line-height: 1.25; }
+  .aact-home-2027 .aact-home-subtitle-2027 { margin-top: .65rem; }
+  .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) { margin-top: .7rem; line-height: 1.75; }
+  .aact-home-2027 .aact-home-actions-2027 { margin-top: 1rem; }
+  .aact-home-2027 .aact-home-actions-2027 > * { min-height: 2.75rem; padding-inline: .65rem; }
+}
+@media (min-width: 360px) and (max-width: 479px) {
+  .aact-home-2027 .aact-home-actions-2027 { grid-template-columns: repeat(2, minmax(0,1fr)); gap: .65rem; }
+  .aact-home-2027 .aact-home-actions-2027 > :nth-child(-n+2) { grid-column: 1 / -1; }
+}
+
+/* Hero reading order is now explicit, rather than depending on implicit auto-placement.
+   Narrow viewports show the same single photo immediately beneath the existing header. */
+.aact-home-2027 .aact-home-hero-grid-2027 { grid-template-areas: "visual" "copy"; }
+.aact-home-2027 .aact-home-hero-visual-2027 { grid-area: visual; }
+.aact-home-2027 .aact-home-hero-copy-2027 { grid-area: copy; }
+@media (min-width: 1024px) {
+  .aact-home-2027 .aact-home-hero-grid-2027 { grid-template-areas: "copy visual"; }
+}
+@media (max-width: 767px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 {
+    aspect-ratio: 11 / 5;
+    max-height: 180px;
+  }
+  .aact-home-2027 .aact-home-hero-visual-2027 img { object-position: 40% 38%; }
+  .aact-home-2027 .aact-home-hero-copy-2027 { padding-block: .95rem 1.5rem; padding-inline: clamp(.9rem, 4vw, 1.5rem); }
+  .aact-home-2027 .aact-home-hero-copy-2027 > .aact-home-eyebrow-2027 { margin-bottom: .45rem; }
+  .aact-home-2027 .aact-home-name-2027 { margin-bottom: .35rem; font-size: .73rem; line-height: 1.5; }
+  .aact-home-2027 .aact-home-hero-copy-2027 h1 { font-size: clamp(1.6rem, 6vw, 2.2rem); line-height: 1.17; }
+  .aact-home-2027 .aact-home-subtitle-2027 { margin-top: .35rem; font-size: .96rem; line-height: 1.5; }
+  .aact-home-2027 .aact-home-subtitle-2027::after { margin-top: .45rem; }
+  .aact-home-2027 .aact-home-actions-2027 { order: 1; margin-top: .7rem; }
+  .aact-home-2027 .aact-home-actions-2027 > * { min-height: 2.75rem; }
+  /* Keep details and the dynamic trust banner intact; they follow the four
+     existing focusable actions on phones, so both primary CTAs reach the fold. */
+  .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) {
+    order: 2;
+    margin-top: .8rem;
+  }
+}
+@media (max-width: 1023px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 { width: 100%; }
+  /* The single hero photograph dissolves into the same navy as the headline;
+     no duplicate image, text overlay on faces, or loss of caption contrast. */
+  .aact-home-2027 .aact-home-hero-visual-2027::after {
+    background: linear-gradient(to top, #0b192d 0%, #0b192db8 12%, #0b192d25 36%, transparent 65%);
+  }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 { aspect-ratio: 16 / 7; max-height: 300px; }
+  .aact-home-2027 .aact-home-hero-copy-2027 { padding-block: 1.5rem 2rem; }
+  .aact-home-2027 .aact-home-actions-2027 { order: 1; margin-top: .85rem; }
+  .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) { order: 2; margin-top: .85rem; }
+}
+
+/* Spotlight only the existing 3D campus card on the 2027 home page. */
+.aact-home-2027 .aact-campus-card-beacon-2027 {
+  border-color: #b38b42;
+  box-shadow: 0 5px 20px #b38b4229, inset 0 0 0 1px #e7d2a24d;
+}
+.aact-home-2027 .aact-campus-card-beacon-2027 .aact-home-path-icon-2027 {
+  box-shadow: 0 0 11px #c79c4d80;
+}
+.aact-home-2027 .aact-campus-card-title-2027 {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .38rem;
+  max-width: 100%;
+  color: #6c4a15;
+  transform-origin: right center;
+  animation: aact-campus-card-pulse-2027 2.8s ease-in-out infinite;
+}
+.aact-home-2027 .aact-campus-card-badge-2027 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: .15rem .42rem;
+  border-radius: .38rem;
+  background: #10233f;
+  color: #ffe3a3;
+  font-size: .72em;
+  font-weight: 900;
+  letter-spacing: .045em;
+  line-height: 1.35;
+  box-shadow: 0 0 8px #d5a34b90;
+  animation: aact-campus-card-glow-2027 2.8s ease-in-out infinite;
+}
+@keyframes aact-campus-card-pulse-2027 {
+  0%, 100% { color: #6c4a15; transform: translateY(0) scale(1); text-shadow: 0 0 1px #e2ab4e35; }
+  50% { color: #b32632; transform: translateY(-4px) scale(1.07); text-shadow: 0 0 10px #e8505f77; }
+}
+@keyframes aact-campus-card-glow-2027 {
+  0%, 100% { color: #ffe3a3; box-shadow: 0 0 5px #d5a34b77; }
+  50% { color: #ff8592; box-shadow: 0 0 18px #e8505fc0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aact-home-2027 .aact-campus-card-title-2027,
+  .aact-home-2027 .aact-campus-card-badge-2027 { animation: none; }
+}
+
+/* Keep the existing hero link and reveal; make its entire 3D CTA glow. */
+.aact-home-2027 .aact-home-campus-2027.aact-campus-cta-beacon-2027 {
+  color: #ffedc0;
+  border-color: #edc47a;
+  background: linear-gradient(120deg, #172c48, #263750);
+  box-shadow: 0 0 12px #e2b65e66, inset 0 0 10px #e2b65e20;
+  font-weight: 900;
+  text-align: center;
+}
+.aact-home-2027 .aact-home-campus-2027.aact-campus-cta-beacon-2027:hover {
+  background: linear-gradient(120deg, #20304a, #283b54);
+}
+.aact-home-2027 .aact-campus-cta-badge-2027 {
+  display: inline-block;
+  padding: .14rem .34rem;
+  margin-inline-start: .2rem;
+  border-radius: .3rem;
+  background: #ffdfa0;
+  color: #10233f;
+  font-size: .78em;
+  font-weight: 900;
+  line-height: 1.25;
+  box-shadow: 0 0 8px #ffdfa080;
+}
+.aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view {
+  animation: aact-campus-cta-breathe-2027 2.9s ease-in-out 1s infinite;
+}
+@keyframes aact-campus-cta-breathe-2027 {
+  0%, 100% { color: #ffedc0; translate: 0 0; scale: 1; box-shadow: 0 0 9px #e2b65e66, inset 0 0 9px #e2b65e20; }
+  50% { color: #ff8592; translate: 0 -4px; scale: 1.04; text-shadow: 0 0 8px #ff647f65; box-shadow: 0 0 27px #f85b73b0, inset 0 0 16px #ffd48030; }
+}
+/* Synchronize the 3D lettering with the entire button's color pulse. */
+.aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view .aact-campus-cta-badge-2027 {
+  animation: aact-campus-cta-badge-color-2027 2.9s ease-in-out 1s infinite;
+}
+@keyframes aact-campus-cta-badge-color-2027 {
+  0%, 100% { color: #10233f; box-shadow: 0 0 8px #ffdfa080; }
+  50% { color: #a11f2b; box-shadow: 0 0 14px #e8505fb0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view,
+  .aact-home-2027 .aact-campus-cta-beacon-2027.aact-in-view .aact-campus-cta-badge-2027 { animation: none; }
+}
