@@ -451,10 +451,14 @@ export function HomeView() {
 
       <section className="aact-hero aact-home-hero-2027 text-white">
         <div className="aact-home-hero-grid-2027">
+          <figure className="aact-home-hero-visual-2027 aact-reveal-manual">
+            <img src={ACADEMY_IMAGES.hero} alt="صورة توضيحية: طلاب وخريجون في بيئة تعلم مهني متخيّلة" width={1440} height={960} loading="eager" fetchPriority="high" decoding="async" />
+            <figcaption>صورة توضيحية للتجربة الأكاديمية</figcaption>
+          </figure>
           <div className="aact-home-hero-copy-2027">
             <Badge className="aact-home-eyebrow-2027 mb-4 border-[#bf1646]/45 bg-[#bf1646]/18 text-white hover:bg-[#bf1646]/18">
               <Sparkles className="ml-1 h-3.5 w-3.5 text-[#d2ad5a]" />
-              أكاديمية مهنية بمعايير دولية منذ 2016
+              أكاديمية مهنية بمعايير دولية منذ 2011
             </Badge>
             <p className="aact-home-name-2027" aria-hidden="true">أهلاً بكم في الأكاديمية الأمريكية للاستشارات والتدريب</p>
             <h1 className="font-black">
@@ -487,11 +491,6 @@ export function HomeView() {
               </Button>
             </div>
           </div>
-
-          <figure className="aact-home-hero-visual-2027 aact-reveal-manual">
-            <img src={ACADEMY_IMAGES.hero} alt="صورة توضيحية: طلاب وخريجون في بيئة تعلم مهني متخيّلة" width={1440} height={960} loading="eager" fetchPriority="high" decoding="async" />
-            <figcaption>صورة توضيحية للتجربة الأكاديمية</figcaption>
-          </figure>
         </div>
       </section>
 
@@ -584,7 +583,7 @@ export function HomeView() {
             <img src={ACADEMY_IMAGES.learning} alt="" width={720} height={480} loading="lazy" decoding="async" />
             <figcaption>صورة توضيحية لبيئة التعلم المهني</figcaption>
             <div className="aact-reveal-manual aact-feature-badge aact-home-about-year-2027">
-              <span>مسيرة مهنية</span><strong>منذ 2016</strong>
+              <span>مسيرة مهنية</span><strong>منذ 2011</strong>
             </div>
           </figure>
         </div>

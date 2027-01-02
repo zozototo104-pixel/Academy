@@ -878,7 +878,7 @@ export function Header() {
               الأكاديمية الأمريكية
             </div>
             <div className="text-[10px] font-semibold tracking-[0.08em] text-[#d2ad5a] sm:text-[11px]">
-              للاستشارات والتدريب — EST. 2016
+              للاستشارات والتدريب — EST. 2011
             </div>
           </div>
         </button>

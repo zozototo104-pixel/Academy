@@ -1149,3 +1149,47 @@ main,
   .aact-home-2027 .aact-home-actions-2027 { grid-template-columns: repeat(2, minmax(0,1fr)); gap: .65rem; }
   .aact-home-2027 .aact-home-actions-2027 > :nth-child(-n+2) { grid-column: 1 / -1; }
 }
+
+/* Hero reading order is now explicit, rather than depending on implicit auto-placement.
+   Narrow viewports show the same single photo immediately beneath the existing header. */
+.aact-home-2027 .aact-home-hero-grid-2027 { grid-template-areas: "visual" "copy"; }
+.aact-home-2027 .aact-home-hero-visual-2027 { grid-area: visual; }
+.aact-home-2027 .aact-home-hero-copy-2027 { grid-area: copy; }
+@media (min-width: 1024px) {
+  .aact-home-2027 .aact-home-hero-grid-2027 { grid-template-areas: "copy visual"; }
+}
+@media (max-width: 767px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 {
+    aspect-ratio: 11 / 5;
+    max-height: 180px;
+  }
+  .aact-home-2027 .aact-home-hero-visual-2027 img { object-position: 40% 38%; }
+  .aact-home-2027 .aact-home-hero-copy-2027 { padding-block: .95rem 1.5rem; padding-inline: clamp(.9rem, 4vw, 1.5rem); }
+  .aact-home-2027 .aact-home-hero-copy-2027 > .aact-home-eyebrow-2027 { margin-bottom: .45rem; }
+  .aact-home-2027 .aact-home-name-2027 { margin-bottom: .35rem; font-size: .73rem; line-height: 1.5; }
+  .aact-home-2027 .aact-home-hero-copy-2027 h1 { font-size: clamp(1.6rem, 6vw, 2.2rem); line-height: 1.17; }
+  .aact-home-2027 .aact-home-subtitle-2027 { margin-top: .35rem; font-size: .96rem; line-height: 1.5; }
+  .aact-home-2027 .aact-home-subtitle-2027::after { margin-top: .45rem; }
+  .aact-home-2027 .aact-home-actions-2027 { order: 1; margin-top: .7rem; }
+  .aact-home-2027 .aact-home-actions-2027 > * { min-height: 2.75rem; }
+  /* Keep details and the dynamic trust banner intact; they follow the four
+     existing focusable actions on phones, so both primary CTAs reach the fold. */
+  .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) {
+    order: 2;
+    margin-top: .8rem;
+  }
+}
+@media (max-width: 1023px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 { width: 100%; }
+  /* The single hero photograph dissolves into the same navy as the headline;
+     no duplicate image, text overlay on faces, or loss of caption contrast. */
+  .aact-home-2027 .aact-home-hero-visual-2027::after {
+    background: linear-gradient(to top, #0b192d 0%, #0b192db8 12%, #0b192d25 36%, transparent 65%);
+  }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .aact-home-2027 .aact-home-hero-visual-2027 { aspect-ratio: 16 / 7; max-height: 300px; }
+  .aact-home-2027 .aact-home-hero-copy-2027 { padding-block: 1.5rem 2rem; }
+  .aact-home-2027 .aact-home-actions-2027 { order: 1; margin-top: .85rem; }
+  .aact-home-2027 .aact-home-hero-copy-2027 > p:not(.aact-home-name-2027):not(.aact-home-subtitle-2027) { order: 2; margin-top: .85rem; }
+}
