@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   const { result, metrics } = await collectTimings(async () => {
     try {
       const { email, password, inviteToken } = await req.json()
-      if (!email?.trim() || !password) {
+      if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password || password.length > 200) {
         return NextResponse.json({ error: 'البريد الإلكتروني وكلمة المرور مطلوبان' }, { status: 400 })
       }
 

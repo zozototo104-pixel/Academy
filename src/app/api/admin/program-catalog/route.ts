@@ -130,7 +130,7 @@ export async function POST(req: NextRequest) {
         legacyData: catalog.options?.includeLegacyData === false,
       })
       for (const p of catalog.programs) {
-        const existing = await tx.program.findUnique({ where: { slug: p.slug }, select: { id: true } }).catch(() => null)
+        const existing = await tx.program.findUnique({ where: { slug: p.slug }, select: { id: true } })
         const programData = stripUndefined({
           slug: cleanText(p.slug, 160),
           titleAr: cleanText(p.titleAr, 260) || 'برنامج بدون عنوان',

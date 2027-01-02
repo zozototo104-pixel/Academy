@@ -251,13 +251,15 @@ export async function nextInvoiceNo(client: Pick<typeof db, 'payment'> = db): Pr
 // nextInvoiceNo يولد المرشح، أما سباق P2002 فلا يظهر إلا عند create.
 // لذلك أي إنشاء فاتورة جديد يجب أن يمر عبر هذا helper ليعيد المحاولة حتى 5 مرات.
 export async function createPaymentWithInvoiceNo(data: Record<string, any>, client: any = db, maxAttempts = 5) {
+  const isTx = client !== db && typeof client?.$transaction !== 'function'
+  const attempts = isTx ? 1 : maxAttempts
   let lastError: any = null
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const invoiceNo = await nextInvoiceNo()
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const invoiceNo = await nextInvoiceNo(client)
     try {
       return await client.payment.create({ data: { ...data, invoiceNo } })
     } catch (error: any) {
-      if (!isUniqueConstraintError(error)) throw error
+      if (!isUniqueConstraintError(error) || isTx) throw error
       lastError = error
     }
   }

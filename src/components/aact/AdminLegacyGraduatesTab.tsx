@@ -567,7 +567,7 @@ export default function AdminLegacyGraduatesTab() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button onClick={openAdd} className="gap-2 bg-[#0f2b46] text-white hover:bg-[#12365c]"><Plus className="h-4 w-4" /> إضافة خريج</Button>
-              <Button variant="outline" onClick={() => window.open('/api/admin/legacy-graduates/template', '_blank')} className="gap-2"><FileSpreadsheet className="h-4 w-4" /> تحميل نموذج Excel</Button>
+              <Button variant="outline" onClick={() => window.open('/api/admin/legacy-graduates/template', '_blank', 'noopener,noreferrer')} className="gap-2"><FileSpreadsheet className="h-4 w-4" /> تحميل نموذج Excel</Button>
             </div>
           </div>
 
@@ -753,7 +753,7 @@ export default function AdminLegacyGraduatesTab() {
                   <Button size="sm" variant="outline" onClick={() => { if (cert.user?.id) openStudentPreview(cert.user.id); else setProfileFor(cert) }} className="gap-1"><Eye className="h-3.5 w-3.5" /> عرض</Button>
                   <Button size="sm" variant="outline" onClick={() => openUpload(cert)} className="gap-1"><Upload className="h-3.5 w-3.5" /> رفع/ختم</Button>
                   {cert.valid && cert.uploadedFileKey && cert.stampedFileKey && <CertificateStudentNotifyButton certificateId={cert.id} source="legacy" disabled={Boolean(busy)} />}
-                  <Button size="sm" variant="outline" onClick={() => window.open(`/api/pdf/certificates/${encodeURIComponent(cert.serial)}`, '_blank')} className="gap-1"><Download className="h-3.5 w-3.5" /> تحميل PDF</Button>
+                  <Button size="sm" variant="outline" onClick={() => window.open(`/api/pdf/certificates/${encodeURIComponent(cert.serial)}`, '_blank', 'noopener,noreferrer')} className="gap-1"><Download className="h-3.5 w-3.5" /> تحميل PDF</Button>
                   <Button size="sm" variant="outline" onClick={() => resendInvite(cert)} disabled={busy === `invite:${cert.id}`} className="gap-1"><Mail className="h-3.5 w-3.5" /> إرسال التفعيل</Button>
                   <Button size="sm" variant="outline" onClick={() => openEdit(cert)} className="gap-1"><PenLine className="h-3.5 w-3.5" /> تعديل</Button>
                   {cert.valid ? <Button size="sm" variant="destructive" onClick={() => revoke(cert)} disabled={Boolean(busy)} className="gap-1"><ShieldOff className="h-3.5 w-3.5" /> إلغاء</Button> : cert.restoreBlockedReason === null ? (

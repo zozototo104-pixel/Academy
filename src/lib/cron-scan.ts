@@ -135,6 +135,7 @@ export async function runCursorScan<Row extends { id: string }>(
   const deadline = Date.now() + Math.max(1, input.budgetMs ?? 10_000)
   const limit = Math.min(5_000, Math.max(1, input.limit ?? 1_000))
   const batchSize = Math.min(200, Math.max(1, input.batchSize))
+  let threw = false
   try {
     scan: while (progress.scanned < limit && Date.now() < deadline) {
       const take = Math.min(batchSize, limit - progress.scanned)
@@ -190,13 +191,19 @@ export async function runCursorScan<Row extends { id: string }>(
       }
     }
   } catch (error) {
+    threw = true
     state.errors++
     state.lastErrorAt = new Date().toISOString()
     throw error
   } finally {
     state.lease = null
     state.leaseUntil = 0
-    await save()
+    try {
+      await save()
+    } catch (saveError) {
+      if (!threw) throw saveError
+      console.error('cron scan lease release failed after error:', saveError)
+    }
     progress.errors = state.errors
     progress.quarantined = state.quarantine.length
     progress.quarantineEvicted = state.quarantineEvicted

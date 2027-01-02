@@ -34,8 +34,12 @@ const createVideoSchema = z
     url: z.string().url().max(2000),
     provider: z.string().max(50).optional(),
     embedId: z.string().max(200).optional(),
-    thumbnailUrl: z.string().url().max(2000).optional(),
-    originalUrl: z.string().url().max(2000).optional(),
+    thumbnailUrl: z.string().url().max(2000).refine((v) => {
+      try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+    }, 'رابط HTTPS صالح مطلوب').optional(),
+    originalUrl: z.string().url().max(2000).refine((v) => {
+      try { const u = new URL(v); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+    }, 'رابط HTTPS صالح مطلوب').optional(),
     mimeType: z.string().max(100).optional(),
     durationSec: z.number().int().min(0).optional(),
     order: z.number().int().min(0).optional(),

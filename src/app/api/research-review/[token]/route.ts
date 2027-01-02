@@ -75,13 +75,14 @@ export async function GET(req: NextRequest, ctx: RouteContext) {
         mimeType: assignment.appreciationCertMime,
       })
       if (!stored) return NextResponse.json({ error: 'تعذر قراءة شهادة الشكر من التخزين' }, { status: 404 })
-      const mimeType = assignment.appreciationCertMime || 'application/pdf'
-      const inline = req.nextUrl.searchParams.get('inline') === '1' && (mimeType === 'application/pdf' || mimeType.startsWith('image/'))
+      const mimeType = String(assignment.appreciationCertMime || 'application/pdf').split(';')[0].trim().toLowerCase()
+      const inline = req.nextUrl.searchParams.get('inline') === '1' && new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']).has(mimeType)
       return new NextResponse(new Uint8Array(stored.buffer), {
         headers: {
           'Content-Type': mimeType,
           'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', assignment.appreciationCertFileName || 'appreciation-certificate.pdf'),
           'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "sandbox; default-src 'none'",
           'Cache-Control': 'no-store',
         },
       })

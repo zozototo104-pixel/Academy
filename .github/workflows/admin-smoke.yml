@@ -6,7 +6,7 @@ on:
       base_url:
         description: "Production or preview URL to test"
         required: true
-        default: "https://academy-raqaba.vercel.app"
+        default: ""
 
 permissions:
   contents: read

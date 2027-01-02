@@ -20,6 +20,9 @@ function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message)
 }
 
+const FUTURE_VALID_UNTIL = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
+const FUTURE_VALID_UNTIL_DAY = FUTURE_VALID_UNTIL.toISOString().slice(0, 10)
+
 function mockRepresentative(overrides: Record<string, unknown> = {}) {
   return {
     id: 'rep-1',
@@ -28,7 +31,7 @@ function mockRepresentative(overrides: Record<string, unknown> = {}) {
     status: 'ACTIVE',
     cardNumber: 'REP-2026-0001',
     validFrom: new Date('2026-01-01T00:00:00.000Z'),
-    validUntil: new Date('2027-01-01T00:00:00.000Z'),
+    validUntil: FUTURE_VALID_UNTIL,
     fullName: 'ممثل الاختبار',
     displayTitle: 'ممثل الأكاديمية',
     degreeTitle: 'دكتوراه مهنية',
@@ -87,7 +90,7 @@ async function testGetPublicAllowlist() {
   assert(body.representative.fullName === 'ممثل الاختبار', 'GET must return public representative name')
   assert(body.representative.cardNumber === 'REP-2026-0001', 'GET public payload must include card number')
   assert(String(body.representative.validFrom || '').startsWith('2026-01-01'), 'GET public payload must include validity start date')
-  assert(String(body.representative.validUntil || '').startsWith('2027-01-01'), 'GET public payload must include validity end date')
+  assert(String(body.representative.validUntil || '').startsWith(FUTURE_VALID_UNTIL_DAY), 'GET public payload must include validity end date')
   assert(!('phone' in body.representative), 'GET public payload must not include phone')
   assert(!('email' in body.representative), 'GET public payload must not include email')
   assert(!('whatsapp' in body.representative), 'GET public payload must not include whatsapp')

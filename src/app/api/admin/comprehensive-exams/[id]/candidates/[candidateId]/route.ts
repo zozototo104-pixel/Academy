@@ -206,7 +206,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         const payment = await tx.payment.create({ data: {
           comprehensiveExamCandidateId: candidate.id,
           userId: candidate.userId,
-          invoiceNo: await nextInvoiceNo(),
+          invoiceNo: await nextInvoiceNo(tx),
           purpose: 'SERVICE_FEE',
           description: `رسوم معادلة الشهادة — ${candidate.exam.title}`,
           amount: amountCents / 100,

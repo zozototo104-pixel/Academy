@@ -28,6 +28,7 @@ export async function GET(request: NextRequest) {
   // close reservations whose codes have all expired, then invite the head
   // of any waitlist whose campaign now has a free seat. Failure-isolated:
   // it must never break the health check below.
+  let scholarshipSweepFailed = false
   try {
     if (scholarshipOrganizationEnabled()) {
       await releaseStaleGrantOperations(db, {})
@@ -44,8 +45,10 @@ export async function GET(request: NextRequest) {
       }
     }
   } catch (e) {
+    scholarshipSweepFailed = true
     console.error('scholarship organization sweep failed', e)
   }
   const result = await textAiCheckAllModelHealth({ maxMs: 40_000 })
-  return NextResponse.json(redactDeep({ ok: true, expiredWaiverCodes: expired.count, ...result }))
+  const ok = !scholarshipSweepFailed
+  return NextResponse.json(redactDeep({ ok, scholarshipSweepFailed, expiredWaiverCodes: expired.count, ...result }), { status: ok ? 200 : 503 })
 }

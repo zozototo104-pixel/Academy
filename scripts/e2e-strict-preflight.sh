@@ -9,14 +9,18 @@ login_token=""
 redact_sensitive_artifacts() {
   set +e
   rm -f "$out/admin-login.payload.json"
-  python - "$out" "${E2E_ADMIN_PASSWORD:-}" "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" "${login_token:-}" <<'PY' >/dev/null 2>&1 || true
+  LOGIN_TOKEN="${login_token:-}" python - "$out" <<'PY' >/dev/null 2>&1 || true
 import json
 import os
 import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-secrets = [value for value in sys.argv[2:] if value]
+secrets = [value for value in (
+    os.environ.get('E2E_ADMIN_PASSWORD', ''),
+    os.environ.get('VERCEL_AUTOMATION_BYPASS_SECRET', ''),
+    os.environ.get('LOGIN_TOKEN', ''),
+) if value]
 secret_markers = ('token', 'password', 'secret', 'authorization', 'cookie')
 
 def redact_json(value):

@@ -6,7 +6,7 @@ on:
       base_url:
         description: "Production or preview URL to test"
         required: true
-        default: "https://academy-raqaba.vercel.app"
+        default: ""
 
 permissions:
   contents: read
@@ -62,6 +62,10 @@ jobs:
 
       - name: Run performance guardrails suite
         run: bun run e2e:perf
+
+      - name: Sanitize performance artifacts before upload
+        if: always()
+        run: bash scripts/sanitize-e2e-artifacts.sh test-results playwright-report
 
       - name: Upload performance guardrails report
         if: always()

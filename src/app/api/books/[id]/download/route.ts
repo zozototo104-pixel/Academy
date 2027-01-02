@@ -69,7 +69,12 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     const historicFile = historicLocalBookKey(book.fileUrl)
     const historicKey = !book.storageKey ? historicFile || (book.fileUrl ? null : historicLink) : null
     const hasStoredFile = Boolean(book.fileName || book.storageKey || book.fileUrl || book.data || historicKey)
+    const isHttpsLink = (value?: string | null) => {
+      if (!value) return false
+      try { const u = new URL(value); return u.protocol === 'https:' && !u.username && !u.password } catch { return false }
+    }
     if (!hasStoredFile && book.link) {
+      if (!isHttpsLink(book.link)) return NextResponse.json({ error: 'رابط الكتاب غير آمن' }, { status: 400 })
       return NextResponse.redirect(book.link, { status: 302 })
     }
 
@@ -85,14 +90,21 @@ export async function GET(_req: NextRequest, context: RouteContext) {
       streamed = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
     }
     if (!streamed) {
-      if (book.link && !historicLink) return NextResponse.redirect(book.link, { status: 302 })
+      if (book.link && !historicLink) {
+        if (!isHttpsLink(book.link)) return NextResponse.json({ error: 'رابط الكتاب غير آمن' }, { status: 400 })
+        return NextResponse.redirect(book.link, { status: 302 })
+      }
       return NextResponse.json({ error: 'لا يوجد ملف أو رابط متاح لهذا الكتاب' }, { status: 404 })
     }
 
     const filename = safeFileName(book.fileName || `${book.title || 'aact-book'}.pdf`)
+    const mimeType = String(streamed.mimeType || book.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+    const safeInline = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']).has(mimeType)
     const headers: Record<string, string> = {
-      'Content-Type': streamed.mimeType || book.mimeType || 'application/octet-stream',
-      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'Content-Type': mimeType,
+      'Content-Disposition': `${safeInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'; frame-ancestors 'self'",
       'Cache-Control': 'private, no-store, max-age=0',
     }
     // Content-Length only when known without buffering; otherwise the

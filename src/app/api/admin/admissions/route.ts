@@ -406,7 +406,7 @@ export async function PATCH(req: NextRequest) {
           const tuitionInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
             admissionId: id,
             userId: app.userId,
-            invoiceNo: await nextInvoiceNo(),
+            invoiceNo: await nextInvoiceNo(tx),
             purpose: 'TUITION',
             description: `الرسوم الدراسية الكاملة للدخول للبرنامج — ${app.program}`,
             amount: tuition,
@@ -479,7 +479,7 @@ export async function PATCH(req: NextRequest) {
             data: {
               admissionId: id,
               userId: app.userId,
-              invoiceNo: await nextInvoiceNo(),
+              invoiceNo: await nextInvoiceNo(tx),
               purpose: 'SERVICE_FEE',
               description: `رسوم تنفيذ الخدمة — ${app.program}`,
               amount,

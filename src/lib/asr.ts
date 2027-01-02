@@ -189,9 +189,10 @@ async function transcribeWithGemini(audioBase64: string, options: TranscribeAudi
 async function transcribeWithWhisperCompatible(audioBase64: string, mimeType: string, requestTimeoutMs = 25_000) {
   const { clean } = cleanBase64AndMime(audioBase64, mimeType)
   if (!clean) return null
+  const groqKey = (process.env.GROQ_API_KEY || process.env.GROQ_API_KEYS || '').split(/[,\n]/).map((s) => s.trim()).find(Boolean) || ''
   const providers = [
     { name: 'OPENAI', key: process.env.OPENAI_API_KEY || '', base: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1', model: process.env.OPENAI_ASR_MODEL || 'whisper-1' },
-    { name: 'GROQ', key: process.env.GROQ_API_KEY || '', base: process.env.GROQ_API_BASE || 'https://api.groq.com/openai/v1', model: process.env.GROQ_ASR_MODEL || 'whisper-large-v3-turbo' },
+    { name: 'GROQ', key: groqKey, base: process.env.GROQ_API_BASE || 'https://api.groq.com/openai/v1', model: process.env.GROQ_ASR_MODEL || 'whisper-large-v3-turbo' },
   ].filter((p) => p.key.trim())
   if (!providers.length) return null
   const audioBuffer = Buffer.from(clean, 'base64')

@@ -28,7 +28,7 @@ function escapeHtml(value: string) {
 }
 
 export function isMailEnabled() {
-  return Boolean(process.env.RESEND_API_KEY && process.env.MAIL_FROM)
+  return Boolean(process.env.RESEND_API_KEY && (process.env.MAIL_FROM || process.env.RESEND_FROM))
 }
 
 export function makeBasicEmailHtml(title: string, body: string, link?: string) {
@@ -50,9 +50,9 @@ export function makeBasicEmailHtml(title: string, body: string, link?: string) {
 
 export async function sendMail(input: MailInput): Promise<MailResult> {
   const apiKey = process.env.RESEND_API_KEY
-  const from = process.env.MAIL_FROM
+  const from = process.env.MAIL_FROM || process.env.RESEND_FROM
   if (!apiKey || !from) {
-    console.log('mail skipped: RESEND_API_KEY or MAIL_FROM is not configured')
+    console.log('mail skipped: RESEND_API_KEY or MAIL_FROM/RESEND_FROM is not configured')
     return { ok: true, skipped: true }
   }
 

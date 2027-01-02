@@ -166,13 +166,13 @@ async function listQuestions(programId: string, status?: string | null) {
     ORDER BY ("status" = 'PENDING_REVIEW') DESC, "createdAt" DESC, "id" ASC
     LIMIT 300
   `)
-  const items = rawItems.map((item) => ({
+  const items = rawItems.map(({ distractorRationales, ...item }) => ({
     ...item,
     distractorRationaleIssues: detectDistractorRationaleContradictions({
       type: item.type,
       options: item.options,
       correctAnswer: item.correctAnswer,
-      distractorRationales: item.distractorRationales,
+      distractorRationales,
       reviewNotes: item.verifierReason,
     }).reasons,
   }))

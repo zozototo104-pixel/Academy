@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useAppStore, type View } from '@/lib/store'
+import { routeStateFromLocation } from '@/lib/app-routes'
 import { Header, Footer, FloatingActions } from '@/components/aact/Shell'
 import { ProgramsView } from '@/components/aact/ProgramsView'
 import { ProgramDetailsView } from '@/components/aact/ProgramDetailsView'
@@ -22,6 +23,7 @@ const supportedProgramViews: ReadonlySet<View> = new Set([
 
 export function ProgramsStandaloneClient() {
   const view = useAppStore((s) => s.view)
+  const authTab = useAppStore((s) => s.authTab)
   const setUser = useAppStore((s) => s.setUser)
   const [routeReady, setRouteReady] = useState(false)
   const [sessionReady, setSessionReady] = useState(false)
@@ -43,14 +45,28 @@ export function ProgramsStandaloneClient() {
   }, [setUser])
 
   useEffect(() => {
-    const path = window.location.pathname
-    if (path.startsWith('/programs/') && path.split('/').filter(Boolean)[1]) {
-      const slug = decodeURIComponent(path.split('/').filter(Boolean)[1] || '')
-      useAppStore.setState({ view: 'program-detail', programDetailsId: slug, mobileMenuOpen: false })
-    } else {
-      useAppStore.setState({ view: 'programs', mobileMenuOpen: false })
+    const syncRoute = () => {
+      try {
+        const route = routeStateFromLocation(window.location.pathname, window.location.search)
+        if (route.view === 'home' && window.location.pathname.startsWith('/programs')) {
+          useAppStore.setState({ view: 'programs', mobileMenuOpen: false })
+        } else {
+          useAppStore.setState({
+            view: route.view,
+            authTab: route.authTab || 'login',
+            programsFilter: route.programsFilter || null,
+            programDetailsId: route.programDetailsId || null,
+            mobileMenuOpen: false,
+          })
+        }
+      } catch {
+        useAppStore.setState({ view: 'programs', programsFilter: null, programDetailsId: null, mobileMenuOpen: false })
+      }
+      setRouteReady(true)
     }
-    setRouteReady(true)
+    syncRoute()
+    window.addEventListener('popstate', syncRoute)
+    return () => window.removeEventListener('popstate', syncRoute)
   }, [])
 
   useEffect(() => {
@@ -80,7 +96,7 @@ export function ProgramsStandaloneClient() {
             {effectiveView === 'directory' && <DirectoryView />}
             {effectiveView === 'about' && <AboutView />}
             {effectiveView === 'contact' && <ContactView />}
-            {effectiveView === 'auth' && <AuthView />}
+            {effectiveView === 'auth' && <AuthView initialTab={authTab} />}
           </>
         )}
       </main>

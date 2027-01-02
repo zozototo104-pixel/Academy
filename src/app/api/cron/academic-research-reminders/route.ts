@@ -235,8 +235,9 @@ export async function GET(request: NextRequest) {
       }
     }
 
+    const ok = failedReviewerReminders === 0 && uncertainReviewerReminders === 0
     return NextResponse.json({
-      ok: true,
+      ok,
       sentRenewal30d,
       sentRenewal7d,
       sentReviewerReminders,
@@ -245,7 +246,7 @@ export async function GET(request: NextRequest) {
       reconciledReviewerReminders,
       sentOverdueAlerts,
       expiredResearchers,
-    })
+    }, { status: ok ? 200 : 503 })
   } catch (error) {
     console.error('academic-research-reminders cron error:', error)
     return NextResponse.json({ error: 'تعذر تشغيل تذكيرات البحوث الأكاديمية' }, { status: 500 })

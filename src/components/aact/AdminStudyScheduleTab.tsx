@@ -236,7 +236,7 @@ export default function AdminStudyScheduleTab() {
     const params = action === 'template'
       ? 'action=template'
       : `action=export&programId=${encodeURIComponent(programId)}&semester=${encodeURIComponent(semester)}`
-    window.open(`/api/admin/study-schedule/import?${params}`, '_blank')
+    window.open(`/api/admin/study-schedule/import?${params}`, '_blank', 'noopener,noreferrer')
   }
 
   return (

@@ -143,7 +143,7 @@ function seedRepresentative(overrides: Partial<AcademyRepresentative> = {}) {
     status: 'ACTIVE',
     cardNumber: 'REP-1',
     validFrom: new Date('2026-01-01T00:00:00.000Z'),
-    validUntil: new Date('2027-01-01T00:00:00.000Z'),
+    validUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
     fullName: 'ممثل نشط',
     displayTitle: null,
     degreeTitle: null,

@@ -25,6 +25,7 @@ const AuthView = dynamic(() => import('@/components/aact/AuthView').then((m) => 
 
 export function ApplyStandaloneClient() {
   const view = useAppStore((s) => s.view)
+  const authTab = useAppStore((s) => s.authTab)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -78,7 +79,7 @@ export function ApplyStandaloneClient() {
         {effectiveView === 'directory' && <DirectoryView />}
         {effectiveView === 'about' && <AboutView />}
         {effectiveView === 'contact' && <ContactView />}
-        {effectiveView === 'auth' && <AuthView />}
+        {effectiveView === 'auth' && <AuthView initialTab={authTab} />}
       </main>
       {effectiveView !== 'auth' && <Footer />}
       <FloatingActions />

@@ -88,15 +88,21 @@ export async function notifyProgramStudents(
       select: { email: true },
     })
     await Promise.all(
-      users.map((u: { email: string }) =>
-        sendEmail({
+      users.map((u: { email: string }) => {
+        const safeHtmlBody = String(input.body || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;')
+        return sendEmail({
           to: u.email,
           subject: input.emailSubject as string,
           event: input.type,
-          html: `<p>${input.body}</p>`,
+          html: `<p>${safeHtmlBody}</p>`,
           text: input.body,
-        }).catch(() => false),
-      ),
+        }).catch(() => false)
+      }),
     )
   }
   return studentIds.length

@@ -6,10 +6,11 @@ import { hashPasswordResetToken, safePasswordResetTokenEquals } from '@/lib/pass
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}))
-    const token = String(body.token || '').trim()
-    const password = String(body.password || '')
+    const token = typeof body.token === 'string' ? body.token.trim() : ''
+    const password = typeof body.password === 'string' ? body.password : ''
     if (!token || !password) return NextResponse.json({ error: 'رمز إعادة التعيين وكلمة المرور الجديدة مطلوبان' }, { status: 400 })
     if (password.length < 6) return NextResponse.json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' }, { status: 400 })
+    if (password.length > 200) return NextResponse.json({ error: 'كلمة المرور طويلة جداً' }, { status: 400 })
 
     const tokenHash = hashPasswordResetToken(token)
     const user = await db.user.findFirst({

@@ -55,8 +55,8 @@ export async function GET() {
     const s3CompatibleConfigured = enabled(process.env.AACT_S3_ENDPOINT) && enabled(process.env.AACT_S3_BUCKET) && enabled(process.env.AACT_S3_ACCESS_KEY_ID) && enabled(process.env.AACT_S3_SECRET_ACCESS_KEY)
     const env = {
       database: enabled(process.env.DATABASE_URL),
-      r2: r2LegacyConfigured || s3CompatibleConfigured,
-      storageProvider: s3CompatibleConfigured ? 'AACT_S3' : r2LegacyConfigured ? 'R2_LEGACY' : 'MISSING',
+      r2: s3CompatibleConfigured,
+      storageProvider: s3CompatibleConfigured ? 'AACT_S3' : r2LegacyConfigured ? 'R2_LEGACY_UNUSED' : 'MISSING',
       gemini: enabled(process.env.GEMINI_API_KEY),
       resend: enabled(process.env.RESEND_API_KEY) && enabled(process.env.MAIL_FROM || process.env.RESEND_FROM),
       dbPushEnabled: enabled(process.env.AACT_RUN_DB_PUSH),
@@ -66,7 +66,7 @@ export async function GET() {
 
     const warnings = [
       !env.database ? 'DATABASE_URL غير موجود: المنصة لن تعمل دون قاعدة البيانات.' : null,
-      !env.r2 ? 'Cloudflare R2 غير مكتمل: قد تفشل ملفات الكتب/الواجبات/المناقشات.' : null,
+      !env.r2 ? 'تخزين AACT_S3_* غير مكتمل: قد تفشل ملفات الكتب/الواجبات/المناقشات.' : null,
       !env.gemini ? 'GEMINI_API_KEY غير موجود: ميزات الذكاء الاصطناعي لن تعمل.' : null,
       !env.resend ? 'Resend/MAIL_FROM غير مفعّل: رسائل البريد قد لا تصل إلا إذا كان SMTP مهيأً من لوحة الإدارة.' : null,
       env.dbPushEnabled ? 'AACT_RUN_DB_PUSH ما زال مفعّلًا. عطّله بعد تحديث قاعدة البيانات.' : null,
@@ -82,7 +82,7 @@ export async function GET() {
 
     const checklist = [
       { group: 'البيئة', item: 'قاعدة البيانات متصلة', ok: env.database, severity: 'CRITICAL', action: 'تحقق من DATABASE_URL في Vercel.' },
-      { group: 'البيئة', item: 'Cloudflare R2 مهيأ', ok: env.r2, severity: 'HIGH', action: 'أكمل متغيرات التخزين: AACT_S3_ENDPOINT و AACT_S3_BUCKET و AACT_S3_ACCESS_KEY_ID و AACT_S3_SECRET_ACCESS_KEY، أو متغيرات R2 القديمة R2_ACCOUNT_ID و R2_ACCESS_KEY_ID و R2_SECRET_ACCESS_KEY و R2_BUCKET.' },
+      { group: 'البيئة', item: 'Cloudflare R2 مهيأ', ok: env.r2, severity: 'HIGH', action: 'أكمل متغيرات التخزين الفعّالة: AACT_S3_ENDPOINT و AACT_S3_BUCKET و AACT_S3_ACCESS_KEY_ID و AACT_S3_SECRET_ACCESS_KEY.' },
       { group: 'البيئة', item: 'Gemini AI مهيأ', ok: env.gemini, severity: 'MEDIUM', action: 'أضف GEMINI_API_KEY حتى تعمل ميزات الذكاء.' },
       { group: 'البريد', item: 'البريد الرسمي مفعّل', ok: env.resend, severity: 'HIGH', action: 'أضف RESEND_API_KEY و MAIL_FROM أو فعّل SMTP من لوحة الإدارة.' },
       { group: 'الأمان', item: 'تهيئة القاعدة التلقائية معطلة', ok: !env.dbSetupEnabled, severity: 'CRITICAL', action: 'عطّل AACT_RUN_DB_SETUP بعد الإطلاق.' },

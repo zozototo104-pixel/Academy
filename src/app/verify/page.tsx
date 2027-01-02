@@ -9,7 +9,15 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
 }
 
-export default function VerifyPage() {
+export default async function VerifyPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ serial?: string | string[] }>
+}) {
+  const resolved = searchParams ? await searchParams : {}
+  const rawSerial = Array.isArray(resolved.serial) ? resolved.serial[0] : resolved.serial
+  const serial = typeof rawSerial === 'string' ? rawSerial.trim() : ''
+  const verifyHref = serial ? `/?view=verify&serial=${encodeURIComponent(serial)}` : '/?view=verify'
   return (
     <main className="min-h-screen bg-[#0f1c35] text-white" dir="rtl">
       <div className="mx-auto max-w-4xl px-5 py-12 sm:px-8">
@@ -28,7 +36,7 @@ export default function VerifyPage() {
           <p className="mt-4 text-sm font-semibold leading-8 text-white/68">
             اضغط الزر التالي لفتح أداة التحقق التفاعلية داخل المنصة. لا تعتمد أي شهادة لا تظهر نتيجتها من الرابط الرسمي للأكاديمية.
           </p>
-          <Link href="/?view=verify" className="mt-5 inline-flex rounded-full bg-[#c9a227] px-5 py-3 text-sm font-black text-[#0f1c35] hover:bg-[#d8b45c]">
+          <Link href={verifyHref} className="mt-5 inline-flex rounded-full bg-[#c9a227] px-5 py-3 text-sm font-black text-[#0f1c35] hover:bg-[#d8b45c]">
             فتح أداة التحقق
           </Link>
           <div className="mt-6 rounded-2xl border border-[#c9a227]/20 bg-[#0f1c35]/70 p-4 text-xs font-bold leading-7 text-white/65">

@@ -52,8 +52,9 @@ export async function GET(_req: Request, { params }: { params: Promise<{ slug: s
   })
   if (!stored) return NextResponse.json({ error: 'FILE_UNREADABLE' }, { status: 404 })
 
-  const mimeType = stored.mimeType || file.mimeType || 'application/octet-stream'
-  const disposition = /^image\//i.test(mimeType) || mimeType === 'application/pdf' ? 'inline' : 'attachment'
+  const mimeType = String(stored.mimeType || file.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+  const safeInline = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']).has(mimeType)
+  const disposition = safeInline ? 'inline' : 'attachment'
   const fileName = safeFileName(file.fileName || file.title)
 
   return new NextResponse(new Uint8Array(stored.buffer), {
@@ -62,6 +63,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ slug: s
       'Cache-Control': 'private, no-store, max-age=0',
       'Content-Disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'",
     },
   })
 }

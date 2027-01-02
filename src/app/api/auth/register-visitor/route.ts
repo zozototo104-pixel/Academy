@@ -61,11 +61,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'تعذر معالجة طلب التسجيل.' }, { status: 400 })
     }
 
-    if (!name?.trim() || !email?.trim() || !password) {
+    if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string' || !name.trim() || !email.trim() || !password) {
       return NextResponse.json({ error: 'الاسم والبريد الإلكتروني وكلمة المرور مطلوبة' }, { status: 400 })
     }
     if (password.length < 6) {
       return NextResponse.json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' }, { status: 400 })
+    }
+    if (password.length > 200) {
+      return NextResponse.json({ error: 'كلمة المرور طويلة جداً' }, { status: 400 })
     }
     const phoneValue = typeof phone === 'string' && phone.trim() ? phone.trim() : null
     if (phoneValue) {

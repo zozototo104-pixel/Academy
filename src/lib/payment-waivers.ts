@@ -51,7 +51,7 @@ export async function applyScholarshipToNewInvoiceData(tx: any, data: any) {
   const app = await tx.admissionApplication.findUnique({
     where: { id: data.admissionId },
     select: { scholarshipFull: true },
-  }).catch(() => null)
+  })
   if (!app?.scholarshipFull) return data
 
   const originalAmountCents = Number(data.amountCents ?? dollarsToCents(Number(data.amount || 0)))
@@ -150,6 +150,7 @@ async function ensureTuitionInvoiceWithWaiverCredit(params: {
   const nextWaivedCents = alreadyWaivedCents + creditCents
   const nextRemainingCents = Math.max(0, currentRemainingCents - creditCents)
 
+  const hasWaiverCredit = nextWaivedCents > 0
   const data = {
     userId: params.app.userId || null,
     purpose: 'TUITION',
@@ -157,15 +158,20 @@ async function ensureTuitionInvoiceWithWaiverCredit(params: {
     amount: centsToDollars(nextRemainingCents),
     amountCents: nextRemainingCents,
     status: nextRemainingCents === 0 ? 'WAIVED' : 'UNPAID',
-    waiverType: params.waiverType,
-    waiverStatus: 'APPROVED',
-    waiverReason: params.reason,
-    waivedAmount: centsToDollars(nextWaivedCents),
-    waivedAmountCents: nextWaivedCents,
+    ...(hasWaiverCredit ? {
+      waiverType: params.waiverType,
+      waiverStatus: 'APPROVED',
+      waiverReason: params.reason,
+      waivedAmount: centsToDollars(nextWaivedCents),
+      waivedAmountCents: nextWaivedCents,
+      waiverApprovedById: params.actor.id || null,
+      waiverApprovedAt: new Date(),
+    } : {
+      waivedAmount: 0,
+      waivedAmountCents: 0,
+    }),
     originalAmount: centsToDollars(originalCents),
     originalAmountCents: originalCents,
-    waiverApprovedById: params.actor.id || null,
-    waiverApprovedAt: new Date(),
     payerName: params.app.fullName,
     payerEmail: params.app.email,
     payerCountry: params.app.country,
@@ -326,12 +332,16 @@ export async function createPaymentWaiverCode(params: {
 
   const waiver = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${params.paymentId} FOR UPDATE`
+    const freshPay = await tx.payment.findUnique({
+      where: { id: params.paymentId },
+      select: { status: true, waivedAmount: true, waivedAmountCents: true, amount: true, originalAmount: true, originalAmountCents: true },
+    })
+    if (!freshPay) throw new Error('الفاتورة غير موجودة')
+    if (freshPay.status === 'PAID') throw new Error('لا يمكن إنشاء كود إعفاء لفاتورة مسددة فعلياً')
+    if (freshPay.status === 'WAIVED') throw new Error('هذه الفاتورة معفاة مسبقاً')
+    if (freshPay.status !== 'UNPAID') throw new Error('لا يمكن إنشاء كود إعفاء لهذه الفاتورة حالياً')
     if (isResearcherInvoice) {
-      const freshPay = await tx.payment.findUnique({
-        where: { id: params.paymentId },
-        select: { waivedAmount: true, waivedAmountCents: true },
-      })
-      const alreadyWaived = Number(freshPay?.waivedAmountCents || 0) > 0 || Number(freshPay?.waivedAmount || 0) > 0
+      const alreadyWaived = Number(freshPay.waivedAmountCents || 0) > 0 || Number(freshPay.waivedAmount || 0) > 0
       const priorApproved = await tx.paymentWaiverCode.findFirst({
         where: { paymentId: params.paymentId, status: 'APPROVED' },
         select: { id: true },
@@ -346,7 +356,7 @@ export async function createPaymentWaiverCode(params: {
     })
     if (activeWaiver) throw new ActivePaymentWaiverExistsError(activeWaiver.codePreview)
 
-    return tx.paymentWaiverCode.create({
+    const created = await tx.paymentWaiverCode.create({
       data: {
         paymentId: payment.id,
         codeHash: hashWaiverCode(code),
@@ -359,17 +369,18 @@ export async function createPaymentWaiverCode(params: {
         expiresAt,
       },
     })
-  })
-
-  await db.payment.update({
-    where: { id: payment.id },
-    data: {
-      waiverType: params.waiverType,
-      waiverStatus: 'REQUESTED',
-      waiverReason: reason,
-      originalAmount: payment.originalAmount ?? payment.amount,
-      originalAmountCents: payment.originalAmountCents ?? currentCents,
-    },
+    const pinned = await tx.payment.updateMany({
+      where: { id: payment.id, status: 'UNPAID' },
+      data: {
+        waiverType: params.waiverType,
+        waiverStatus: 'REQUESTED',
+        waiverReason: reason,
+        originalAmount: freshPay.originalAmount ?? freshPay.amount,
+        originalAmountCents: freshPay.originalAmountCents ?? currentCents,
+      },
+    })
+    if (pinned.count !== 1) throw new Error('تغيرت حالة الفاتورة أثناء المعالجة — حاول مرة أخرى')
+    return created
   })
 
   await audit(params.actor || { name: 'Admin' }, 'PAYMENT_WAIVER_CODE_CREATED', 'Payment', payment.id, `${payment.invoiceNo} — ${params.waiverType} — ${waiver.codePreview}`)
@@ -520,6 +531,11 @@ export async function resendPaymentWaiverCode(params: {
 
   const { oldWaiver, waiver, code } = await db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${params.paymentId} FOR UPDATE`
+    const freshPay = await tx.payment.findUnique({ where: { id: params.paymentId }, select: { status: true } })
+    if (!freshPay) throw new Error('الفاتورة غير موجودة')
+    if (freshPay.status === 'PAID') throw new Error('لا يمكن إعادة إرسال إعفاء لفاتورة مسددة فعلياً')
+    if (freshPay.status === 'WAIVED') throw new Error('هذه الفاتورة معفاة مسبقاً')
+    if (freshPay.status !== 'UNPAID') throw new Error('لا يمكن إعادة إرسال إعفاء لهذه الفاتورة حالياً')
     const verified = await tx.paymentWaiverCode.findFirst({ where: { paymentId: params.paymentId, status: 'VERIFIED' } })
     if (verified) throw new Error('الكود مدخل من الطالب وبانتظار الاعتماد — لا يمكن إعادة إرساله')
     const issued = await tx.paymentWaiverCode.findFirst({ where: { paymentId: params.paymentId, status: 'ISSUED' }, orderBy: { createdAt: 'desc' } })
@@ -540,12 +556,12 @@ export async function resendPaymentWaiverCode(params: {
         expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
       },
     })
+    const pinned = await tx.payment.updateMany({
+      where: { id: payment.id, status: 'UNPAID' },
+      data: { waiverType: created.waiverType, waiverStatus: 'REQUESTED', waiverReason: created.reason },
+    })
+    if (pinned.count !== 1) throw new Error('تغيرت حالة الفاتورة أثناء المعالجة — حاول مرة أخرى')
     return { oldWaiver: issued, waiver: created, code: nextCode }
-  })
-
-  await db.payment.update({
-    where: { id: payment.id },
-    data: { waiverType: waiver.waiverType, waiverStatus: 'REQUESTED', waiverReason: waiver.reason },
   })
   await audit(params.actor || { name: 'Admin' }, 'PAYMENT_WAIVER_CODE_RESENT', 'Payment', payment.id, `${payment.invoiceNo} — ${oldWaiver.codePreview} → ${waiver.codePreview}`)
   const { emailStatus, waiverLink, recipient } = await deliverWaiverCode({ payment, waiverType: waiver.waiverType, reason: waiver.reason, code, isResend: true })
@@ -624,7 +640,6 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
       data: { status: 'VERIFIED', verifiedById: params.user.id, verifiedAt },
     })
     if (atomic.count === 0) return failedResult('USED')
-    await tx.paymentWaiverAttempt.create({ data: { paymentId: payment.id, userId: params.user.id, success: true } }).catch(() => null)
     const updated = await tx.paymentWaiverCode.findUniqueOrThrow({ where: { id: waiver.id } })
     await tx.payment.update({ where: { id: payment.id }, data: { waiverStatus: 'VERIFIED', waiverType: waiver.waiverType, waiverReason: waiver.reason } })
     return { ok: true, payment, updated }
@@ -636,6 +651,7 @@ export async function verifyPaymentWaiverCode(params: { paymentId: string; code:
     }
     throw waiverVerificationError(result.reason)
   }
+  await db.paymentWaiverAttempt.create({ data: { paymentId: result.payment.id, userId: params.user.id, success: true } }).catch(() => null)
 
   const admins = await db.user.findMany({ where: { role: 'ADMIN' }, select: { id: true } })
   const studentLabel = params.user.name || result.payment.payerName || 'الطالب'
