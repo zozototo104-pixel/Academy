@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
@@ -18,6 +19,7 @@ import { inferTotalTuition, roundMoney, tuitionPaidTotal } from '@/lib/tuition-i
 import { resolveProgramAdmissionDocumentRequirements } from '@/lib/admission-document-requirements'
 import { extractAdmissionDocumentReplacement } from '@/lib/admission-document-replacement'
 import { repairVerifiedStudentRecordOwnership, studentAdmissionOwnershipWhere, studentOwnsAdmission } from '@/lib/student-record-ownership'
+import { admissionUploadSessionAllowed, isInitialAdmissionUpload, pendingAdmissionUploadDocuments } from '@/lib/admission-upload-recovery'
 import { validateAdmissionFileSignature } from '@/lib/file-signature'
 import { dollarsToCents } from '@/lib/money'
 import { withTimedResponse, withTiming } from '@/lib/timing'
@@ -44,6 +46,7 @@ const ALLOWED_MIME = [
 
 const OPEN_APPLICATION_STATUSES = [
   'UPLOADING_DOCUMENTS',
+  'STAGED', // Legacy initial-upload records must converge on the existing request.
   'AWAITING_FEE',
   'UNDER_REVIEW',
   'DOCUMENTS_NEED_REPLACEMENT',
@@ -450,6 +453,24 @@ export async function POST(req: NextRequest) {
 
     const selectedTitle = programRec?.titleAr || program.trim()
     const admissionState = await withTiming('db_admissions_duplicate_or_create_application', () => withApplicationFeeRetry(() => db.$transaction(async (tx) => {
+      // Serialize the public admission decision with any admin update of
+      // the programme. Acquire Program before the email advisory/app row
+      // lock, matching finalize. FOR SHARE conflicts with ordinary UPDATE.
+      const [currentProgram] = await tx.$queryRaw<Array<{
+        id: string; active: boolean; slug: string; titleAr: string; category: string
+        registrationStatus: string; admissionRules: unknown
+      }>>`SELECT id, active, slug, "titleAr", category, "registrationStatus", "admissionRules" FROM "Program" WHERE id = ${programRec.id} FOR SHARE`
+      if (!currentProgram?.active) throw NextResponse.json({ error: 'البرنامج أو الخدمة المحددة غير موجودة أو غير متاحة حالياً. يرجى العودة إلى قائمة البرامج واختيارها من جديد.' }, { status: 400 })
+      if (currentProgram.slug === ACADEMIC_RESEARCHER_SLUG && !isAcademicResearchIntakeOpen(currentProgram)) {
+        throw NextResponse.json({ error: 'تقديم طلبات اعتماد الباحث الأكاديمي مغلق حتى اعتماد الإدارة للإعدادات وفتح التقديم.', code: 'RESEARCH_INTAKE_CLOSED' }, { status: 403 })
+      }
+      if (currentProgram.registrationStatus !== 'OPEN') {
+        throw NextResponse.json({ error: 'التسجيل في هذا البرنامج غير مفتوح حالياً. يرجى اختيار برنامج آخر أو متابعة الإعلانات الرسمية عند إعادة فتح التسجيل.', code: 'REGISTRATION_CLOSED' }, { status: 403 })
+      }
+      if (currentProgram.slug !== programRec.slug || currentProgram.category !== programRec.category ||
+          currentProgram.titleAr !== programRec.titleAr || !isDeepStrictEqual(currentProgram.admissionRules, programRec.admissionRules)) {
+        throw NextResponse.json({ error: 'تغيّرت بيانات البرنامج أثناء إعداد الطلب. حدّث صفحة التسجيل وراجع الشروط قبل إعادة التقديم.', code: 'ADMISSION_PROGRAM_CHANGED' }, { status: 409 })
+      }
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${submittedEmail} || ':' || ${programRec.id}))`
       const duplicateOpen = await tx.admissionApplication.findFirst({
         where: {
@@ -645,7 +666,7 @@ export async function POST(req: NextRequest) {
       if (!me || duplicateOpen.userId !== me.id) {
         return NextResponse.json({ existingOpen: true, message: 'لديك طلب مفتوح لهذا البرنامج — سجّل الدخول بنفس الإيميل لإكماله' })
       }
-      const canResumeUpload = duplicateOpen.status === 'UPLOADING_DOCUMENTS'
+      const canResumeUpload = isInitialAdmissionUpload(duplicateOpen.status)
       return NextResponse.json({
         message: canResumeUpload ? 'أكمل رفع ملفاتك' : 'لديك طلب مفتوح لهذا البرنامج. أعدنا الطلب الحالي بدون إنشاء فاتورة جديدة.',
         reference: duplicateOpen.reference,
@@ -776,7 +797,7 @@ export async function GET(req: NextRequest) {
       },
       learningWaitingRegistration: { select: { userId: true, programId: true, activatedAt: true, releasedAt: true, cohortId: true, cohort: { select: { activatedAt: true } } } },
       specializationProgram: { select: { id: true, titleAr: true, titleEn: true, category: true } },
-      files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } },
+      files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true, createdAt: true } },
       payments: {
         select: {
           id: true,
@@ -851,6 +872,7 @@ export async function GET(req: NextRequest) {
       app: any,
       ctx: { refundedIds: Set<string>; enrollmentSet: Set<string>; refundBlockedSet: Set<string>; aiActivationReadyIds: Set<string> },
       viewerUser: any,
+      guestVerified = false,
     ) => {
       const flow = getServiceFlow(app.programRef?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
@@ -946,11 +968,31 @@ export async function GET(req: NextRequest) {
       )
       const documentReplacementRequest = extractAdmissionDocumentReplacement(app.notes)
       const docRequirements = resolveProgramAdmissionDocumentRequirements(app.programRef, (app.files || []).map((f: any) => f.docType))
+      const initialUpload = isInitialAdmissionUpload(app.status)
+      const replacementUpload = app.status === 'DOCUMENTS_NEED_REPLACEMENT' && !!documentReplacementRequest
+      const sessionUpload = admissionUploadSessionAllowed(viewerUser, app)
+      // Viewing an assigned student's record does not authorize uploading.
+      // Guest verification retains the established replacement-only flow.
+      const canResumeDocumentUpload = (initialUpload && sessionUpload) ||
+        (replacementUpload && (sessionUpload || (!viewerUser && guestVerified)))
+      const pendingUploadDocs = canResumeDocumentUpload
+        ? pendingAdmissionUploadDocuments(docRequirements.missingDocs, docRequirements.allKnownDocs,
+            app.files || [], replacementUpload ? documentReplacementRequest : null)
+        : null
+      const optionalUploadDocs = canResumeDocumentUpload && initialUpload
+        ? resolveAdmissionRequiredDocuments({
+            slug: app.programRef?.slug, category: app.programRef?.category,
+            admissionRules: docRequirements.programRules, isServiceRequest: docRequirements.isServiceRequest,
+          }).activeDocs.filter(doc =>
+            !docRequirements.requiredDocs.some(required => required.type === doc.type) &&
+            !(app.files || []).some((file: any) => file.docType === doc.type))
+        : []
       return {
       id: app.id,
       reference: app.reference,
       fullName: app.fullName,
       program: app.program,
+      programId: app.programId || null,
       programSlug: app.programRef?.slug || null,
       specializationProgramId: app.specializationProgramId || null,
       specializationProgramTitle: app.specializationProgram?.titleAr || null,
@@ -986,7 +1028,10 @@ export async function GET(req: NextRequest) {
       requiredDocs: docRequirements.requiredDocs,
       missingDocs: docRequirements.missingDocs,
       documentReplacementRequest,
-      replacementUploadToken: app.status === 'DOCUMENTS_NEED_REPLACEMENT' && documentReplacementRequest ? createAdmissionUploadToken(app) : null,
+      canResumeDocumentUpload,
+      pendingUploadDocs,
+      optionalUploadDocs,
+      replacementUploadToken: replacementUpload && canResumeDocumentUpload ? createAdmissionUploadToken(app) : null,
       payments: rawPayments,
       tuitionPlan,
       theses: app.theses || [],
@@ -1022,7 +1067,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const serializePublic = (app: any) => {
+    const serializePublic = (app: any, signedIn = false) => {
       const flow = getServiceFlow(app.programRef?.slug)
       const isStudyProgram = flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
       const requestKind = flow?.kind || (isStudyProgram ? 'DEGREE_STUDY' : 'SERVICE_REQUEST')
@@ -1045,7 +1090,9 @@ export async function GET(req: NextRequest) {
         documents: [],
         tuitionPlan: null,
         theses: [],
-        nextAction: 'لأمان بياناتك، يعرض التتبع العام حالة مختصرة فقط. أدخل البريد الإلكتروني المسجل وآخر 4 أرقام من الهاتف معاً، أو سجّل دخولك بحساب الطالب، لعرض الفواتير والمرفقات والتفاصيل.',
+        nextAction: signedIn
+          ? 'لأمان بيانات صاحب الطلب، يعرض هذا الحساب حالة مختصرة فقط. سجّل الدخول بحساب صاحب الطلب لعرض الفواتير والمرفقات والتفاصيل.'
+          : 'لأمان بياناتك، يعرض التتبع العام حالة مختصرة فقط. أدخل البريد الإلكتروني المسجل وآخر 4 أرقام من الهاتف معاً، أو سجّل دخولك بحساب الطالب، لعرض الفواتير والمرفقات والتفاصيل.',
       }
     }
 
@@ -1092,7 +1139,7 @@ export async function GET(req: NextRequest) {
     if (!app) {
       return NextResponse.json({ error: 'لا يوجد طلب بهذا الكود المرجعي' }, { status: 404 })
     }
-    const user = await withTiming('db_admissions_current_user_tracking', () => getCurrentUser().catch(() => null))
+    const user = await withTiming('db_admissions_current_user_tracking', () => getCurrentUser({propagateLookupFailure:true}))
     const ownsApplication = !!user && (
       user.role === 'ADMIN' ||
       // المشرف مالكٌ لهذا التتبع فقط إن كان معيّناً على الطلب نفسه — أي مشرف
@@ -1100,9 +1147,14 @@ export async function GET(req: NextRequest) {
       (user.role === 'SUPERVISOR' && !!app.supervisorId && app.supervisorId === user.id) ||
       studentOwnsAdmission(user as any, app)
     )
-    const verified = ownsApplication || trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
+    const verifierMatches = trackingVerifierMatches(app, trackingEmail, trackingPhoneLast4)
+    const guestVerified = !user && verifierMatches
+    // Guest proof is not authority to read another applicant's full record
+    // inside a signed-in session. Preserve actual owner/staff verification,
+    // assigned supervisor reads, and the existing guest replacement flow.
+    const verified = ownsApplication || guestVerified || (admissionUploadSessionAllowed(user,app) && verifierMatches)
     const ctx = verified ? await loadTrackingContext([app]) : { refundedIds: new Set<string>(), enrollmentSet: new Set<string>(), refundBlockedSet: new Set<string>(), aiActivationReadyIds: new Set<string>() }
-    return NextResponse.json({ application: verified ? serialize(app, ctx, user) : serializePublic(app), verified, verificationRequired: !verified })
+    return NextResponse.json({ application: verified ? serialize(app, ctx, user, guestVerified) : serializePublic(app,!!user&&!admissionUploadSessionAllowed(user,app)), verified, verificationRequired: !verified })
   } catch (e: any) {
     console.error('admissions GET error:', e)
     return NextResponse.json({ error: 'حدث خطأ أثناء البحث عن الطلب' }, { status: 500 })

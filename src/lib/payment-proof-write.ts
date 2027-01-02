@@ -11,9 +11,10 @@ export async function writePaymentProof(
     remove: (key: string) => Promise<boolean>
     pending: (key: string) => Promise<void>
   },
+  persist?: () => Promise<any>,
 ): Promise<{ proof: any; duplicate: boolean }> {
   try {
-    return { proof: await client.paymentProof.create({ data }), duplicate: false }
+    return { proof: await (persist ? persist() : client.paymentProof.create({ data })), duplicate: false }
   } catch (writeError) {
     let existing: any
     try {

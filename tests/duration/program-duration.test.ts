@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import {
   getProgramMaxDays,
   getEnrollmentDeadline,
+  enrollmentStudyEnd,
   getSemesterUnitWindows,
   daysLeftUntil,
 } from '@/lib/program-duration'
@@ -24,6 +26,56 @@ describe('program max days', () => {
     const deadline = getEnrollmentDeadline(start, { category: 'DIPLOMA', maxStudyDays: null }, 30)
     expect(deadline?.toISOString().slice(0, 10)).toBe('2026-05-01')
     expect(daysLeftUntil(deadline!, new Date('2026-04-21T10:00:00.000Z'))).toBe(10)
+  })
+})
+
+describe('enrollment study end', () => {
+  const diploma = { category: 'DIPLOMA', maxStudyDays: null }
+  const registered = new Date('2026-01-01T10:00:00.000Z')
+  const launched = new Date('2026-03-01T10:00:00.000Z')
+
+  test('delayed launch runs from academicStartedAt, not registration', () => {
+    const end = enrollmentStudyEnd(
+      { createdAt: registered, academicStartedAt: launched, renewedUntil: null, extensionDays: 0 },
+      diploma,
+    )
+    expect(end?.toISOString().slice(0, 10)).toBe('2026-05-30')
+  })
+  test('extension days are added from the academic start', () => {
+    const end = enrollmentStudyEnd(
+      { createdAt: registered, academicStartedAt: launched, renewedUntil: null, extensionDays: 10 },
+      diploma,
+    )
+    expect(end?.toISOString().slice(0, 10)).toBe('2026-06-09')
+  })
+  test('renewedUntil wins over launch, extension and open duration', () => {
+    const renewedUntil = new Date('2026-12-01T10:00:00.000Z')
+    expect(enrollmentStudyEnd(
+      { createdAt: registered, academicStartedAt: launched, renewedUntil, extensionDays: 10 },
+      diploma,
+    )).toEqual(renewedUntil)
+    expect(enrollmentStudyEnd(
+      { createdAt: registered, academicStartedAt: launched, renewedUntil, extensionDays: 0 },
+      { category: 'ACCREDITATION', maxStudyDays: null },
+    )).toEqual(renewedUntil)
+  })
+  test('open duration without renewal has no calculated end', () => {
+    expect(enrollmentStudyEnd(
+      { createdAt: registered, academicStartedAt: launched, renewedUntil: null, extensionDays: 10 },
+      { category: 'ACCREDITATION', maxStudyDays: null },
+    )).toBeNull()
+  })
+  test('legacy enrollment without academicStartedAt falls back to registration', () => {
+    const end = enrollmentStudyEnd(
+      { createdAt: registered, academicStartedAt: null, renewedUntil: null, extensionDays: 0 },
+      diploma,
+    )
+    expect(end?.toISOString().slice(0, 10)).toBe('2026-04-01')
+  })
+  test('campus card uses enrollmentStudyEnd instead of a createdAt deadline', () => {
+    const source = readFileSync('src/lib/campus-context.ts', 'utf8')
+    expect(source).toContain('enrollmentStudyEnd(enrollment, enrollment.program)')
+    expect(source).not.toContain('getEnrollmentDeadline(new Date(enrollment.createdAt)')
   })
 })
 

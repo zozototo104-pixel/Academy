@@ -83,10 +83,12 @@ export function CertificateDialog({
   certificate,
   open,
   onClose,
+  portalContainer,
 }: {
   certificate: CertificateData | null
   open: boolean
   onClose: () => void
+  portalContainer?: HTMLElement | null
 }) {
   const [qr, setQr] = useState<string | null>(null)
   const [template, setTemplate] = useState<{ id: string; name: string; imageUrl: string; layoutJson?: any } | null>(null)
@@ -124,7 +126,7 @@ export function CertificateDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto p-0 sm:p-0" dir="rtl" aria-describedby={undefined}>
+      <DialogContent portalContainer={portalContainer} className="max-h-[92dvh] grid-cols-[minmax(0,1fr)] max-w-3xl [overflow-wrap:anywhere] overflow-y-auto p-0 sm:p-0" dir="rtl" aria-describedby={undefined}>
         <DialogTitle className="sr-only">شهادة رقمية رسمية — {certificate.holderName}</DialogTitle>
         <DialogDescription className="sr-only">
           {TYPE_LABEL[certificate.type] || 'شهادة رسمية'} برقم {certificate.serial}
@@ -205,7 +207,7 @@ export function CertificateDialog({
             {/* التوقيعات والQR */}
             <div className="mt-8 grid grid-cols-3 items-end gap-3">
               <div className="text-center">
-                <div className="mx-auto mb-1 h-10 w-28 border-b-2 border-[#0f2b46]/50" />
+                <div className="mx-auto mb-1 h-10 w-full max-w-28 border-b-2 border-[#0f2b46]/50" />
                 <p className="text-[10px] font-black text-[#0f2b46]">رئيس مجلس الإدارة</p>
                 <p className="text-[9px] text-slate-400">Chairman of the Board</p>
               </div>
@@ -214,7 +216,7 @@ export function CertificateDialog({
                 <p className="break-all font-mono text-[10px] font-bold text-[#0f2b46]" dir="ltr">{certificate.serial}</p>
               </div>
               <div className="text-center">
-                <div className="mx-auto mb-1 h-10 w-28 border-b-2 border-[#0f2b46]/50" />
+                <div className="mx-auto mb-1 h-10 w-full max-w-28 border-b-2 border-[#0f2b46]/50" />
                 <p className="text-[10px] font-black text-[#0f2b46]">المدير الأكاديمي</p>
                 <p className="text-[9px] text-slate-400">Academic Director</p>
               </div>
@@ -231,7 +233,7 @@ export function CertificateDialog({
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700">
             <ShieldCheck className="h-4 w-4" /> تحقق فوري عبر QR الآمن أو الرقم التسلسلي للشهادة
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button asChild variant="outline" className="border-emerald-200 font-bold text-emerald-700">
               <a href={`/api/verify/certificates/${encodeURIComponent(certificate.qrToken || certificate.serial)}`} target="_blank" rel="noreferrer">
                 <ShieldCheck className="ml-1.5 h-4 w-4" /> JSON قابل للتحقق

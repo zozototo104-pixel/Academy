@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict } from '@/lib/learning-cohort-refund-claims'
+import { cohortRefundBlockedUsers, readLegacyPayoutEvidence, refundPayoutReferenceConflict, lockRefundActivationScope, tryRefundActivationScope, lockRefundPayoutReference, refundSettlementAdminStillAuthorized } from '@/lib/learning-cohort-refund-claims'
 import {
   readAdmissionFinance,
   refundDueBy,
@@ -237,12 +237,24 @@ export async function POST(req: NextRequest) {
     const input = parsed.data
 
     if (input.action === 'settleRefund') {
+      // The preliminary read chooses a lock, never a settlement decision.
+      const identity = await db.learningCohortRefundRequest.findFirst({
+        where: { id: input.refundId, programId: input.programId, cohortId: null },
+        select: { id: true, programId: true, userId: true, cohortId: true },
+      })
+      if (!identity) throw new PreCohortRefundError('طلب الاسترداد غير موجود', 404)
       const settled = await db.$transaction(async (tx) => {
+        await lockRefundActivationScope(tx, identity.programId, identity.userId)
+        if (input.decision === 'PAID' && input.payoutReference) await lockRefundPayoutReference(tx, input.payoutReference)
+        if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new PreCohortRefundError('استرداد ما قبل الدفعة من صلاحيات الإدارة فقط', 403)
         const row = await tx.learningCohortRefundRequest.findFirst({
           where: { id: input.refundId, programId: input.programId, cohortId: null },
           include: { claims: true },
         })
         if (!row) throw new PreCohortRefundError('طلب الاسترداد غير موجود', 404)
+        if (row.userId !== identity.userId || row.programId !== identity.programId || row.cohortId !== identity.cohortId) {
+          throw new PreCohortRefundError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
+        }
         const allowed = row.status === 'REQUESTED' ? ['APPROVED', 'REJECTED'] : row.status === 'APPROVED' ? ['PAID', 'REJECTED'] : []
         if (!allowed.includes(input.decision)) throw new PreCohortRefundError('انتقال حالة الاسترداد غير مسموح أو سبق البت فيه', 409)
         let payoutReference: string | undefined
@@ -264,7 +276,7 @@ export async function POST(req: NextRequest) {
           throw new PreCohortRefundError('بيانات الصرف تخص توثيق الصرف فقط', 400)
         }
         const changed = await tx.learningCohortRefundRequest.updateMany({
-          where: { id: row.id, status: row.status },
+          where: { id: row.id, status: row.status, programId: identity.programId, userId: identity.userId, cohortId: null },
           data: { status: input.decision, ...(payoutReference ? { payoutReference } : {}), ...(input.decision === 'REJECTED' ? { zeroClaimKey: null } : {}) },
         })
         if (changed.count !== 1) throw new PreCohortRefundError('تغيرت حالة الطلب؛ حدّث الصفحة', 409)
@@ -302,12 +314,24 @@ export async function POST(req: NextRequest) {
           dueCents: row.dueCents,
           currency: row.currency,
         }
-      }, { isolationLevel: 'Serializable' })
+      }, { isolationLevel: 'ReadCommitted' })
 
       return NextResponse.json({ ok: true, refund: settled })
     }
 
+    // Identity hint only; all decisions remain in the original Serializable
+    // transaction. Nonblocking acquisition preserves its existing SSI checks.
+    const identity = await db.admissionApplication.findFirst({
+      where: { id: input.admissionId, programId: input.programId }, select: { id: true, userId: true, programId: true },
+    })
+    if (!identity?.userId || !identity.programId) throw new PreCohortRefundError('طلب القبول غير موجود في هذا البرنامج', 404)
+    const scopeUser = identity.userId, scopeProgram = identity.programId
     const created = await db.$transaction(async (tx) => {
+      if (!await tryRefundActivationScope(tx, scopeProgram, scopeUser)) throw new PreCohortRefundError('تعارض مع تعديل آخر؛ حدّث الصفحة', 409)
+      // Do not filter by current status: a PENDING row that B activated
+      // after this transaction's snapshot must cause serialization failure.
+      await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${scopeUser} AND "programId" = ${scopeProgram} FOR UPDATE NOWAIT`
+      if (!await refundSettlementAdminStillAuthorized(tx, actor.id)) throw new PreCohortRefundError('استرداد ما قبل الدفعة من صلاحيات الإدارة فقط', 403)
       const app = await tx.admissionApplication.findFirst({
         where: { id: input.admissionId, programId: input.programId },
         select: {
@@ -323,6 +347,7 @@ export async function POST(req: NextRequest) {
       if (!app || !app.userId || !app.programId) {
         throw new PreCohortRefundError('طلب القبول غير موجود في هذا البرنامج', 404)
       }
+      if (app.userId !== scopeUser || app.programId !== scopeProgram) throw new PreCohortRefundError('تغير ربط طلب القبول؛ حدّث الصفحة', 409)
       if (app.learningWaitingRegistration?.activatedAt) {
         throw new PreCohortRefundError(refundAfterStudyError, 409)
       }
@@ -355,6 +380,13 @@ export async function POST(req: NextRequest) {
         app.learningWaitingRegistration.cohortId !== null && !exactHeld
       ) {
         throw new PreCohortRefundError('هذا الطالب مرتبط بدفعة قائمة؛ يرجى تنفيذ الاسترداد من ملف الدفعة نفسها', 409)
+      }
+
+      // Match the official candidate list: a pending request blocks another
+      // request for this program and student, even if a new receipt appeared
+      // after a zero-claim request. Keep the existing serializable snapshot.
+      if ((await cohortRefundBlockedUsers(tx, app.programId, [app.userId])).has(app.userId)) {
+        throw new PreCohortRefundError('يوجد طلب استرداد سارٍ لهذا الطالب في البرنامج؛ سوِّه أولًا', 409)
       }
 
       const finance = await readAdmissionFinance(tx, {
@@ -468,6 +500,7 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     if (error instanceof PreCohortRefundError) return fail(error.message, error.status)
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return fail('غير مصرح', 401)
+    if (error?.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error?.meta?.code))) return fail('تعارض مع تعديل آخر؛ حدّث الصفحة', 409)
     if (error && typeof error === 'object' && ['P2002', 'P2034'].includes(String(error.code))) {
       return fail('تعارض مع تعديل آخر أو طلب استرداد مسجّل مسبقًا؛ حدّث الصفحة', 409)
     }

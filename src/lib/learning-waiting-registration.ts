@@ -18,12 +18,67 @@ export function waitingFinanceReady(payments: FinancialRow[], price: number, app
 }
 
 import { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims } from './learning-cohort-refund-claims'
-import { isHumanLecturerAdmission, legacyStudyChoiceWhere, shouldHoldUnchosenAdmissionForHumanPolicy } from './study-mode-choice'
+import { isHumanLecturerAdmission, legacyStudyChoiceWhere, shouldHoldUnchosenAdmissionForHumanPolicy, STUDENT_STUDY_MODES } from './study-mode-choice'
 import { WAITING_HUMAN_ENROLLMENT_STATUS } from './enrollment-status'
 import { isLockNotAvailable } from './human-waiting-recovery'
 export { cohortRefundBlockedUsers, paidRefundClaimPaymentIds, projectWithoutPaidRefundClaims, withoutPaidRefundClaims }
 
 type Reservation = { admissionId: string; userId: string; programId: string }
+
+const PRE_PLAN_HUMAN_STATUSES = ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION']
+
+export function isPrePlanHumanWaitingStatus(status: string) {
+  return PRE_PLAN_HUMAN_STATUSES.includes(status)
+}
+
+/** Projection equivalent to the pre-plan listing predicate, for a row
+ * already read through the current verified owner's official admission scope. */
+export function isPrePlanHumanWaitingAdmission(app:{programId:string|null;studyModeChoice:string|null;status:string;learningWaitingRegistration:unknown}) {
+  return !!app.programId&&app.studyModeChoice===STUDENT_STUDY_MODES.HUMAN_LECTURER&&isPrePlanHumanWaitingStatus(app.status)&&app.learningWaitingRegistration===null
+}
+
+// The official student list and the Campus desk read the same owner-scoped
+// applications; no waiting row is required while the human route is prepared.
+export function readPrePlanHumanAdmissions(tx: Prisma.TransactionClient, userId: string) {
+  return tx.admissionApplication.findMany({
+    where: {
+      userId,
+      studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
+      status: { in: PRE_PLAN_HUMAN_STATUSES },
+      programId: { not: null },
+      learningWaitingRegistration: null,
+    },
+    select: {
+      id: true,
+      programId: true,
+      program: true,
+      status: true,
+      studyModeChoice: true,
+      programRef: {
+        select: {
+          titleAr: true,
+          active: true,
+          learningPlan: {
+            select: {
+              status: true,
+              teachingMode: true,
+              deferredEnrollmentEnabled: true,
+              supervisor: { select: { role: true, status: true } },
+            },
+          },
+        },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+}
+
+
+function legacyChoiceActivationReady(app:{status:string;payments:FinancialRow[];programRef:{price:number|null}}, appeal:{status:string;approvedInitialAmount:number|null}|null) {
+  const due=inferTotalTuition(app.payments,app.programRef.price??0)
+  return app.status==='AWAITING_TUITION'&&(due<=0 || waitingFinanceReady(app.payments,due,appeal) ||
+    (appeal?.status==='APPROVED' && appeal.approvedInitialAmount!==null && tuitionPaidTotal(app.payments)>=appeal.approvedInitialAmount))
+}
 
 // Shared by the student's list and the locked write. Preserve all accounting
 // rows; eligibility is read-only and rejects already activation-ready credit.
@@ -48,14 +103,32 @@ export async function readLegacyStudyChoiceAdmissions(tx: Prisma.TransactionClie
     if (enrollment || blocked.has(userId)) continue
     // A zero or fully covered first installment can already activate the
     // student even without a PAID tuition invoice. Never reopen that choice.
-    const due = inferTotalTuition(app.payments, app.programRef.price ?? 0)
-    if (app.status === 'AWAITING_TUITION' &&
-        (due <= 0 || waitingFinanceReady(app.payments, due, appeal) ||
-          (appeal?.status === 'APPROVED' && appeal.approvedInitialAmount !== null &&
-            tuitionPaidTotal(app.payments) >= appeal.approvedInitialAmount))) continue
+    if (legacyChoiceActivationReady({...app,programRef:app.programRef},appeal)) continue
     eligible.push({ id: app.id, programId: app.programId, programTitle: app.programRef.titleAr || app.program })
   }
   return eligible
+}
+
+// Informational sibling for the student read surface only. A blocked
+// application is never returned by the write-time eligible-choice reader.
+export async function readBlockedLegacyStudyChoiceAdmissions(
+  tx:Prisma.TransactionClient,userId:string,blockedPrograms:ReadonlySet<string>,enrolledPrograms:ReadonlySet<string>,
+) {
+  if(!blockedPrograms.size)return []
+  const candidates=await tx.admissionApplication.findMany({
+    where:{...legacyStudyChoiceWhere(userId),programId:{in:[...blockedPrograms]}},
+    select:{id:true,programId:true,program:true,status:true,payments:{select:TUITION_PAYMENT_SELECT},programRef:{select:{titleAr:true,price:true}}},
+    orderBy:{createdAt:'desc'},
+  })
+  const possible=candidates.filter(app=>app.programId&&app.programRef&&!enrolledPrograms.has(app.programId))
+  const appeals=possible.length?await tx.tuitionInstallmentAppeal.findMany({
+    where:{admissionId:{in:possible.map(a=>a.id)},status:{in:['PENDING','APPROVED']}},
+    distinct:['admissionId'],orderBy:[{createdAt:'desc'},{id:'desc'}],
+    select:{admissionId:true,status:true,approvedInitialAmount:true},
+  }):[]
+  const byAdmission=new Map(appeals.map(a=>[a.admissionId,a]))
+  return possible.flatMap(app=>app.programId&&app.programRef&&!legacyChoiceActivationReady({...app,programRef:app.programRef},byAdmission.get(app.id)??null)
+    ?[{id:app.id,programId:app.programId,programTitle:app.programRef.titleAr||app.program}]:[])
 }
 
 

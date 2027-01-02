@@ -39,7 +39,8 @@ describe('admission return to review', () => {
   test('clicking it PATCHes the admissions endpoint with UNDER_REVIEW', () => {
     const v = view()
     // setAdmissionStatus is the same PATCH the «بدء الدراسة» button uses.
-    expect(v).toContain("await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status }) })")
+    expect(v).toContain('const expectedStatus = app.status')
+    expect(v).toContain("await api('/api/admin/admissions', { method: 'PATCH', body: JSON.stringify({ id, status, expectedStatus }) })")
     expect(v).toContain("const setAdmissionStatus = async (id: string, status: string) => {")
   })
 

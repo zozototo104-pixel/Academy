@@ -1,0 +1,153 @@
+name: Admission document replacement PostgreSQL browser acceptance
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-admission-replacement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: replacement_local
+          POSTGRES_DB: replacement_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55546:5432
+        options: >-
+          --health-cmd "pg_isready -U replacement_local -d replacement_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      BROWSER: ${{ matrix.browser }}
+      CI: "true"
+      REPLACE_DB_TEST: "1"
+      VERCEL_ENV: preview
+      DATABASE_URL: postgresql://replacement_local@127.0.0.1:55546/replacement_fixture
+      DIRECT_URL: postgresql://replacement_local@127.0.0.1:55546/replacement_fixture
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3486
+      E2E_BASE_URL: http://127.0.0.1:3486
+      NO_COLOR: "1"
+      NODE_OPTIONS: "--max-old-space-size=6144"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require all twelve local browser and real PostgreSQL cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p replacement-evidence
+          bunx next dev --turbopack --disable-source-maps --hostname 127.0.0.1 --port 3486 >replacement-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.admission-replacement.config.ts --project="$BROWSER" --retries=0 --reporter=list --trace=retain-on-failure 2>&1 | tee replacement-evidence/browser.log
+          grep -Eq '^[[:space:]]*12 passed([[:space:]]|$)' replacement-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' replacement-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: admission-replacement-${{ matrix.browser }}
+          path: |
+            replacement-evidence
+            test-results
+
+  actual-staged-admission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: admission_qa
+          POSTGRES_DB: academy_audit_admission
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['55547:5432']
+        options: >-
+          --health-cmd "pg_isready -U admission_qa -d academy_audit_admission"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      VERCEL_ENV: preview
+      BROWSER: ${{ matrix.browser }}
+      BROWSER_JOURNEY_LOCAL: "1"
+      BROWSER_JOURNEY_ENGINE: ${{ matrix.browser }}
+      ADMISSION_LOCAL_JOURNEY: "1"
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      AI_AUTO_MODE_ENABLED: "false"
+      NEXT_TELEMETRY_DISABLED: "1"
+      ACADEMY_AUDIT_TEST_DB: postgresql://admission_qa@127.0.0.1:55547/academy_audit_admission
+      DATABASE_URL: postgresql://admission_qa@127.0.0.1:55547/academy_audit_admission
+      DIRECT_URL: postgresql://admission_qa@127.0.0.1:55547/academy_audit_admission
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3497
+      E2E_BASE_URL: http://127.0.0.1:3497
+      NO_COLOR: "1"
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require real incomplete admission, cross-owner rejection and committed-response recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p staged-admission-evidence
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          # The dev compiler can reload the page and expose a partially written
+          # manifest during multipart upload. Exercise the completed build instead.
+          bunx next build 2>&1 | tee staged-admission-evidence/build.log
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+          HOSTNAME=127.0.0.1 PORT=3497 node .next/standalone/server.js >staged-admission-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$E2E_BASE_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.config.ts tests/e2e/deferred-admission-tracking.spec.ts --grep 'local Next admission recovers a committed response' --retries=0 --reporter=list --trace=retain-on-failure 2>&1 | tee staged-admission-evidence/browser.log
+          grep -Eq '^[[:space:]]*1 passed([[:space:]]|$)' staged-admission-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' staged-admission-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staged-admission-${{ matrix.browser }}
+          path: |
+            staged-admission-evidence
+            test-results

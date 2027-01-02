@@ -923,7 +923,7 @@ export async function buildSupervisorContext(userId: string, options?: { scope?:
       }).catch(() => null),
       memoryStore?.findUnique({ where: { userId } }).catch(() => null),
       chatStore?.findMany({
-        where: { userId },
+        where: { userId, OR: [{kind:null},{kind:{not:'STUDY_RECORD'}}] },
         orderBy: { createdAt: 'desc' },
         take: 12,
         select: { role: true, content: true, mode: true, createdAt: true },

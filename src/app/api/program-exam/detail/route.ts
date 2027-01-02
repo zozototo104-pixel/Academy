@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -7,11 +8,11 @@ import { calculateSemesterReadiness } from '@/lib/semester-readiness'
 import { enforceSemesterTuitionGate } from '@/lib/tuition-installments'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts } from '@/lib/exam-attempt-policy'
 
-const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 
 // GET /api/program-exam/detail?examId=xxx — امتحان الفصل للمسجلين المفعّلين فقط
 // Published questions only; progression follows official semester approval.
 export async function GET(req: NextRequest) {
+  const serverReceivedAtMs = Date.now()
   try {
     const user = await requireUser()
     const examId = req.nextUrl.searchParams.get('examId')
@@ -109,13 +110,16 @@ export async function GET(req: NextRequest) {
     let currentActiveAttempt = activeAttempt
     let lastAttemptNotice: { code: 'ATTEMPT_EXPIRED'; message: string } | null = null
     const activeStartedAt = activeAttempt?.startedAt || activeAttempt?.createdAt || null
-    if (activeAttempt && activeStartedAt && activeStartedAt.getTime() + (exam.durationMin + 2) * 60 * 1000 < Date.now()) {
-      const expired = await db.programExamAttempt.updateMany({
-        where: { id: activeAttempt.id, status: 'STARTED' },
-        data: { status: 'EXPIRED', score: 0, finalScore: 0, passed: false, durationUsedMin: exam.durationMin + 2, submittedAt: new Date() },
-      })
+    const activeDeadlineMs = activeStartedAt ? activeStartedAt.getTime() + exam.durationMin * 60 * 1000 : null
+    const activeGraceEndMs = activeStartedAt ? activeStartedAt.getTime() + (exam.durationMin + 2) * 60 * 1000 : null
+    // Exact receipt-time boundary, never a rounded countdown: at or after
+    // the official deadline no questions are shown again. Reopening is
+    // strictly read-only and deliberately does NOT mark the attempt EXPIRED,
+    // so a valid submission that reached the server inside the official grace
+    // window is never cancelled while its preflight reads finish.
+    if (activeAttempt && activeDeadlineMs !== null && serverReceivedAtMs >= activeDeadlineMs) {
       currentActiveAttempt = null
-      if (expired.count > 0) {
+      if (activeGraceEndMs !== null && serverReceivedAtMs > activeGraceEndMs) {
         lastAttemptNotice = { code: 'ATTEMPT_EXPIRED', message: 'انتهت المحاولة السابقة وحُسبت صفر — يمكنك بدء محاولة جديدة' }
       }
     }
@@ -137,7 +141,7 @@ export async function GET(req: NextRequest) {
       }),
       getExamMaxAttempts('PROGRAM'),
       db.programExamAttempt.count({
-        where: { userId: user.id, examId, status: { in: COMPLETED_PROGRAM_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
+        where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId },
       }),
     ])
 
@@ -163,6 +167,12 @@ export async function GET(req: NextRequest) {
         maxAttempts,
         attemptsUsed: completedAttempts,
         hasActiveAttempt: !!currentActiveAttempt,
+        startedAt: currentActiveAttempt && activeStartedAt ? activeStartedAt.toISOString() : null,
+        deadlineAt: currentActiveAttempt && activeDeadlineMs !== null ? new Date(activeDeadlineMs).toISOString() : null,
+        draftScope: currentActiveAttempt && activeStartedAt ? {
+          ownerId: user.id, programId: exam.program.id, examId, examType: 'PROGRAM',
+          attemptId: currentActiveAttempt.id, startedAtMs: String(activeStartedAt.getTime()),
+        } : null,
         questionsCount: exam.questions.length,
       },
       // الأسئلة لا تُرسل إلا مع محاولة نشطة بدأت على الخادم — قبل البدء يطّلع

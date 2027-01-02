@@ -1,13 +1,20 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import type { Card, Snapshot, Mode } from '../../lib/campus-office'
+import type { Card, Snapshot, Mode, OfficeDecisionAction, PendingOfficeVerification } from '../../lib/campus-office'
 import {
   places,
   modes,
   deliverOfficeSignal,
   TemporaryOfficeFailure,
+  OfficeRejectionError,
+  OFFICE_RESPONSE_MARKER,
+  isOfficeDefiniteRejection,
   consentMatches,
+  bookingLabel,
+  reconcileOfficeDecision,
+  officeVerificationIdentity,
+  matchesOfficeVerificationPoll,
 } from '../../lib/campus-office'
 import type { Social } from '../../lib/campus-layout'
 const DirectVoice = dynamic(() => import('./CampusPeers').then((m) => m.DirectVoice), { ssr: false })
@@ -17,6 +24,7 @@ const field = 'w-full rounded-xl border border-slate-300 bg-white p-2 text-slate
 const path = '/api/campus/office'
 type Params = Record<string, string>
 type Action = (action: string, params?: Params, signal?: AbortSignal) => Promise<boolean | string>
+type DecisionSubmit = (lineId: string, action: OfficeDecisionAction, start: string, requestKey: string, expectedChanged: string) => Promise<'ok' | 'rejected' | 'transport'>
 type Detail = NonNullable<Snapshot['detail']>
 const time = (iso: string) => new Date(iso).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' })
 function VoiceSession({
@@ -66,29 +74,97 @@ function VoiceSession({
   )
 }
 
-function bookingLabel(state: string | null) {
-  if (state === 'expired') return 'انتهى الموعد'
-  if (state === 'current') return 'موعدك الآن · أولوية في الدور'
-  return state === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'
-}
-function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; act: Action; own: Mode }) {
+function Conversation({
+  card,
+  detail,
+  act,
+  own,
+  submitDecision,
+  verifyingDecision,
+  decisionNotice,
+}: {
+  card: Card
+  detail: Detail
+  act: Action
+  own: Mode
+  submitDecision: DecisionSubmit
+  verifyingDecision: boolean
+  decisionNotice: string
+}) {
   const [text, write] = useState('')
   const [date, choose] = useState('')
   const [grant, consent] = useState<string | null>(null)
   const [recorder, reset] = useState(0)
   const [sending, send] = useState(false)
+  const [deciding, setDeciding] = useState(false)
+  const [deliveryNotice, setDeliveryNotice] = useState('')
+  const sendingRef = useRef(false)
+  const decidingRef = useRef(false)
+  const pendingVerify = useRef<{ content: string; beforeIds: Set<string>; startedAt: number } | null>(null)
   const { state, incoming, mode } = card
+  const decisionLocked = deciding || verifyingDecision
+  async function decideAppointment(action: OfficeDecisionAction) {
+    if (decidingRef.current || verifyingDecision) return
+    const start = card.appointment
+    if (!start) return
+    if (card.scope === 'advisor') {
+      const verb = action === 'approve' ? 'تأكيد موعد الإشراف' : 'إلغاء موعد الإشراف'
+      if (!window.confirm(verb + ' مع ' + card.name + ' · ' + card.title + ' يوم ' + time(start) + ' بتوقيت جهازك؟')) return
+    }
+    decidingRef.current = true
+    setDeciding(true)
+    try {
+      if (card.scope === 'advisor') {
+        await submitDecision(card.id, action, start, crypto.randomUUID(), card.changed)
+      } else {
+        // Other office kinds have no supervision receipt. Keep their existing official decision flow,
+        // without claiming an uncertain operation or permanently locking it awaiting an impossible receipt.
+        await act(action, { time: start })
+      }
+    } finally {
+      decidingRef.current = false
+      setDeciding(false)
+    }
+  }
   const inside = ['inside', 'call'].includes(state)
   const token = detail.token
   const voice = consentMatches(grant, token)
-  async function message(clip = '') {
-    if (sending) return
-    send(true)
-    if (await act('message', { text: clip ? '' : text, clip })) {
-      if (!clip) write('')
-      else reset((n) => n + 1)
+  useEffect(() => {
+    const pending = pendingVerify.current
+    if (!pending) return
+    const saved = detail.posts.find(
+      (p) =>
+        p.mine &&
+        p.content === pending.content &&
+        (!pending.beforeIds.has(p.id) || Date.parse(p.time) >= pending.startedAt - 5000),
+    )
+    if (saved) {
+      pendingVerify.current = null
+      write('')
+      setDeliveryNotice('وصلت رسالتك وحُفظت في السجل الرسمي بعد التحقق؛ لم يُكرَّر الإرسال.')
     }
-    send(false)
+  }, [detail.posts])
+  async function message(clip = '') {
+    if (sending || sendingRef.current) return
+    const trimmed = clip ? '' : text.trim()
+    if (!trimmed && !clip) return
+    const beforeIds = new Set(detail.posts.map((p) => p.id))
+    const startedAt = Date.now()
+    sendingRef.current = true
+    send(true)
+    setDeliveryNotice('')
+    try {
+      if (await act('message', { text: trimmed, clip })) {
+        pendingVerify.current = null
+        if (!clip) write('')
+        else reset((n) => n + 1)
+      } else if (!clip) {
+        pendingVerify.current = { content: trimmed, beforeIds, startedAt }
+      }
+    } finally {
+      sendingRef.current = false
+      send(false)
+    }
   }
   return (
     <div className="space-y-3">
@@ -213,6 +289,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
           إرسال
         </button>
       </form>
+      {deliveryNotice && <p role="status" className="text-xs font-bold text-teal-800">{deliveryNotice}</p>}
       {!token && <VoiceNote persistent key={recorder} send={(clip) => void message(clip)} />}
       {card.scope !== 'lecturer' && (
         <div className="space-y-2 rounded-xl border p-3">
@@ -222,7 +299,7 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 {bookingLabel(card.booking)} · {time(card.appointment)} · ١٥ دقيقة بتوقيت جهازك
               </p>
               {incoming && card.booking === 'requested' && (
-                <button className={button} onClick={() => act('approve')}>
+                <button className={button} disabled={decisionLocked} onClick={() => decideAppointment('approve')}>
                   تأكيد الموعد
                 </button>
               )}
@@ -232,18 +309,29 @@ function Conversation({ card, detail, act, own }: { card: Card; detail: Detail; 
                 </p>
               )}
               {card.booking !== 'expired' && (
-                <button className="mx-2 underline" onClick={() => act('cancelBooking')}>
+                <button
+                  className="mx-2 underline disabled:opacity-50"
+                  disabled={decisionLocked}
+                  onClick={() => decideAppointment('cancelBooking')}
+                >
                   إلغاء الموعد
                 </button>
               )}
             </>
+          )}
+          {decisionNotice && (
+            <p role="status" className="text-xs font-bold text-teal-800">
+              {decisionNotice}
+            </p>
           )}
           {!incoming && (!card.appointment || card.booking === 'expired') && (
             <form
               className="space-y-2"
               onSubmit={(e) => {
                 e.preventDefault()
-                void act('book', { time: new Date(date).toISOString() })
+                const start=new Date(date)
+                if(Number.isFinite(+start) && window.confirm('طلب موعد مع '+card.name+' · '+card.title+' يوم '+time(start.toISOString())+' بتوقيت جهازك؟'))
+                  void act('book', { time: start.toISOString() })
               }}
             >
               <label>
@@ -297,6 +385,8 @@ export default function Office({
   const [id, select] = useState('')
   const [data, set] = useState<Snapshot>()
   const [error, warn] = useState('')
+  const [decisionNotice, setDecisionNotice] = useState('')
+  const [pendingKeys, setPendingKeys] = useState<Set<string>>(() => new Set())
   const [pending, badge] = useState(0)
   const [version, refresh] = useState(0)
   const dialog = useRef<HTMLDialogElement>(null)
@@ -305,12 +395,19 @@ export default function Office({
   const busy = useRef(false)
   const focused = useRef('')
   const target = useRef('')
+  const pendingDecisions = useRef(new Map<string, PendingOfficeVerification>())
+  const syncPendingKeys = useCallback(() => {
+    setPendingKeys(new Set(pendingDecisions.current.keys()))
+  }, [])
+  // Navigation clears only the visible notice; an unresolved request remains tied to its actor and line.
+  const clearDecisionNotice = useCallback(() => setDecisionNotice(''), [])
+  const verifyingDecision = !!data?.me && pendingKeys.has(officeVerificationIdentity(data.me, id))
   useEffect(() => {
     target.current = id
   }, [id])
   const full = open || campus
   const send = useCallback(
-    async (action: string, params: Params = {}, signal?: AbortSignal) => {
+    async (action: string, params: Params = {}, signal?: AbortSignal, identity?: { actorId: string; lineId: string }) => {
       const response = await fetch(path, {
         method: 'POST',
         cache: 'no-store',
@@ -318,19 +415,24 @@ export default function Office({
         body: JSON.stringify({
           ...params,
           action,
-          me: me.current,
-          id: target.current,
+          me: identity?.actorId ?? me.current,
+          id: identity?.lineId ?? target.current,
           tab: tab.current,
           view,
           map,
         }),
         signal,
       })
-      if (response.status >= 500 || response.status === 408 || response.status === 429)
-        throw new TemporaryOfficeFailure('انقطع الاتصال بالمكتب.')
-      const value = await response.json()
-      if (!response.ok) throw new Error(value.error || 'انقطع الاتصال بالمكتب.')
-      return value
+      if (!response.ok) {
+        if (isOfficeDefiniteRejection(response.status, response.headers.get(OFFICE_RESPONSE_MARKER))) {
+          const value = await response.json().catch(() => ({}))
+          throw new OfficeRejectionError(value?.error || 'تعذّر تنفيذ الطلب في المكتب.', response.status)
+        }
+        // A proxy or other unrecognized response (including an unmarked 4xx) does not prove
+        // the mutation was rejected before it committed.
+        throw new TemporaryOfficeFailure('تعذّر تأكيد نتيجة الطلب في المكتب.', response.status)
+      }
+      return response.json()
     },
     [view, map],
   )
@@ -344,7 +446,7 @@ export default function Office({
         warn('')
         return action === 'call' ? result.token : result.ok === true
       } catch (e) {
-        warn((e as Error).message)
+        warn(e instanceof TypeError || e instanceof TemporaryOfficeFailure ? 'تعذّر تأكيد نتيجة الطلب. تحقق من حالة المكتب الرسمية قبل اتخاذ إجراء جديد.' : (e as Error).message)
         return false
       } finally {
         busy.current = false
@@ -353,10 +455,61 @@ export default function Office({
     },
     [send],
   )
+  const submitDecision = useCallback<DecisionSubmit>(
+    async (lineId, action, start, requestKey, expectedChanged) => {
+      const actorId = me.current
+      const identity = officeVerificationIdentity(actorId, lineId)
+      if (busy.current || !actorId || !lineId || pendingDecisions.current.has(identity)) return 'rejected'
+      busy.current = true
+      const sameSelection = () => me.current === actorId && target.current === lineId
+      if (sameSelection()) setDecisionNotice('')
+      try {
+        const result = await send(action, { time: start, requestKey, expectedChanged }, undefined, { actorId, lineId })
+        if (result?.ok !== true) throw new TemporaryOfficeFailure('لم يصل إقرار رسمي بحفظ القرار.')
+        if (sameSelection()) warn('')
+        return 'ok'
+      } catch (e) {
+        if (e instanceof OfficeRejectionError) {
+          // Definite HTTP rejection is not a lost acknowledgement.
+          if (sameSelection()) warn(e.message)
+          if (me.current === actorId && (e.status === 401 || e.status === 403)) {
+            pendingDecisions.current.clear()
+            syncPendingKeys()
+            clearDecisionNotice()
+            me.current = ''
+            set(undefined)
+            onSnapshot?.()
+            select('')
+          }
+          return 'rejected'
+        }
+        // Do not retry the mutation. A prior request can still be committing even if a poll sees the old state.
+        if (me.current === actorId) {
+          pendingDecisions.current.set(identity, { actorId, lineId, action, appointment: start, requestKey, expectedChanged })
+          syncPendingKeys()
+          if (sameSelection()) warn('انقطع الاتصال بالمكتب. جارٍ التحقق من السجل الرسمي دون إعادة إرسال…')
+          if (e instanceof TemporaryOfficeFailure && (e.status === 401 || e.status === 403)) {
+            // An untrusted auth response does not settle the operation, but avoid showing old account data.
+            set(undefined)
+            onSnapshot?.()
+          }
+        }
+        return 'transport'
+      } finally {
+        busy.current = false
+        refresh((v) => v + 1)
+      }
+    },
+    [send, syncPendingKeys, clearDecisionNotice, onSnapshot],
+  )
   useEffect(() => {
     tab.current = crypto.randomUUID()
-    const launch = () => {
-      select(focused.current)
+    const launch = (event: Event) => {
+      const detail = event instanceof CustomEvent ? event.detail : undefined
+      const line = detail?.line
+      if (line && !campus) return
+      clearDecisionNotice()
+      select(detail?.inbox === true ? '' : typeof line === 'string' && /^[a-f0-9]{64}$/.test(line) ? line : focused.current)
       show(true)
       warn('')
     }
@@ -375,7 +528,7 @@ export default function Office({
       window.removeEventListener('campus-office', launch)
       window.removeEventListener('pagehide', leave)
     }
-  }, [])
+  }, [campus, clearDecisionNotice])
   useEffect(() => {
     let timer = 0,
       serial = 0
@@ -389,8 +542,22 @@ export default function Office({
         return
       }
       try {
-        const value = await send(full ? 'poll' : 'badge', {}, controller.signal)
-        if (controller.signal.aborted || serial !== current) return
+        const actor = me.current
+        const line = target.current
+        const identity = officeVerificationIdentity(actor, line)
+        const pv = full ? pendingDecisions.current.get(identity) : undefined
+        const pollParams: Params = pv
+          ? { verifyKey: pv.requestKey, verifyAction: pv.action, verifyTime: pv.appointment }
+          : {}
+        const value = await send(full ? 'poll' : 'badge', pollParams, controller.signal, { actorId: actor, lineId: line })
+        if (controller.signal.aborted || serial !== current || line !== target.current || actor !== me.current) return
+        if (actor && value.me !== actor) {
+          // Never transfer pending operations or notices to a different account.
+          pendingDecisions.current.clear()
+          syncPendingKeys()
+          clearDecisionNotice()
+          warn('')
+        }
         me.current = value.me
         if (full) {
           set(value)
@@ -400,13 +567,53 @@ export default function Office({
               (c: Card) => (c.incoming && c.state === 'waiting') || (!c.incoming && c.state === 'inside'),
             ).length,
           )
+          const activePending = pendingDecisions.current.get(identity)
+          // Only a response to THIS verification request may resolve it. An older poll that started
+          // before the mutation lost its acknowledgement never carries its request proof.
+          if (activePending && matchesOfficeVerificationPoll(pv, activePending, value.me, value.detail?.id ?? '')) {
+            const freshCard = (value.cards as Card[]).find((c) => c.id === activePending.lineId)
+            if (!freshCard) {
+              pendingDecisions.current.delete(identity)
+              syncPendingKeys()
+              clearDecisionNotice()
+              warn('تغيّرت صلاحيات المكتب أو لم يعد الموعد ضمن نطاقك الحالي؛ لم يثبت حفظ القرار السابق.')
+            } else {
+              const rec = reconcileOfficeDecision(activePending, freshCard, value.detail?.verifiedDecision)
+              if (rec.outcome === 'unchanged_unverified') {
+                clearDecisionNotice()
+                warn(rec.message)
+              } else {
+                pendingDecisions.current.delete(identity)
+                syncPendingKeys()
+                if (rec.clearError) warn('')
+                setDecisionNotice(rec.message)
+              }
+            }
+          }
         } else badge(value.pending)
       } catch (e) {
         if (controller.signal.aborted || serial !== current) return
-        set(undefined)
-        onSnapshot?.()
-        warn((e as Error).message)
-        select('')
+        const identity = officeVerificationIdentity(me.current, target.current)
+        if (e instanceof OfficeRejectionError || !pendingDecisions.current.has(identity)) {
+          if (e instanceof OfficeRejectionError && (e.status === 401 || e.status === 403)) {
+            pendingDecisions.current.clear()
+            syncPendingKeys()
+            me.current = ''
+          } else if (e instanceof OfficeRejectionError && pendingDecisions.current.delete(identity)) {
+            syncPendingKeys()
+          }
+          clearDecisionNotice()
+          set(undefined)
+          onSnapshot?.()
+          warn(e instanceof TypeError ? 'انقطع الاتصال بالمكتب. حاول مجددًا.' : (e as Error).message)
+          select('')
+        } else {
+          if (e instanceof TemporaryOfficeFailure && (e.status === 401 || e.status === 403)) {
+            set(undefined)
+            onSnapshot?.()
+          }
+          warn('انقطع الاتصال أثناء التحقق من السجل الرسمي. جارٍ إعادة التحقق دون تكرار القرار…')
+        }
       }
       if (!controller.signal.aborted && current === serial)
         timer = window.setTimeout(poll, open ? 3000 : campus ? 12000 : 15000)
@@ -418,7 +625,7 @@ export default function Office({
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', poll)
     }
-  }, [send, id, version, open, full, campus, onSnapshot])
+  }, [send, id, version, open, full, campus, onSnapshot, clearDecisionNotice, syncPendingKeys])
   useEffect(() => {
     if (open) dialog.current?.showModal()
     else dialog.current?.close()
@@ -436,12 +643,14 @@ export default function Office({
       : ''
   }, [data, scope, desk, program])
   function launch() {
+    clearDecisionNotice()
     select(focused.current)
     show(true)
     warn('')
   }
   function close() {
     if (data?.detail?.token) void act('hang', { token: data.detail.token })
+    clearDecisionNotice()
     show(false)
     select('')
     set(undefined)
@@ -479,6 +688,7 @@ export default function Office({
                 <button
                   onClick={() => {
                     if (data?.detail?.token) void act('hang', { token: data.detail.token })
+                    clearDecisionNotice()
                     select('')
                     warn('')
                   }}
@@ -529,6 +739,7 @@ export default function Office({
                       key={c.id}
                       className="my-1 block w-full rounded-xl border p-3 text-right hover:bg-teal-50"
                       onClick={() => {
+                        clearDecisionNotice()
                         select(c.id)
                         warn('')
                       }}
@@ -550,7 +761,16 @@ export default function Office({
               </>
             )}
             {id && card && data?.detail?.id === id && (
-              <Conversation key={id} card={card} detail={data.detail} act={act} own={data.mode} />
+              <Conversation
+                key={id}
+                card={card}
+                detail={data.detail}
+                act={act}
+                own={data.mode}
+                submitDecision={submitDecision}
+                verifyingDecision={verifyingDecision}
+                decisionNotice={decisionNotice}
+              />
             )}
           </>
         )}

@@ -1018,30 +1018,51 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     id: `${pTag}-u${i}`, email: `${pTag}-u${i}@example.test`, name: `WaitHist ${i}`,
   }))
   const pUserIds = pUsers.map(u => u.id)
-
-  await db.user.createMany({ data: pUsers.map(u => ({ id: u.id, email: u.email, password: 'x', name: u.name, role: 'STUDENT', status: 'ACTIVE' })) })
-  await db.program.create({ data: { id: pPid, titleAr: pPid, titleEn: pPid, slug: pPid, description: 'QA', category: 'DIPLOMA', price: 500, maxStudyDays: 365, active: true, academicApproved: true, academicReadinessStatus: 'APPROVED' } })
-  await db.programLearningPlan.create({ data: {
-    programId: pPid, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 100,
-    status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: true,
-    approvedAt: paidAt, revision: 1,
-  } })
-  await db.learningCohort.create({ data: {
-    id: pCohort, programId: pPid, title: pCohort, status: 'CANCELLED', startPolicy: 'MINIMUM',
-    minimumStudents: 1, maximumStudents: 100, planRevision: 1, revision: 1,
-  } })
-  await db.admissionApplication.createMany({ data: pUsers.map(u => ({
-    id: u.id + '-app', reference: u.id + '-app', fullName: u.name, email: u.email, phone: '000', country: 'TEST',
-    education: 'HIGH_SCHOOL', program: pPid, programId: pPid, userId: u.id, status: 'AWAITING_TUITION', approvedAt: paidAt,
-  })) })
-  await db.learningWaitingRegistration.createMany({ data: pUsers.map(u => ({
-    admissionId: u.id + '-app', userId: u.id, programId: pPid, cohortId: null,
-  })) })
-  await db.learningCohortWaitingHistory.createMany({ data: pUsers.map((u, i) => ({
-    cohortId: pCohort, admissionId: u.id + '-app', releasedAt: new Date(paidAt.getTime() + i * 1000),
-  })) })
+  const exactAdmission=pUsers[0].id+'-app'
+  const exactEnrollment=pTag+'-held-enrollment'
+  const exactPayment=pTag+'-held-payment'
+  const releasedAt=paidAt
+  const enrolledAt=new Date(paidAt.getTime()-1000)
+  const launchedAt=new Date(paidAt.getTime()+60000)
+  actor=admin
 
   try {
+    await db.user.createMany({ data: pUsers.map(u => ({ id: u.id, email: u.email, password: 'x', name: u.name, role: 'STUDENT', status: 'ACTIVE' })) })
+    await db.program.create({ data: { id: pPid, titleAr: pPid, titleEn: pPid, slug: pPid, description: 'QA', category: 'DIPLOMA', price: 500, maxStudyDays: 365, active: true, academicApproved: true, academicReadinessStatus: 'APPROVED' } })
+    await db.programLearningPlan.create({ data: {
+      programId: pPid, teachingMode: 'HUMAN_LED', contentPolicy: 'PRELOADED', startPolicy: 'MINIMUM', minimumStudents: 1, maximumStudents: 100,
+      status: 'APPROVED', supervisorId: supervisor.id, deferredEnrollmentEnabled: true,
+      approvedAt: paidAt, revision: 1,
+    } })
+    await db.learningCohort.create({ data: {
+      id: pCohort, programId: pPid, title: pCohort, status: 'SCHEDULE_APPROVED', scheduledStartAt:launchedAt, activatedAt:launchedAt, startPolicy: 'MINIMUM',
+      minimumStudents: 1, maximumStudents: 100, planRevision: 1, revision: 1,
+    } })
+    await db.admissionApplication.createMany({ data: pUsers.map(u => ({
+      id: u.id + '-app', reference: u.id + '-app', fullName: u.name, email: u.email, phone: '000', country: 'TEST',
+      education: 'HIGH_SCHOOL', program: pPid, programId: pPid, userId: u.id, status: 'AWAITING_TUITION', approvedAt: paidAt,
+    })) })
+    await db.learningWaitingRegistration.createMany({ data: pUsers.map(u => ({
+      admissionId: u.id + '-app', userId: u.id, programId: pPid, cohortId: null, reservedAt:enrolledAt,
+    })) })
+    await db.learningCohortWaitingHistory.createMany({ data: pUsers.map((u, i) => ({
+      cohortId: pCohort, admissionId: u.id + '-app', releasedAt: new Date(paidAt.getTime() + i * 1000),
+    })) })
+
+    // A separately proved pre-launch recovered enrollment belongs to the
+    // oldest waiting-history row, outside page one. The other rows remain
+    // different students, respecting unique user/program waiting registration.
+    await db.admissionApplication.update({where:{id:exactAdmission},data:{studyModeChoice:'HUMAN_LECTURER'}})
+    await db.learningWaitingRegistration.update({where:{admissionId:exactAdmission},data:{releasedAt}})
+    await db.enrollment.create({data:{id:exactEnrollment,userId:pUsers[0].id,programId:pPid,admissionId:exactAdmission,status:'WAITING_HUMAN_COHORT',studyMode:'HUMAN_LECTURER',createdAt:enrolledAt}})
+    await db.learningCohortMember.create({data:{cohortId:pCohort,enrollmentId:exactEnrollment,createdAt:enrolledAt,releasedAt}})
+    await db.auditLog.create({data:{actorId:admin.id,actorName:'QA',entity:'AdmissionApplication',entityId:exactAdmission,action:'LEARNING_HUMAN_WAITING_RECOVERED',
+      details:JSON.stringify({admissionId:exactAdmission,enrollmentId:exactEnrollment,programId:pPid,userId:pUsers[0].id,enrollmentCreatedAt:enrolledAt.toISOString(),
+        admissionEnrollmentLink:'Enrollment.admissionId',waitingRegistrationCreated:true,previousEnrollmentStatus:'ACTIVE',previousAdmissionStatus:'SUPERVISOR_ASSIGNED',
+        linkIdentity:{admissionId:exactAdmission,enrollmentId:exactEnrollment,userId:pUsers[0].id,programId:pPid},paymentsPreserved:[]})}})
+    await db.payment.create({data:{id:exactPayment,userId:pUsers[0].id,admissionId:exactAdmission,purpose:'TUITION',amount:500,amountCents:50000,status:'PAID',
+      description:'Synthetic tuition',invoiceNo:exactPayment,receiptNo:exactPayment+'-receipt',paidAt,payerEmail:pUsers[0].email}})
+
     // Requesting waitingPage > 1 without historyCohortId must fail with 400.
     expect((await api.GET(new NextRequest(`http://localhost/api/learning-cohorts?programId=${pPid}&waitingPage=2`))).status).toBe(400)
 
@@ -1050,7 +1071,7 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     const p2Res = await api.GET(new NextRequest(baseUrl + '&waitingPage=2'))
     expect(p1Res.status).toBe(200)
     expect(p2Res.status).toBe(200)
-    type WaitingPageResp = { cohorts: Array<{ releasedWaiting: Array<{ admissionId: string }>; waitingHistoryPage: { page: number; pageSize: number; total: number } }> }
+    type WaitingPageResp = { cohorts: Array<{ releasedMembers:Array<{enrollmentId:string;canRequestRefund:boolean}>; refundRequests:Array<{id:string;status:string}>; releasedWaiting: Array<{ admissionId: string }>; waitingHistoryPage: { page: number; pageSize: number; total: number } }> }
     const page1 = ((await p1Res.json()) as WaitingPageResp).cohorts[0]
     const page2 = ((await p2Res.json()) as WaitingPageResp).cohorts[0]
     expect(page1.waitingHistoryPage).toEqual({ page: 1, pageSize: 50, total: 52 })
@@ -1058,11 +1079,30 @@ const documentFixturePayout = async (row: Awaited<ReturnType<typeof payoutRefere
     expect(page1.releasedWaiting.length).toBe(50)
     expect(page2.releasedWaiting.length).toBe(2)
     expect(new Set([...page1.releasedWaiting, ...page2.releasedWaiting].map(r => r.admissionId)).size).toBe(52)
+    expect(page1.releasedWaiting.some(r=>r.admissionId===exactAdmission)).toBe(false)
+    expect(page2.releasedWaiting.some(r=>r.admissionId===exactAdmission)).toBe(true)
+    expect(page1.releasedMembers.find(r=>r.enrollmentId===exactEnrollment)?.canRequestRefund).toBe(true)
+    const created=await edit(pCohort,await rev(pCohort),'refund',{enrollmentId:exactEnrollment,reason:'Synthetic history page proof'})
+    mustBe(created,200)
+    expect(created.body.refund.dueCents).toBe(50000)
+    const refundId=created.body.refund.id as string
+    const reread=((await (await api.GET(new NextRequest(baseUrl+'&waitingPage=1'))).json()) as WaitingPageResp).cohorts[0]
+    expect(reread.releasedMembers.find(r=>r.enrollmentId===exactEnrollment)?.canRequestRefund).toBe(false)
+    expect(reread.refundRequests).toContainEqual(expect.objectContaining({id:refundId,status:'REQUESTED'}))
+    expect((await edit(pCohort,await rev(pCohort),'refund',{enrollmentId:exactEnrollment,reason:'Duplicate request'})).status).toBe(409)
+    expect(await db.learningCohortRefundRequest.count({where:{cohortId:pCohort,userId:pUsers[0].id}})).toBe(1)
+    expect(await db.learningCohortRefundPaymentClaim.count({where:{refundRequestId:refundId,paymentId:exactPayment}})).toBe(1)
 
     actor = supervisor
     expect((await api.GET(new NextRequest(baseUrl + '&waitingPage=1'))).status).toBe(403)
     actor = admin
   } finally {
+    actor=admin
+    await db.learningCohortRefundRequest.deleteMany({where:{cohortId:pCohort}})
+    await db.auditLog.deleteMany({where:{entityId:{in:[exactAdmission,pCohort]}}})
+    await db.payment.deleteMany({where:{id:exactPayment}})
+    await db.learningCohortMember.deleteMany({where:{enrollmentId:exactEnrollment}})
+    await db.enrollment.deleteMany({where:{id:exactEnrollment}})
     await db.learningCohortWaitingHistory.deleteMany({ where: { cohortId: pCohort } })
     await db.learningWaitingRegistration.deleteMany({ where: { programId: pPid } })
     await db.admissionApplication.deleteMany({ where: { programId: pPid } })

@@ -103,6 +103,7 @@ mock.module('@/lib/auth', () => ({
     return actor
   },
   getCurrentUser: async () => actor,
+  getSessionUserForStatus: async () => actor,
   hashPassword: async (p: string) => 'hashed-' + p,
   verifyPassword: async () => true,
   setSessionCookie: async () => {},
@@ -111,6 +112,7 @@ mock.module('@/lib/auth', () => ({
 const admissionsApi = await import('../../src/app/api/admissions/route')
 const programsApi = await import('../../src/app/api/programs/route')
 const myCohortsApi = await import('../../src/app/api/my/learning-cohorts/route')
+const { readCampusContext } = await import('../../src/lib/campus-context')
 const switchApi = await import('../../src/app/api/my/study-mode-switch/route')
 const preCohortRefundsApi = await import('../../src/app/api/learning-cohorts/pre-cohort-refunds/route')
 const readinessApi = await import('../../src/app/api/admin/program-readiness/route')
@@ -480,6 +482,20 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
   expect(prePlanRow.financiallyEligible).toBe(true)
   expect(prePlanRow.canSwitchToAiSelfStudy).toBe(true)
 
+  // The same owned pre-plan application must offer the same program in Campus,
+  // without inventing a seat or exposing it to an AI student on that program.
+  actor = { ...studentHumanUnprep, status: 'ACTIVE' }
+  const campusBeforePlan = await readCampusContext(unprepProgramId)
+  const switchCard = campusBeforePlan.cards.find(card => card.label.startsWith('التحويل مجانًا'))
+  expect(switchCard?.programId).toBe(unprepProgramId)
+  expect(switchCard?.href).toBe('/campus/counter/cohorts?programId=' + unprepProgramId)
+  expect(campusBeforePlan.cards.find(card => card.label === 'تتبّع الطلب')?.detail).toContain('لا يوجد حجز مقعد')
+  const noOtherProgram = await readCampusContext(humanPlanProgramId)
+  expect(noOtherProgram.cards.some(card => card.label.startsWith('التحويل مجانًا'))).toBe(false)
+  actor = { ...studentAiUnprep, status: 'ACTIVE' }
+  const otherCampus = await readCampusContext(unprepProgramId)
+  expect(otherCampus.cards.some(card => card.label.startsWith('التحويل مجانًا'))).toBe(false)
+
   // Quality Center RBAC: Student & Supervisor blocked; Admin gets separated, deduplicated AI & Human lists.
   actor = studentHumanUnprep
   expect((await readinessApi.GET(new NextRequest('http://localhost/api/admin/program-readiness'))).status).toBe(401)
@@ -542,6 +558,10 @@ test('1) Unprepared program: AI activates traditionally, Human waits without fak
     }),
   )
   expect(dupRefundRes.status).toBe(409)
+
+  actor = { ...studentHumanUnprep, status: 'ACTIVE' }
+  const campusRefundPending = await readCampusContext(unprepProgramId)
+  expect(campusRefundPending.cards.some(card => card.label.startsWith('التحويل مجانًا'))).toBe(false)
 
   // While refund is pending (REQUESTED), student cannot switch to AI.
   actor = studentHumanUnprep
@@ -1250,6 +1270,33 @@ test('6) Legacy unpaid applications can choose either study mode once, preservin
   for(const student of [paid,explicit,started,refund,unprepared]){
     expect(await listChoices(student)).toEqual([])
     expect((await choose(student,'HUMAN_LECTURER')).status).toBe(409)
+  }
+  // The existing locked rejection must remain unchanged; only the student's
+  // read surface now explains the reason even when there is no waiting row.
+  actor=refund
+  const blockedBody=await (await myCohortsApi.GET()).json()
+  expect(blockedBody.legacyStudyChoices).toEqual([])
+  expect(blockedBody.blockedLegacyStudyChoices).toEqual([expect.objectContaining({id:appId(refund,'legacy'),programId:legacyProgramId})])
+  expect((await choose(refund,'AI_SELF_STUDY')).status).toBe(409)
+  expect(await db.admissionApplication.findUniqueOrThrow({where:{id:appId(refund,'legacy')}})).toMatchObject({studyModeChoice:null})
+  // Temporarily model the MINIMUM variant in this disposable programme only,
+  // then restore the manual scheduling fixture before the later tests.
+  await db.programLearningPlan.update({where:{programId:legacyProgramId},data:{startPolicy:'MINIMUM',minimumStudents:2}})
+  try {
+    actor=refund
+    const clarification=await (await myCohortsApi.GET()).json()
+    expect(clarification.legacyStudyChoices).toEqual([])
+    expect(clarification.blockedLegacyStudyChoices).toEqual([])
+    const row=clarification.cohorts.find((c:{admissionId:string})=>c.admissionId===appId(refund,'legacy'))
+    expect(row).toMatchObject({status:'WAITING_CLARIFICATION',refundBlocked:true,canSwitchToAiSelfStudy:false,canResumeAiActivation:false})
+    expect(row.financiallyEligible).toBeUndefined()
+    actor=race
+    const current=await (await myCohortsApi.GET()).json()
+    expect(current.legacyStudyChoices).toContainEqual(expect.objectContaining({id:appId(race,'legacy')}))
+    expect(current.blockedLegacyStudyChoices).toEqual([])
+    expect(current.cohorts.find((c:{admissionId:string})=>c.admissionId===appId(race,'legacy'))).toMatchObject({status:'WAITING_CLARIFICATION',refundBlocked:false})
+  }finally{
+    await db.programLearningPlan.update({where:{programId:legacyProgramId},data:{startPolicy:'MANUAL',minimumStudents:null}})
   }
   expect((await choose(ai,'HUMAN_LECTURER',appId(race,'legacy'))).status).toBe(404)
 

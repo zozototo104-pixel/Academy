@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as wait } from 'node:timers/promises'
-import { readPreviewIdentity, directNeonPreviewMigrationUrl, retryPreviewMigration } from './preview-migration-retry'
+import { previewIdentityFailureDiagnostic, readPreviewIdentity, directNeonPreviewMigrationUrl, retryPreviewMigration } from './preview-migration-retry'
 
 const deployCandidates = [
   // Prefer direct/unpooled URLs for Prisma schema operations.
@@ -111,12 +111,17 @@ async function attestPreviewMigrationTarget() {
   const { PrismaClient } = await import('@prisma/client')
   for (const datasourceUrl of new Set([runtimeUrl, migrationUrl])) {
     const client = new PrismaClient({ datasourceUrl })
+    const stage = datasourceUrl === runtimeUrl ? (runtimeUrl === migrationUrl ? 'shared' : 'runtime') : 'migration'
+    const started = Date.now()
     try {
       const [identity] = await readPreviewIdentity(() => client.$queryRaw<Array<{ project_id: string | null; branch_id: string | null; database_name: string }>>`
         SELECT current_setting('neon.project_id', true) AS project_id,
                current_setting('neon.branch_id', true) AS branch_id,
                current_database() AS database_name
-      `, wait)
+      `, wait).catch((error: unknown) => {
+        console.error(previewIdentityFailureDiagnostic(stage, Date.now() - started, error))
+        throw error
+      })
       if (!identity?.project_id || !identity.branch_id || !identity.database_name ||
           [identity.project_id, identity.branch_id, identity.database_name].join(':') !== expected) {
         console.error(datasourceUrl === runtimeUrl ? 'QA runtime identity mismatch.' : 'QA migration identity mismatch.')

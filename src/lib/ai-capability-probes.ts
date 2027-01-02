@@ -13,16 +13,19 @@
 // and asks the model to return it. The evaluator below only checks the
 // returned text for the planted literal — it never sees the image itself,
 // so it is unit-testable with a stubbed call function.
-import type { ModelCapability } from './text-ai'
+import { randomInt } from 'node:crypto'
+import type { ModelCapability, TextAiPurpose } from './text-ai'
 import { failureReason, failureState, type ReadinessReason, type ReadinessState } from './ai-auto-readiness'
 
-export type ProbeKind = 'ocr' | 'json' | 'long-context'
+export type ProbeKind = 'ocr' | 'json' | 'long-context' | 'text'
 
 export interface ProbeCallInput {
   kind: ProbeKind
   prompt: string
   planted?: string
+  expectedValue?: number
   inputChars?: number
+  purpose?: TextAiPurpose
 }
 
 export interface ProbeCallResult {
@@ -31,6 +34,7 @@ export interface ProbeCallResult {
   error?: string
   status?: number
   retryAt?: number
+  policyBlocked?: boolean
 }
 
 export type ProbeCallFn = (input: ProbeCallInput & { provider: string; model: string }) => Promise<ProbeCallResult>
@@ -39,6 +43,7 @@ export interface ProbeResult {
   kind: ProbeKind
   provider: string
   model: string
+  purpose?: TextAiPurpose
   pass: boolean
   detail: string
   readiness?: ReadinessState
@@ -69,25 +74,58 @@ export function buildOcrProbe(seed = '7Q3Z'): ProbeCallInput {
   }
 }
 
-export function buildJsonProbe(): ProbeCallInput {
-  return {
-    kind: 'json',
-    prompt: 'Reply with exactly this JSON object and nothing else: {"probe": true, "value": 42}',
+// Ordinary CHAT only needs a working text response. The actual request
+// still owns its structured schema or other task-specific validation.
+export function buildTextProbe(purpose: string = 'CHAT'): ProbeCallInput {
+  const examples: Record<string, { prompt: string; planted: string }> = {
+    ANALYSIS: { prompt: 'A library opens on Monday and closes on Friday. Which day does it open? Reply with the day only.', planted: 'Monday' },
+    GENERATION: { prompt: 'Fact: Paris is the capital of France. Complete this study flashcard: What is the capital of France? Reply with the answer only.', planted: 'Paris' },
+    REVIEW: { prompt: 'Fact: whales are mammals. Correct the wrong category in this answer: whales are fish. Reply with the correct category only.', planted: 'mammals' },
+    GRADING: { prompt: 'Correct answer: water. A student answered sand. Reply with the correct answer only.', planted: 'water' },
   }
+  return { kind: 'text', ...(examples[purpose] || { prompt: 'Say hello in one short plain-text sentence.' }) }
 }
 
-export function buildLongContextProbe(chars: number = PROBE_LONG_CONTEXT_CHARS): ProbeCallInput {
+// The optional seed makes the synthetic challenge reproducible in tests.
+// Only the prompt is sent to the model. The answer stays with this probe.
+export function buildJsonProbe(purpose = 'CHAT', seed = randomInt(2 ** 32)): ProbeCallInput {
+  const a = 100 + seed % 900
+  const b = 10 + Math.floor(seed / 900) % 40
+  let instruction = `I have ${a} tickets and receive ${b} more. How many now?`
+  let expectedValue = a + b
+  if (purpose === 'ANALYSIS') {
+    instruction = `Revenue is ${a} and expenses are ${b}. Calculate net profit.`
+    expectedValue = a - b
+  } else if (purpose === 'GRADING') {
+    const factor = 11 + seed % 40
+    const count = 5 + Math.floor(seed / 40) % 5
+    instruction = `A learner says ${factor} times ${count} equals ${factor * count + 1}. Give the correct product.`
+    expectedValue = factor * count
+  } else if (purpose === 'REVIEW') {
+    instruction = `Audit this invoice: ${a} plus ${b} is listed as ${a + b - 1}. Give the corrected total.`
+  } else if (purpose === 'GENERATION') {
+    instruction = `Generate the next integer in this arithmetic sequence: ${a}, ${a + b}, ${a + 2 * b}.`
+    expectedValue = a + 3 * b
+  }
+  return { kind: 'json', expectedValue, prompt: `${instruction} Reply ONLY as JSON with keys "probe":true and "value":the computed integer.` }
+}
+
+export function buildLongContextProbe(chars: number = PROBE_LONG_CONTEXT_CHARS, seed = randomInt(2 ** 32)): ProbeCallInput {
   const size = Math.max(1_000, Math.floor(chars) || PROBE_LONG_CONTEXT_CHARS)
+  const planted = seed.toString(16).padStart(8, '0').toUpperCase()
+  const tail = `\nCODE: ${planted}\n`
   return {
-    kind: 'long-context',
-    inputChars: size,
-    prompt: `The following input is ${size} characters long. Reply with the single word ACCEPTED and nothing else.\n${'x'.repeat(size)}`,
+    kind: 'long-context', planted, inputChars: size,
+    prompt: `Return only the code following CODE near the end of the text.\n${'x'.repeat(size - tail.length)}${tail}`,
   }
 }
 
 export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, input: ProbeCallInput): { pass: boolean; detail: string } {
   if (!result.ok) return { pass: false, detail: `probe call failed: ${String(result.error || 'unknown error').slice(0, 120)}` }
   const text = String(result.text || '')
+  if (kind === 'text') return text.trim() && (!input.planted || text.trim().replace(/[.!?。]+$/, '').trim().toLowerCase() === input.planted.toLowerCase())
+    ? { pass: true, detail: 'received a simple task-shaped text response' }
+    : { pass: false, detail: 'empty or unrelated text response' }
   if (kind === 'ocr') {
     const planted = String(input.planted || '')
     if (!planted) return { pass: false, detail: 'ocr probe has no planted literal' }
@@ -98,7 +136,7 @@ export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, 
   if (kind === 'json') {
     try {
       const parsed = JSON.parse(text.trim())
-      if (parsed && typeof parsed === 'object' && parsed.probe === true && Number(parsed.value) === 42) {
+      if (parsed && typeof parsed === 'object' && parsed.probe === true && Number.isInteger(input.expectedValue) && parsed.value === input.expectedValue) {
         return { pass: true, detail: 'valid JSON shape with expected keys' }
       }
       return { pass: false, detail: 'JSON parsed but shape differs from the requested object' }
@@ -106,14 +144,14 @@ export function evaluateProbeResponse(kind: ProbeKind, result: ProbeCallResult, 
       return { pass: false, detail: 'response is not valid JSON' }
     }
   }
-  // long-context: the model accepted the input when it answers ACCEPTED;
+  // long-context: require the marker from the far end of this input;
   // a truncation / context-length error in the text (or an empty reply)
   // means the input did not fit.
   if (!text.trim()) return { pass: false, detail: 'empty response to long-context input' }
   if (/context (length|window)|too long|truncat|maximum context|input too large/i.test(text)) {
     return { pass: false, detail: 'model reports the input exceeds its context' }
   }
-  return /ACCEPTED/.test(text)
+  return input.planted && text.trim() === input.planted
     ? { pass: true, detail: `accepted a ${input.inputChars || 0}-char input` }
     : { pass: false, detail: 'model did not confirm acceptance of the long input' }
 }
@@ -134,6 +172,8 @@ export interface RunCapabilityProbesInput {
   provider: string
   models: string[]
   kinds?: ProbeKind[]
+  // Existing call slots may perform a different task-specific challenge.
+  probeFor?: (model: string, slot: ProbeKind) => ProbeCallInput | null
   callModel: ProbeCallFn
   maxModelsPerRun?: number
   timeoutMs?: number
@@ -143,6 +183,7 @@ export interface RunCapabilityProbesResult {
   results: ProbeResult[]
   capabilityUpdates: Record<string, Partial<ModelCapability>>
   probedModels: string[]
+  lastConsidered?: string
   skipped: string[]
 }
 
@@ -171,31 +212,43 @@ export async function runCapabilityProbes(input: RunCapabilityProbesInput): Prom
     }
   }
   for (const model of probedModels) {
-    for (const kind of kinds) {
-      const probe = kind === 'ocr' ? buildOcrProbe() : kind === 'json' ? buildJsonProbe() : buildLongContextProbe()
+    for (const slot of kinds) {
+      const probe = input.probeFor ? input.probeFor(model, slot)
+        : slot === 'ocr' ? buildOcrProbe() : slot === 'json' ? buildJsonProbe() : slot === 'text' ? buildTextProbe() : buildLongContextProbe()
+      if (!probe) continue
+      const kind = probe.kind
       let outcome: ProbeCallResult
       try {
         outcome = await withTimeout({ ...probe, provider, model })
       } catch (e: any) {
         outcome = { text: '', ok: false, status: Number(e?.status) || undefined, error: String(e?.message || 'PROBE_ERROR').slice(0, 120) }
       }
+      // A local policy refusal is not evidence about the provider.
+      if (outcome.policyBlocked) {
+        if (!results.some(result => result.model === model)) skipped.push(model)
+        break
+      }
       const evaluated = evaluateProbeResponse(kind, outcome, probe)
       // A format mismatch is capability evidence, not an outage.
       const readiness = outcome.ok
         ? (evaluated.pass ? 'READY' : undefined)
-        : failureState(outcome.status, outcome.error) || 'UNAVAILABLE'
-      results.push({ kind, provider, model, pass: evaluated.pass, readiness,
+        : failureState(outcome.status, outcome.error)
+      results.push({ kind, provider, model, ...(probe.purpose ? { purpose: probe.purpose } : {}), pass: evaluated.pass, readiness,
         ...(!outcome.ok && readiness ? {
           ...(Number.isInteger(outcome.status) && Number(outcome.status) >= 100 && Number(outcome.status) <= 599 ? { httpStatus: outcome.status } : {}),
           reason: failureReason(readiness, outcome.status, outcome.error || ''),
         } : {}),
         ...(outcome.retryAt ? { retryAt: outcome.retryAt } : {}),
-        detail: outcome.ok ? evaluated.detail : String(readiness) })
+        detail: outcome.ok ? evaluated.detail : (readiness || 'PROBE_RESPONSE_INVALID') })
       if (!outcome.ok) break
-      if (outcome.ok) {
+      if (outcome.ok && (!probe.purpose || kind !== 'json' || evaluated.pass)) {
+        // A task's wrong numeric value is not proof that JSON extraction
+        // is impossible; only generic JSON failures demote that flag.
         capabilityUpdates[model] = { ...(capabilityUpdates[model] || {}), ...probeCapabilityUpdate(kind, evaluated.pass) }
       }
     }
   }
-  return { results, capabilityUpdates, probedModels, skipped }
+  const attempted = new Set(results.map(result => result.model))
+  return { results, capabilityUpdates, probedModels: probedModels.filter(model => attempted.has(model)), skipped,
+    lastConsidered: probedModels.at(-1) }
 }

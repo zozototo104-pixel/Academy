@@ -4,10 +4,63 @@ import { requireUser } from '@/lib/auth'
 import { notify, notifyAdmins } from '@/lib/notify'
 import { generateSupervisorThreadReply } from '@/lib/supervisor-thread-ai'
 
-import { humanRecipientAvailable } from '@/lib/campus-meeting'
+import {
+  ADMIN_MESSAGE_ACTION,
+  humanRecipientAvailable,
+  MEETING_REQUEST_ACTION,
+  SUPERVISION_MESSAGE_ACTION,
+} from '@/lib/campus-meeting'
+import { channelMessageRequestId, normalizeMeetingRequestKey } from '@/lib/meeting-request-id'
+import { supervisionMessagePage } from '@/lib/supervision-message-page'
 
 const SCOPES = ['SUPERVISION', 'ADMIN'] as const
 const AUDIENCES = ['AI', 'HUMAN', 'ALL'] as const
+
+function isUniqueConstraintError(err: any): boolean {
+  return err?.code === 'P2002' || err?.code === '23505'
+}
+
+function matchesMeetingReplay(
+  existing: {
+    admissionId?: string | null
+    studentId?: string
+    supervisorId?: string | null
+    senderId?: string | null
+    scope?: string
+    audience?: string
+    mode?: string
+    content?: string
+    audioData?: string | null
+    audioMime?: string | null
+  },
+  expected: {
+    admissionId: string
+    studentId: string
+    supervisorId: string | null
+    senderId: string
+    scope: string
+    audience: string
+    mode: string
+    content: string
+    audioData: string | null
+    audioMime: string | null
+  },
+): boolean {
+  return (
+    existing.admissionId === expected.admissionId &&
+    existing.studentId === expected.studentId &&
+    // ADMIN is a separate conversation; changing the academic supervisor
+    // does not change the sender, recipient scope or identity of this message.
+    (expected.scope === 'ADMIN' || (existing.supervisorId ?? null) === (expected.supervisorId ?? null)) &&
+    (existing.senderId ?? null) === expected.senderId &&
+    existing.scope === expected.scope &&
+    existing.audience === expected.audience &&
+    existing.mode === expected.mode &&
+    existing.content === expected.content &&
+    (existing.audioData ?? null) === (expected.audioData ?? null) &&
+    (existing.audioMime ?? null) === (expected.audioMime ?? null)
+  )
+}
 
 async function getAccessibleAdmission(admissionId: string, user: any) {
   const app = await db.admissionApplication.findUnique({
@@ -42,12 +95,55 @@ export async function GET(req: NextRequest) {
     // Role rules: admin never reads supervision threads, supervisor never reads admin threads.
     if (user.role === 'ADMIN' && scope === 'SUPERVISION') return NextResponse.json({ error: 'الإدارة لا تدخل محادثات الإشراف' }, { status: 403 })
     if (user.role === 'SUPERVISOR' && scope === 'ADMIN') return NextResponse.json({ error: 'المشرف لا يدخل رسائل الإدارة' }, { status: 403 })
+
+    const rawRequestKey = req.nextUrl.searchParams.get('requestKey')
+    const meetingSupervisorId = req.nextUrl.searchParams.get('meetingSupervisorId')
+    let verification: { verifiedMessageId: string; matchedMessage: any } | null = null
+    if (rawRequestKey !== null) {
+      const requestKey = normalizeMeetingRequestKey(rawRequestKey)
+      if (!requestKey) return NextResponse.json({ error: 'مفتاح إعادة المحاولة غير صالح' }, { status: 400 })
+      if (meetingSupervisorId && scope !== 'SUPERVISION') {
+        return NextResponse.json({ error: 'معرّف مشرف اللقاء غير صالح لهذا النطاق' }, { status: 400 })
+      }
+      const action = meetingSupervisorId
+        ? MEETING_REQUEST_ACTION
+        : scope === 'ADMIN'
+          ? ADMIN_MESSAGE_ACTION
+          : SUPERVISION_MESSAGE_ACTION
+      const verifiedMessageId = channelMessageRequestId({
+        action,
+        senderId: user.id,
+        admissionId,
+        scope: scope as 'SUPERVISION' | 'ADMIN',
+        supervisorId: meetingSupervisorId || undefined,
+        requestKey,
+      })
+      const found = typeof db.supervisorChannelMessage?.findUnique === 'function'
+        ? await db.supervisorChannelMessage.findUnique({ where: { id: verifiedMessageId } })
+        : null
+      const matchedMessage = found &&
+        found.id === verifiedMessageId &&
+        found.admissionId === admissionId &&
+        found.scope === scope &&
+        found.senderId === user.id &&
+        (!meetingSupervisorId || found.supervisorId === meetingSupervisorId)
+        ? found
+        : null
+      verification = { verifiedMessageId, matchedMessage }
+    }
+
+    const before = req.nextUrl.searchParams.get('before')
+    if (scope === 'SUPERVISION') {
+      const page = await supervisionMessagePage(admissionId, before ?? undefined)
+      if (!page) return NextResponse.json({ error: 'تعذر العثور على هذه الصفحة من المحادثة' }, { status: 404 })
+      return NextResponse.json(verification ? { ...page, ...verification } : page, { headers: { 'Cache-Control': 'private, no-store' } })
+    }
     const messages = await db.supervisorChannelMessage.findMany({
       where: { admissionId, scope },
       orderBy: { createdAt: 'asc' },
       take: 250,
     })
-    return NextResponse.json({ messages }, { headers: { 'Cache-Control': 'private, no-store' } })
+    return NextResponse.json(verification ? { messages, ...verification } : { messages }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'يجب تسجيل الدخول' }, { status: 401 })
     console.error('supervisor messages GET error:', e)
@@ -69,6 +165,12 @@ export async function POST(req: NextRequest) {
     if (!(SCOPES as readonly string[]).includes(scope)) return NextResponse.json({ error: 'نطاق المحادثة غير صالح' }, { status: 400 })
     if (!content && !audioData) return NextResponse.json({ error: 'اكتب رسالة أو أرسل ملاحظة صوتية' }, { status: 400 })
     if (audioData && audioData.length > 2_000_000) return NextResponse.json({ error: 'الملاحظة الصوتية كبيرة جداً. أرسل تسجيلاً أقصر.' }, { status: 400 })
+    let requestKey: string | undefined
+    if (body.requestKey !== undefined) {
+      const normalized = normalizeMeetingRequestKey(body.requestKey)
+      if (!normalized) return NextResponse.json({ error: 'مفتاح إعادة المحاولة غير صالح' }, { status: 400 })
+      requestKey = normalized
+    }
     const app = await getAccessibleAdmission(admissionId, user)
     if (!app) return NextResponse.json({ error: 'لا تملك صلاحية إرسال رسالة لهذا الطالب' }, { status: 403 })
     // Role rules: admin stays out of supervision entirely; supervisor never sends admin-scope.
@@ -98,19 +200,116 @@ export async function POST(req: NextRequest) {
         audioMime: audioMime || null,
       },
     }
-    const msg = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
-      ? await db.$transaction(async tx => {
-        // Serialize the final assignment check with changes to either party.
-        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM "AdmissionApplication" a
-          JOIN "User" s ON s.id = a."supervisorId"
-          WHERE a.id = ${admissionId} AND a."userId" = ${user.id} AND s.id = ${app.supervisorId}
-          AND a."supervisionMode" IN ('HUMAN','HYBRID')
-          AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
-          AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
-        return rows.length ? tx.supervisorChannelMessage.create(payload) : null
-      })
-      : await db.supervisorChannelMessage.create(payload)
+    const isMeetingRequest = body.meetingSupervisorId !== undefined && user.role === 'STUDENT' && scope === 'SUPERVISION'
+    const deterministicId = requestKey
+      ? isMeetingRequest && app.supervisorId
+        ? channelMessageRequestId({
+          action: MEETING_REQUEST_ACTION,
+          senderId: user.id,
+          admissionId,
+          scope: 'SUPERVISION',
+          supervisorId: app.supervisorId,
+          requestKey,
+        })
+        : !isMeetingRequest
+          ? channelMessageRequestId({
+            action: scope === 'ADMIN' ? ADMIN_MESSAGE_ACTION : SUPERVISION_MESSAGE_ACTION,
+            senderId: user.id,
+            admissionId,
+            scope: scope as 'SUPERVISION' | 'ADMIN',
+            requestKey,
+          })
+          : undefined
+      : undefined
+    const checkAssignment = async (tx: any) => {
+      // Serialize the final assignment check with changes to either party.
+      const rows = await tx.$queryRaw<{ id: string }[]>`SELECT a.id FROM "AdmissionApplication" a
+        JOIN "User" s ON s.id = a."supervisorId"
+        WHERE a.id = ${admissionId} AND a."userId" = ${user.id} AND s.id = ${app.supervisorId}
+        AND a."supervisionMode" IN ('HUMAN','HYBRID')
+        AND a.status IN ('SUPERVISOR_ASSIGNED','THESIS','SCHEDULED','RESULT_APPROVED')
+        AND s.role = 'SUPERVISOR' AND s.status = 'ACTIVE' FOR SHARE OF a,s`
+      return rows.length > 0
+    }
+    let msg: any = null
+    let duplicate = false
+    let keyConflict = false
+    if (isMeetingRequest) {
+      try {
+        msg = await db.$transaction(async tx => {
+          if (!(await checkAssignment(tx))) return null
+          if (deterministicId && typeof tx.supervisorChannelMessage?.findUnique === 'function') {
+            const existing = await tx.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+            if (existing) {
+              if (!matchesMeetingReplay(existing, payload.data)) {
+                keyConflict = true
+                return null
+              }
+              duplicate = true
+              return existing
+            }
+          }
+          return tx.supervisorChannelMessage.create({
+            data: deterministicId ? { ...payload.data, id: deterministicId } : { ...payload.data },
+          })
+        })
+      } catch (err: any) {
+        if (deterministicId && isUniqueConstraintError(err)) {
+          // Concurrent retry hit the atomic PRIMARY KEY constraint: re-verify
+          // supervisor assignment and return the committed record without duplicating.
+          msg = await db.$transaction(async tx => {
+            if (!(await checkAssignment(tx))) return null
+            const existing = await tx.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+            if (!existing) throw err
+            if (!matchesMeetingReplay(existing, payload.data)) {
+              keyConflict = true
+              return null
+            }
+            duplicate = true
+            return existing
+          })
+        } else {
+          throw err
+        }
+      }
+    } else if (deterministicId) {
+      try {
+        if (typeof db.supervisorChannelMessage?.findUnique === 'function') {
+          const existing = await db.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+          if (existing) {
+            if (!matchesMeetingReplay(existing, payload.data)) {
+              keyConflict = true
+            } else {
+              duplicate = true
+              msg = existing
+            }
+          }
+        }
+        if (!msg && !keyConflict) {
+          msg = await db.supervisorChannelMessage.create({
+            data: { ...payload.data, id: deterministicId },
+          })
+        }
+      } catch (err: any) {
+        if (isUniqueConstraintError(err)) {
+          const existing = await db.supervisorChannelMessage.findUnique({ where: { id: deterministicId } })
+          if (!existing) throw err
+          if (!matchesMeetingReplay(existing, payload.data)) {
+            keyConflict = true
+          } else {
+            duplicate = true
+            msg = existing
+          }
+        } else {
+          throw err
+        }
+      }
+    } else {
+      msg = await db.supervisorChannelMessage.create(payload)
+    }
+    if (keyConflict) return NextResponse.json({ error: 'مفتاح إعادة المحاولة مستخدم لطلب مختلف. أعد المحاولة بطلب جديد.' }, { status: 409 })
     if (!msg) return NextResponse.json({ error: 'تغيّر تكليف الإشراف. حدّث الصفحة قبل إرسال طلب اللقاء.' }, { status: 409 })
+    if (duplicate) return NextResponse.json({ ok: true, message: msg, duplicate: true })
     if (user.role === 'STUDENT' && scope === 'SUPERVISION') {
       // Audience routing: HUMAN/ALL notify the human supervisor; AI does not.
       if (audience !== 'AI') {

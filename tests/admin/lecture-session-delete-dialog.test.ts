@@ -147,6 +147,7 @@ if (process.env.LECTURE_DELETE_PG_CONTRACT === '1') {
     canManageSession: () => true,
     auditLecture: async () => {},
     getProgramStudentIds: async () => { throw new Error('CI_UNEXPECTED_ROSTER_LOOKUP') },
+    getLectureRecipientIds: async () => { throw new Error('CI_UNEXPECTED_NOTIFICATION_LOOKUP') },
     notifyProgramStudents: async () => { throw new Error('CI_UNEXPECTED_NOTIFICATION') },
   }))
   const originalLecturesEnabled = process.env.LECTURES_ENABLED

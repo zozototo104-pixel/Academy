@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { solveProbe } from './probe-answer-fixture'
 import { describe, expect, mock, test } from 'bun:test'
 import type { RunResultEvent } from '../../src/lib/ai-auto-mode'
 
@@ -75,7 +76,7 @@ describe('capabilityFromModelRow — provider metadata mapping', () => {
     expect(__testCapabilityFromModelRowForTests({ id: 'm-paid', pricing: { prompt: 0.001, completion: 0.002 } }).costTier).toBe('paid')
     // No balance API exists: an unpriced row is 'unknown', never 'free'.
     expect(__testCapabilityFromModelRowForTests({ id: 'm-plain', modalities: ['text'] }).costTier).toBe('unknown')
-    expect(__testCapabilityFromModelRowForTests({ id: 'm-suffix:free', modalities: ['text'] }).costTier).toBe('free')
+    expect(__testCapabilityFromModelRowForTests({ id: 'm-suffix:free', modalities: ['text'] }).costTier).toBe('unknown')
   })
 
   test('a model named *-vision-* with text-only metadata is NOT classified vision', () => {
@@ -115,16 +116,16 @@ describe('capability probes — evaluators', () => {
 
   test('JSON probe passes only for the exact requested shape', () => {
     const input = probes.buildJsonProbe()
-    expect(probes.evaluateProbeResponse('json', { text: '{"probe": true, "value": 42}', ok: true }, input).pass).toBe(true)
+    expect(probes.evaluateProbeResponse('json', { text: solveProbe(input.prompt), ok: true }, input).pass).toBe(true)
     expect(probes.evaluateProbeResponse('json', { text: '{"probe": true, "value": 7}', ok: true }, input).pass).toBe(false)
     expect(probes.evaluateProbeResponse('json', { text: 'not json at all', ok: true }, input).pass).toBe(false)
   })
 
-  test('long-context probe detects truncation errors and accepts ACCEPTED', () => {
+  test('long-context probe detects truncation errors and requires the distant code', () => {
     const input = probes.buildLongContextProbe(1000)
     expect(input.inputChars).toBe(1000)
     expect(input.prompt.length).toBeGreaterThan(1000)
-    expect(probes.evaluateProbeResponse('long-context', { text: 'ACCEPTED', ok: true }, input).pass).toBe(true)
+    expect(probes.evaluateProbeResponse('long-context', { text: solveProbe(input.prompt), ok: true }, input).pass).toBe(true)
     expect(probes.evaluateProbeResponse('long-context', { text: 'Error: context length exceeded', ok: true }, input).pass).toBe(false)
     expect(probes.evaluateProbeResponse('long-context', { text: '', ok: true }, input).pass).toBe(false)
   })
@@ -136,7 +137,7 @@ describe('capability probes — capped runner', () => {
     const callModel = async (input: { kind: string; prompt: string; planted?: string; provider: string; model: string }) => {
       called.push(input.model)
       if (input.kind === 'ocr') return { text: `code: ${input.planted}`, ok: true }
-      return { text: '{"probe": true, "value": 42}', ok: true }
+      return { text: solveProbe(input.prompt), ok: true }
     }
     const result = await probes.runCapabilityProbes({
       provider: 'ZAI',

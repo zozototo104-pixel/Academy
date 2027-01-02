@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { runQuotaLeaseMaintenance } from '@/lib/ai-quota-maintenance'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isAutoModeEnabled, parseAutoModeConfig } from '@/lib/ai-auto-mode'
 import {
@@ -31,12 +32,14 @@ export async function GET(request: NextRequest) {
   if (!secret || request.headers.get('authorization') !== `Bearer ${secret}`) {
     return NextResponse.json(redactDeep({ error: 'UNAUTHORIZED' }), { status: 401 })
   }
+  // Local ledger housekeeping only, bounded independently of model probes.
+  const quotaMaintenance = await runQuotaLeaseMaintenance(db).catch(()=>({unavailable:true}))
   const enabledRow = await db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_ENABLED' } })
   if (!isAutoModeEnabled(enabledRow?.value || '')) {
-    return NextResponse.json(redactDeep({ ok: true, skipped: 'auto-mode-off' }))
+    return NextResponse.json(redactDeep({ ok: true, skipped: 'auto-mode-off', quotaMaintenance }))
   }
   const claimed = await claimAiAutoRefreshRun()
-  if (!claimed) return NextResponse.json(redactDeep({ ok: true, skipped: true }))
+  if (!claimed) return NextResponse.json(redactDeep({ ok: true, skipped: true, quotaMaintenance }))
   const store = {
     async read(keys: string[]) {
       const rows = await db.setting.findMany({ where: { key: { in: keys } } })
@@ -44,6 +47,15 @@ export async function GET(request: NextRequest) {
     },
     async write(key: string, value: string) {
       await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+    },
+    async compareAndSet(key: string, expected: string, value: string) {
+      if (expected) return (await db.setting.updateMany({ where: { key, value: expected }, data: { value } })).count === 1
+      return (await db.$executeRaw`
+        INSERT INTO "Setting" ("key", "value", "updatedAt")
+        VALUES (${key}, ${value}, NOW())
+        ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = NOW()
+        WHERE "Setting"."value" = ${expected}
+      `) === 1
     },
     async delete(key: string) {
       await db.setting.delete({ where: { key } }).catch(() => {})
@@ -53,7 +65,7 @@ export async function GET(request: NextRequest) {
   const customProviders = parseCustomTextAiProviders(customRow?.value || '').filter((entry) => entry.enabled).map((entry) => entry.id)
   const configured = new Set(await textAiAutoConfiguredProviders())
   const providers = [...ROUND_ROBIN_PROVIDERS, ...customProviders].filter((provider) => configured.has(provider))
-  if (!providers.length) return NextResponse.json(redactDeep({ ok: true, skipped: 'no-configured-providers' }))
+  if (!providers.length) return NextResponse.json(redactDeep({ ok: true, skipped: 'no-configured-providers', quotaMaintenance }))
   const configRow = await db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_CONFIG' } })
   const probeBudget = Math.min(3, parseAutoModeConfig(configRow?.value || '').probeBudgetPerRun)
   // Stage-profile model refs for reconciliation warnings (read-only).
@@ -85,5 +97,5 @@ export async function GET(request: NextRequest) {
     },
     stageProfileModels,
   })
-  return NextResponse.json(redactDeep({ ok: true, lastRefreshKey: AI_AUTO_LAST_REFRESH_KEY, ...result }))
+  return NextResponse.json(redactDeep({ ok: true, lastRefreshKey: AI_AUTO_LAST_REFRESH_KEY, quotaMaintenance, ...result }))
 }

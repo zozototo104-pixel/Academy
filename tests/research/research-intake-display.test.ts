@@ -41,8 +41,8 @@ test('public researcher surfaces follow the intake approval gate', () => {
   expect(home).toContain('setPrograms(list)')
   expect(home).not.toContain('setPrograms(cachedList)')
   expect(home).toContain("programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true")
-  expect(home).toContain('disabled={researchIntakeClosed}')
-  expect(home).toContain("researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : s.cta")
+  expect(home).toContain('disabled={researchIntakeClosed || !serviceAvailable}')
+  expect(home).toContain("researchIntakeClosed ? 'التقديم مغلق حتى اعتماد الإدارة' : serviceAvailable ? s.cta")
 
   const publicApi = read('src/app/api/public/academic-research/route.ts')
   expect(publicApi).toContain('intakeOpen: researcherProgram ? isAcademicResearchIntakeOpen(researcherProgram) : false')

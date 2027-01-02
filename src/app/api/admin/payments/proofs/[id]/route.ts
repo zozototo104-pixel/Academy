@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import type { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { tuitionCollectionRefusal } from '@/lib/tuition-collection'
 import { requireAdmin } from '@/lib/auth'
@@ -21,6 +22,53 @@ function paymentRecipient(payment: any) {
   return payment.userId || payment.admission?.userId || payment.enrollment?.userId || null
 }
 
+
+const reviewInclude = {
+  payment: { include: {
+    admission: { select: { userId: true, programId: true, program: true, status: true, email: true, fullName: true, reference: true } },
+    enrollment: { select: { userId: true, programId: true, admissionId: true, status: true } },
+  } },
+} as const
+type ReviewProof = Prisma.PaymentProofGetPayload<{ include: typeof reviewInclude }>
+const reviewConflict = { code: 'PAYMENT_PROOF_REVIEW_CONFLICT', error: 'تغيرت الفاتورة أو إثباتها أثناء المراجعة. حدّث البيانات قبل اتخاذ القرار.' }
+
+// Capture the exact evidence being reviewed, not merely the initial status.
+const reviewScope = (proof: ReviewProof) => {
+  const p = proof.payment
+  return [
+    proof.id, proof.paymentId, proof.uploadedById, proof.declaredAmount, proof.declaredAmountCents, proof.checksum,
+    p.id, p.invoiceNo, p.userId, p.admissionId, p.enrollmentId, p.agentId, p.comprehensiveExamCandidateId,
+    p.purpose, p.method, p.provider, p.amount, p.amountCents, p.currency,
+    p.admission?.userId, p.admission?.email, p.admission?.programId, p.admission?.program, p.admission?.status,
+    p.enrollment?.userId, p.enrollment?.programId, p.enrollment?.admissionId, p.enrollment?.status,
+  ]
+}
+
+// Common order: Payment -> Enrollment/Admission (NOWAIT) -> proof.
+// The accept caller already holds Payment inside the official settlement transaction.
+async function reviewUnderPaymentLock(tx: Prisma.TransactionClient, original: ReviewProof) {
+  const p = original.payment
+  if (p.enrollmentId) await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE id = ${p.enrollmentId} FOR UPDATE NOWAIT`
+  const ids = [...new Set([p.admissionId, p.enrollment?.admissionId].filter((v): v is string => !!v))].sort()
+  for (const id of ids) await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${id} FOR UPDATE NOWAIT`
+  await tx.$queryRaw`SELECT id FROM "PaymentProof" WHERE id = ${original.id} FOR UPDATE`
+  const current = await tx.paymentProof.findUnique({ where: { id: original.id }, include: reviewInclude })
+  if (!current || current.status !== 'PENDING' || current.payment.status !== 'UNPAID' ||
+    JSON.stringify(reviewScope(current)) !== JSON.stringify(reviewScope(original))) return null
+  const payment = current.payment
+  // A legacy null link is not evidence of a different account. Explicit
+  // contradictory owners or program/admission links are not safe to review.
+  const owners = [payment.userId, payment.admission?.userId, payment.enrollment?.userId].filter(Boolean)
+  if (new Set(owners).size > 1 ||
+    (payment.admissionId && payment.enrollment?.admissionId && payment.admissionId !== payment.enrollment.admissionId) ||
+    (payment.admission?.programId && payment.enrollment?.programId && payment.admission.programId !== payment.enrollment.programId)) return null
+  return current
+}
+
+function isReviewLockConflict(error: any) {
+  return error?.code === 'P2034' || (error?.code === 'P2010' && ['55P03', '40P01', '40001'].includes(String(error?.meta?.code)))
+}
+
 export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
     const admin = await requireAdmin()
@@ -37,14 +85,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 
     const proof = await db.paymentProof.findUnique({
       where: { id },
-      include: {
-        payment: {
-          include: {
-            admission: { select: { userId: true, email: true, fullName: true, reference: true } },
-            enrollment: { select: { userId: true } },
-          },
-        },
-      },
+      include: reviewInclude,
     })
     if (!proof) return NextResponse.json({ error: 'إثبات الدفع غير موجود' }, { status: 404 })
     if (!manualMethod(proof.payment?.method, proof.payment?.provider)) {
@@ -61,12 +102,18 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     }
 
     if (action === 'REJECT') {
-      const updatedRows = await db.paymentProof.updateMany({
-        where: { id: proof.id, status: 'PENDING' },
-        data: { status: 'REJECTED', adminNote: reason, reviewedById: admin.id, reviewedAt: new Date() },
+      const decided = await db.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "Payment" WHERE id = ${proof.paymentId} FOR UPDATE`
+        const current = await reviewUnderPaymentLock(tx, proof)
+        if (!current) return null
+        const updatedRows = await tx.paymentProof.updateMany({
+          where: { id: current.id, paymentId: current.paymentId, status: 'PENDING' },
+          data: { status: 'REJECTED', adminNote: reason, reviewedById: admin.id, reviewedAt: new Date() },
+        })
+        return updatedRows.count === 1 ? current : null
       })
-      if (updatedRows.count !== 1) return NextResponse.json({ error: 'تمت مراجعة هذا الإثبات من جلسة أخرى.' }, { status: 409 })
-      const recipientId = paymentRecipient(proof.payment)
+      if (!decided) return NextResponse.json(reviewConflict, { status: 409 })
+      const recipientId = paymentRecipient(decided.payment)
       await notify(
         recipientId,
         'PAYMENT',
@@ -95,18 +142,6 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         declaredAmount,
       }, { status: 409 })
     }
-    const alreadyAccepted = await db.paymentProof.findFirst({
-      where: { paymentId: proof.paymentId, status: 'ACCEPTED', id: { not: proof.id } },
-      select: { id: true },
-    })
-    if (alreadyAccepted) return NextResponse.json({ error: 'يوجد إثبات دفع مقبول بالفعل لهذه الفاتورة.' }, { status: 409 })
-
-    const accepted = await db.paymentProof.updateMany({
-      where: { id: proof.id, status: 'PENDING' },
-      data: { status: 'ACCEPTED', adminNote: reason || `تم قبول إثبات الدفع ومطابقة المبلغ. المبلغ المحوّل ${declaredAmount}$ والمستحق ${expectedAmount}$.`, reviewedById: admin.id, reviewedAt: new Date() },
-    })
-    if (accepted.count !== 1) return NextResponse.json({ error: 'تمت مراجعة هذا الإثبات من جلسة أخرى.' }, { status: 409 })
-
     const confirmMethod = proof.payment.method === 'USDT'
       ? 'USDT'
       : proof.payment.method === 'DIRECT_PAYMENT'
@@ -114,30 +149,33 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         : proof.payment.method === 'CASH'
           ? 'CASH'
           : 'BANK_TRANSFER'
-    let result: Awaited<ReturnType<typeof markInvoicePaid>>
-    try {
-      result = await markInvoicePaid(proof.payment.invoiceNo, confirmMethod, {
-        actor: { id: admin.id, name: admin.name },
-      })
-    } catch (error: any) {
-      await db.paymentProof.updateMany({
-        where: { id: proof.id, status: 'ACCEPTED' },
-        data: { status: 'PENDING', reviewedById: null, reviewedAt: null },
-      })
-      return NextResponse.json({ error: error?.message || 'تم قبول الإثبات لكن تعذر تسوية الفاتورة' }, { status: 500 })
-    }
+    const result = await markInvoicePaid(proof.payment.invoiceNo, confirmMethod, {
+      actor: { id: admin.id, name: admin.name },
+      approvePaymentProof: async (tx, lockedPaymentId) => {
+        if(lockedPaymentId!==proof.paymentId)return reviewConflict
+        const current = await reviewUnderPaymentLock(tx, proof)
+        if (!current) return reviewConflict
+        const alreadyAccepted = await tx.paymentProof.findFirst({
+          where: { paymentId: current.paymentId, status: 'ACCEPTED', id: { not: current.id } },
+          select: { id: true },
+        })
+        if (alreadyAccepted) return reviewConflict
+        const accepted = await tx.paymentProof.updateMany({
+          where: { id: current.id, paymentId: current.paymentId, status: 'PENDING' },
+          data: { status: 'ACCEPTED', adminNote: reason || `تم قبول إثبات الدفع ومطابقة المبلغ. المبلغ المحوّل ${declaredAmount}$ والمستحق ${expectedAmount}$.`, reviewedById: admin.id, reviewedAt: new Date() },
+        })
+        return accepted.count === 1 ? null : reviewConflict
+      },
+    })
     if (!result.ok) {
-      await db.paymentProof.updateMany({
-        where: { id: proof.id, status: 'ACCEPTED' },
-        data: { status: 'PENDING', reviewedById: null, reviewedAt: null },
-      })
-      return NextResponse.json({ error: result.error || 'تم قبول الإثبات لكن تعذر تسوية الفاتورة', ...(result.code ? { code: result.code } : {}) }, { status: result.code?.startsWith('TUITION_') ? 409 : 400 })
+      return NextResponse.json({ error: result.error || 'تعذر تسوية الفاتورة', ...(result.code ? { code: result.code } : {}) }, { status: result.code?.startsWith('TUITION_') || result.code === reviewConflict.code ? 409 : 400 })
     }
 
     await audit(admin, 'ACCEPT_PAYMENT_PROOF', 'PaymentProof', proof.id, `${proof.payment.invoiceNo} — ${result.receiptNo || ''}`)
     const updated = await db.paymentProof.findUnique({ where: { id: proof.id } })
     return NextResponse.json({ ok: true, proof: updated, payment: result.payment, receiptNo: result.receiptNo })
   } catch (e: any) {
+    if (isReviewLockConflict(e)) return NextResponse.json(reviewConflict, { status: 409 })
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 403 })
     console.error('admin payment proof review error:', e)
     return NextResponse.json({ error: 'تعذر مراجعة إثبات الدفع' }, { status: 500 })

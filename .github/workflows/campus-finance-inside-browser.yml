@@ -1,0 +1,88 @@
+name: Campus embedded finance official browser acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campus-finance-inside:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: finance_inside
+          POSTGRES_DB: finance_inside_fixture
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['55497:5432']
+        options: >-
+          --health-cmd "pg_isready -U finance_inside -d finance_inside_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      BROWSER: ${{ matrix.browser }}
+      NO_COLOR: "1"
+      FINANCE_INSIDE_LOCAL: "1"
+      AI_AUTO_MODE_ENABLED: "false"
+      AACT_ALLOW_LOCAL_UPLOADS: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+      DATABASE_URL: postgresql://finance_inside@127.0.0.1:55497/finance_inside_fixture
+      DIRECT_URL: postgresql://finance_inside@127.0.0.1:55497/finance_inside_fixture
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3247
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require all three embedded payment-proof journeys at both screen sizes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p finance-inside-evidence
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          export AACT_FILE_SIGNING_SECRET="$(openssl rand -hex 32)"
+          export AACT_UPLOAD_TOKEN_SECRET="$(openssl rand -hex 32)"
+          bunx next build 2>&1 | tee finance-inside-evidence/build.log
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+          env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 HOSTNAME=127.0.0.1 PORT=3247 \
+            DATABASE_URL="$DATABASE_URL" DIRECT_URL="$DIRECT_URL" NEXT_PUBLIC_APP_URL="$NEXT_PUBLIC_APP_URL" \
+            AUTH_SECRET="$AUTH_SECRET" AACT_FILE_SIGNING_SECRET="$AACT_FILE_SIGNING_SECRET" \
+            AACT_UPLOAD_TOKEN_SECRET="$AACT_UPLOAD_TOKEN_SECRET" AACT_ALLOW_LOCAL_UPLOADS=true \
+            NEXT_TELEMETRY_DISABLED=1 AI_AUTO_MODE_ENABLED=false \
+            node .next/standalone/server.js >finance-inside-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.finance-inside.config.ts --project="$BROWSER-phone" --project="$BROWSER-laptop" --repeat-each=2 --retries=0 --reporter=list 2>&1 | tee finance-inside-evidence/browser.log
+          grep -Eq '^[[:space:]]*12 passed([[:space:]]|$)' finance-inside-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' finance-inside-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: finance-inside-local-evidence-${{ matrix.browser }}
+          path: |
+            finance-inside-evidence
+            test-results/finance-inside

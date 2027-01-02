@@ -1,3 +1,4 @@
+import { isSupervisorRecordQuestion } from '@/lib/supervisor-record-question'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
@@ -62,26 +63,46 @@ export async function POST(req: NextRequest) {
     // وكيل المنصة المتكامل: يختار الشخصية المناسبة، ويجعل المشرف الذكي جزءاً من العقل العام.
     const chatMode = mode === 'VOICE' ? 'VOICE' : 'TEXT'
 
-    // حفظ رسالة الطالب (نصية أو نسخة صوتية مفرّغة)
-    await db.chatMessage.create({
-      data: {
-        userId: user.id,
-        role: 'user',
-        content: message.trim().slice(0, 4000),
-        mode: chatMode,
-      },
-    })
-
-    // جلب آخر 20 رسالة للسياق
+    // Keep local academic facts out of future provider prompts and memory.
     const history = await db.chatMessage.findMany({
-      where: { userId: user.id },
+      where: { userId: user.id, OR: [{kind:null},{kind:{not:'STUDY_RECORD'}}] },
       orderBy: { createdAt: 'desc' },
-      take: 21,
+      take: 20,
     })
-    const ordered = history.reverse().slice(0, -1) // استبعاد الرسالة الحالية (مضافة سابقاً)
+    const ordered = history.reverse()
     const orderedMessages = ordered.map((m) => ({ role: m.role, content: m.content }))
     const userText = message.trim()
     const handoffPromptActive = hasPendingPlatformChatHandoffDetailsPrompt(orderedMessages)
+
+    if (user.role==='STUDENT' && !handoffPromptActive && isSupervisorRecordQuestion(userText)) {
+      const {supervisorRecords}=await import('@/lib/supervisor-records')
+      const {reply:record}=await supervisorRecords(req,{desk:'academic-supervisor',question:userText,
+        programId:typeof programId==='string'?programId:undefined})
+      if(!record)return NextResponse.json({error:'حدّث قائمة برامجك واختر البرنامج المتاح.'},{status:403})
+      const headers={'Cache-Control':'private, no-store'}
+      const { composeStudyRecord } = await import('@/lib/study-record-reply')
+      const answer = await composeStudyRecord(userText, record)
+      if (!answer) return NextResponse.json({
+        error: 'تعذّر إعداد رد المشرف الذكي من سجلك الآن. أعد المحاولة.',
+        code: 'STUDY_RECORD_AI_UNAVAILABLE',
+        // Separate, opt-in record view. Never persist this as an assistant turn.
+        record: record.answer,
+      }, {status:503,headers})
+      await recordAiUsage({userId:user.id,provider:'MODEL_ROUTER_OR_FALLBACK',model:'ACADEMIC_SUPERVISOR',
+        taskType:'CHAT',inputText:userText,outputText:answer})
+      const base={userId:user.id,mode:chatMode,kind:'STUDY_RECORD'}
+      const [,saved]=await db.$transaction([
+        db.chatMessage.create({data:{...base,role:'user',content:userText}}),
+        db.chatMessage.create({data:{...base,role:'assistant',content:answer}}),
+      ])
+      const meta={messageId:saved.id,agent:'ACADEMIC_SUPERVISOR',engine:'MODEL_ROUTER_OR_FALLBACK',source:'ai',kind:'STUDY_RECORD'}
+      if(stream===true && chatMode==='TEXT'){
+        return new Response([JSON.stringify({type:'chunk',text:answer,kind:meta.kind}),JSON.stringify({type:'done',...meta}),''].join('\n'),
+          {headers:{...headers,'Content-Type':'application/x-ndjson; charset=utf-8'}})
+      }
+      return NextResponse.json({reply:answer,...meta},{headers})
+    }
+    await db.chatMessage.create({data:{userId:user.id,role:'user',content:userText.slice(0,4000),mode:chatMode}})
 
     if (stream === true && chatMode === 'TEXT') {
       const encoder = new TextEncoder()

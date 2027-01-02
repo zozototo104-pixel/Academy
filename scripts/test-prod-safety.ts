@@ -12,6 +12,7 @@ import {
 import { canAccessStorageKeyWithClient } from '../src/lib/file-access-policy'
 import { getStorageDownloadPathForKey, isPrivateIp } from '../src/lib/storage'
 import { handleStorageFileGet as __handleFileGetForTests } from '../src/lib/storage-file-handler'
+import { visibleOnStudentInvoiceList } from '../src/lib/payment-proof-view'
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message)
@@ -122,7 +123,12 @@ function testPrivateStoragePolicy() {
   const adminAdmissions = file('src/app/api/admin/admissions/route.ts')
   assert(adminAdmissions.includes('getStorageDownloadPathForKey(file.storageKey)'), 'admin admission documents must expose protected file URLs')
   const studentAdmissions = file('src/app/api/admissions/route.ts')
-  assert(studentAdmissions.includes('files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } }'), 'student admissions GET must select document storage keys')
+  const admissionDocumentSelect = studentAdmissions.match(/files:\s*\{\s*select:\s*\{([^{}]*)\}\s*\}/)?.[1] || ''
+  for (const field of ['id', 'docType', 'fileName', 'size', 'storageKey', 'createdAt']) {
+    assert(new RegExp(`(?:^|,)\\s*${field}\\s*:\\s*true\\s*(?:,|$)`).test(admissionDocumentSelect), `student admissions GET must select document field ${field}`)
+  }
+  const serializedAdmissionDocuments = studentAdmissions.match(/documents:\s*\(app\.files\s*\|\|\s*\[\]\)\.map\(\(f:\s*any\)\s*=>\s*\(\{([^{}]*)\}\)\)/)?.[1] || ''
+  assert(serializedAdmissionDocuments && !/\b(?:storageKey|storageUrl|storageProvider|data)\s*:|\.\.\./.test(serializedAdmissionDocuments), 'student admission documents must not expose raw storage metadata or spread unfiltered fields')
   assert(studentAdmissions.includes('fileUrl: f.storageKey ? getStorageDownloadPathForKey(f.storageKey) : null'), 'student admissions GET must expose protected document file URLs')
   const dashboardSummary = file('src/app/api/my/dashboard-summary/route.ts')
   assert(dashboardSummary.includes('files: { select: { id: true, docType: true, fileName: true, size: true, storageKey: true } }'), 'student dashboard summary must select admission documents')
@@ -529,7 +535,24 @@ function testSecurityBatchA() {
 
   const payments = file('src/app/api/payments/route.ts')
   assert(payments.includes("const isPrivileged = user.role === 'ADMIN'") && !payments.includes("user.role === 'ADMIN' || user.role === 'SUPERVISOR'"), 'payments privileged access must be ADMIN-only')
-  assert(payments.includes('hasActiveWaiver') && payments.includes("['REQUESTED', 'VERIFIED'].includes"), 'student payments API must keep waiver invoices visible even when installment plan hides tuition invoices')
+  assert(payments.includes("import { visibleOnStudentInvoiceList } from '@/lib/payment-proof-view'") &&
+    payments.includes('payments.filter(payment => visibleOnStudentInvoiceList(payment, approvedInstallmentAdmissions))') &&
+    payments.includes("p?.appealStatus === 'APPROVED'"), 'student payments API must apply the official visibility rule to the approved installment set')
+  const fullTuition = { purpose: 'TUITION', status: 'UNPAID', admissionId: 'student-installment-fixture' }
+  const approved = new Set([fullTuition.admissionId])
+  assert(!visibleOnStudentInvoiceList(fullTuition, approved) && visibleOnStudentInvoiceList(fullTuition, new Set()),
+    'only an approved installment may hide the unpaid full tuition invoice')
+  for (const waiverStatus of ['REQUESTED', 'VERIFIED']) {
+    assert(visibleOnStudentInvoiceList({ ...fullTuition, waiverStatus }, approved),
+      'student payments API must keep requested and verified waiver invoices visible')
+  }
+  for (const status of ['ISSUED', 'VERIFIED']) {
+    assert(visibleOnStudentInvoiceList({ ...fullTuition, waiverCodes: [{ status }] }, approved),
+      'student payments API must keep invoices with issued or verified waivers visible')
+  }
+  assert(!visibleOnStudentInvoiceList({ ...fullTuition, waiverStatus: 'REJECTED' }, approved) &&
+    visibleOnStudentInvoiceList({ ...fullTuition, status: 'PAID' }, approved),
+    'a rejected waiver must not resurface the superseded bill; a paid invoice remains in history')
   const dashboardExtras = file('src/components/aact/DashboardExtras.tsx')
   assert(dashboardExtras.includes("['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || ''))") && dashboardExtras.includes('لديك كود إعفاء من الإدارة'), 'student dashboard must show waiver entry for REQUESTED/VERIFIED invoices')
   const examDetail = file('src/app/api/exam/detail/route.ts')

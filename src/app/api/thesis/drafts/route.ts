@@ -44,7 +44,7 @@ export async function PATCH(req: NextRequest) {
         !['REVIEWED', 'NEEDS_REVISION'].includes(body?.status) || note.length < 10 || note.length > 5000) throw new DraftError('حدد المسودة والقرار واكتب ملاحظات المراجعة', 400)
     const result = await draftTransaction(async tx => {
       const scope = await draftScope(tx, actor, thesisId, true)
-      if (!(await draftStageOpen(tx, scope))) throw new DraftError('المراجعة مغلقة في مرحلة البحث الحالية', 409)
+      if (!(await draftStageOpen(tx, scope, true))) throw new DraftError('المراجعة مغلقة في مرحلة البحث الحالية', 409)
       const draft = await tx.thesisDraft.findFirst({ where: { id: draftId, thesisId, version: body.version } })
       if (!draft || draft.status !== 'PENDING' || !sameDraftGeneration(draft, scope.thesis)) throw new DraftError('المسودة غير متاحة للمراجعة أو تخص خطة سابقة', 409)
       const updated = await tx.thesisDraft.update({ where: { id: draft.id }, data: {

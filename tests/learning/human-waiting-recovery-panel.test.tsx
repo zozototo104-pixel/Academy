@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
 import {
   HumanWaitingRecoveryPanel,
   applyUnknownOutcomeProof,
@@ -12,6 +13,8 @@ import {
   parseHumanWaitingError,
   parseHumanWaitingExecute,
   type HumanWaitingUnknownLocks,
+  type HumanWaitingRecoverySelection,
+  type HumanWaitingRecoverySession,
 } from '../../src/components/aact/HumanWaitingRecoveryPanel'
 
 // seq2188/2189 panel blockers: target+FK+eligible binding, confirmed
@@ -98,8 +101,27 @@ test('only a parseable error body is a definitive refusal', () => {
   }
 })
 
-test('panel starts with execute disabled and no stale preview', () => {
-  const html = renderToStaticMarkup(<HumanWaitingRecoveryPanel />)
+const selectionA: HumanWaitingRecoverySelection = {
+  id: 'canonical-A-secret-id', fullName: 'طالب اختبار', program: 'برنامج أ', reference: 'REF-A',
+}
+const selectionB: HumanWaitingRecoverySelection = {
+  id: 'canonical-B-secret-id', fullName: 'طالب اختبار', program: 'برنامج ب', reference: 'REF-B',
+}
+const sessionStub: HumanWaitingRecoverySession = {
+  busy: false, setBusy: () => {}, busyRef: { current: false },
+  unknownLocks: {}, setUnknownLocks: () => {},
+}
+
+test('panel demands an exact selection and displays name, program and visible reference, never the internal ID', () => {
+  const closed = renderToStaticMarkup(<HumanWaitingRecoveryPanel selection={null} selectionRevision={0} session={sessionStub} />)
+  expect(closed).toContain('ابحث بالاسم')
+  expect(closed).not.toContain('تنفيذ الإرجاع للانتظار')
+  const html = renderToStaticMarkup(<HumanWaitingRecoveryPanel selection={selectionA} selectionRevision={1} session={sessionStub} />)
+  expect(html).toContain(selectionA.fullName)
+  expect(html).toContain(selectionA.program)
+  expect(html).toContain(selectionA.reference)
+  expect(html).not.toContain(selectionA.id)
+  expect(html).not.toContain('معرف طلب الالتحاق')
   expect(html).toContain('تنفيذ الإرجاع للانتظار')
   expect(html.match(/disabled=""/g)?.length).toBe(2)
   expect(html).not.toContain('لا موانع')
@@ -108,8 +130,9 @@ test('panel starts with execute disabled and no stale preview', () => {
 test('panel wiring: inputs lock while busy, double-submit guard, state cleared at start', () => {
   const source = readFileSync(
     new URL('../../src/components/aact/HumanWaitingRecoveryPanel.tsx', import.meta.url), 'utf8')
-  // All three inputs (admission, reason, confirmation) lock in flight.
-  expect(source.match(/disabled=\{busy\}/g)?.length).toBe(3)
+  // Both editable inputs (reason, confirmation) lock in flight. The
+  // target is selected by the admin list, not entered as an ID.
+  expect(source.match(/disabled=\{busy\}/g)?.length).toBe(2)
   // Synchronous guard checked before any fetch, released in finally.
   expect(source).toContain('if (busyRef.current) return')
   expect(source).toContain('busyRef.current = true')
@@ -120,8 +143,10 @@ test('panel wiring: inputs lock while busy, double-submit guard, state cleared a
   expect(start).toBeGreaterThan(-1)
   expect(source.indexOf('clearPreview()', start)).toBeGreaterThan(start)
   expect(source.indexOf('await postRecovery', start)).toBeGreaterThan(source.indexOf('clearPreview()', start))
-  // Editing any bound input invalidates the preview.
-  expect(source.match(/clearPreview\(\)/g)?.length).toBeGreaterThanOrEqual(6)
+  // Editing any bound input invalidates the preview, and explicit
+  // selection revisions remount only the form.
+  expect(source.match(/clearPreview\(\)/g)?.length).toBeGreaterThanOrEqual(5)
+  expect(source).toContain('key={JSON.stringify([selection.id, selectionRevision])}')
   // Unknown outcome verifies the same admission before any success claim.
   expect(source).toContain('verifyUnknownOutcome(target, reasonSnapshot, expectedEnrollmentId)')
   expect(source).not.toContain('res.json().catch(() => ({}))')
@@ -223,4 +248,169 @@ test('seq2495/2496 same session: lock map per admission+enrollment, only same pr
   expect(locks).toEqual({ 'adm-B': 'enr-B' })
   locks = applyUnknownOutcomeProof(locks, completedFor('adm-B', 'enr-B'))
   expect(locks).toEqual({})
+})
+
+// Run the actual component handlers with a tiny state/JSX adapter, not a
+// live browser or API. React's keyed child lifetime is modeled explicitly;
+// parent session state is preserved. Fetch is injected per harness.
+type FixtureNode = { type: any; props: any; key?: unknown }
+function panelHarness() {
+  const file = readFileSync(new URL('../../src/components/aact/HumanWaitingRecoveryPanel.tsx', import.meta.url), 'utf8')
+  const compiled = ts.transpileModule(file, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+  } }).outputText
+  let currentStates: unknown[] = [], hookIndex = 0, lastKey: unknown = null
+  let selection: HumanWaitingRecoverySelection | null = null, revision = 0
+  let busy = false, locks: HumanWaitingUnknownLocks = {}
+  const busyRef = { current: false }
+  const requests: any[] = []
+  let response: (body: any) => Promise<any> = async body => ({ ok: true, json: async () => preview(body.admissionId) })
+  const jsx = (type: any, props: any, key?: unknown): FixtureNode => ({ type, props: props ?? {}, key })
+  const mockReact = { useState(initial: any) {
+    const states = currentStates, i = hookIndex++
+    if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial
+    return [states[i], (value: any) => { states[i] = typeof value === 'function' ? value(states[i]) : value }]
+  } }
+  const exportsMock: Record<string, any> = {}
+  new Function('exports', 'require', 'fetch', compiled)(exportsMock,
+    (name: string) => name === 'react' ? mockReact : name === 'react/jsx-runtime' ? { jsx, jsxs: jsx, Fragment: 'fragment' } : (() => { throw new Error(name) })(),
+    async (url: string, options: any) => {
+      expect(url).toBe('/api/admin/enrollments/human-waiting-recovery')
+      const body = JSON.parse(options.body)
+      requests.push(body)
+      return response(body)
+    })
+  function preview(id: string, completes = false, enrollment = `enr-${id}`) {
+    return { ...dryOk, admissionId: id, enrollmentId: enrollment,
+      admissionEnrollmentLink: completes ? id : null, enrollmentStatus: completes ? 'WAITING_HUMAN_COHORT' : 'ACTIVE',
+      alreadyWaiting: completes, actualCompleted: completes }
+  }
+  function nodes(node: any): FixtureNode[] {
+    if (!node || typeof node !== 'object') return []
+    if (Array.isArray(node)) return node.flatMap(nodes)
+    return [node, ...nodes(node.props?.children)]
+  }
+  function render() {
+    const session = { busy, busyRef, unknownLocks: locks,
+      setBusy: (value: boolean) => { busy = value },
+      setUnknownLocks: (value: (old: HumanWaitingUnknownLocks) => HumanWaitingUnknownLocks) => { locks = value(locks) } }
+    const tree = exportsMock.HumanWaitingRecoveryPanel({ selection, selectionRevision: revision, session })
+    const child = nodes(tree).find(n => typeof n.type === 'function')
+    if (!child) { lastKey = null; currentStates = []; return [] }
+    if (lastKey !== child.key) { lastKey = child.key; currentStates = [] }
+    hookIndex = 0
+    return nodes(child.type(child.props))
+  }
+  const input = (i: number) => render().filter(n => n.type === 'input')[i]
+  const button = (i: number) => render().filter(n => n.type === 'button')[i]
+  const select = (next: HumanWaitingRecoverySelection | null) => { selection = next; revision++; render() }
+  function confirm() {
+    input(0).props.onChange({ target: { value: 'سبب اختبار اصطناعي' } })
+    input(1).props.onChange({ target: { checked: true } })
+  }
+  return { select, confirm, button, requests, preview, locks: () => locks, setResponse: (fn: typeof response) => { response = fn } }
+}
+
+test('same-name distinct applications use only selected canonical ID; reselect requires reason, confirmation and fresh preview', async () => {
+  const h = panelHarness()
+  h.select(selectionA)
+  h.confirm()
+  await h.button(0).props.onClick()
+  expect(h.requests[0]).toMatchObject({ admissionId: selectionA.id, dryRun: true })
+  expect(h.button(1).props.disabled).toBe(false)
+  h.select(selectionB)
+  expect(h.button(1).props.disabled).toBe(true)
+  expect(h.button(0).props.disabled).toBe(true)
+  h.confirm()
+  await h.button(0).props.onClick()
+  expect(h.requests.at(-1)).toMatchObject({ admissionId: selectionB.id, dryRun: true })
+  h.select(selectionA)
+  expect(h.button(1).props.disabled).toBe(true)
+  h.confirm()
+  expect(h.button(1).props.disabled).toBe(true)
+  await h.button(0).props.onClick()
+  expect(h.requests.at(-1)).toMatchObject({ admissionId: selectionA.id, dryRun: true })
+  expect(h.button(1).props.disabled).toBe(false)
+  h.select(selectionA) // same selected identity, fresh explicit revision
+  expect(h.button(1).props.disabled).toBe(true)
+})
+
+test('late dry-run response after A->B->A cannot bind the new form', async () => {
+  const h = panelHarness()
+  let resolve!: (value: any) => void
+  h.setResponse(() => new Promise(r => { resolve = r }))
+  h.select(selectionA); h.confirm()
+  const old = h.button(0).props.onClick()
+  h.select(selectionB)
+  expect(h.button(0).props.disabled).toBe(true)
+  h.select(selectionA)
+  resolve({ ok: true, json: async () => h.preview(selectionA.id) })
+  await old
+  expect(h.button(0).props.disabled).toBe(true)
+  h.confirm()
+  expect(h.button(1).props.disabled).toBe(true)
+  expect(h.requests).toHaveLength(1)
+})
+
+test('unknown execute remains locked for A across navigation, B completion and A re-selection', async () => {
+  const h = panelHarness()
+  h.select(selectionA); h.confirm()
+  await h.button(0).props.onClick()
+  let resolve!: (value: any) => void
+  h.setResponse(async body => body.dryRun
+    ? { ok: true, json: async () => h.preview(body.admissionId) }
+    : new Promise(r => { resolve = r }))
+  const pending = h.button(1).props.onClick()
+  expect(h.requests.at(-1)).toMatchObject({ admissionId: selectionA.id, dryRun: false, expectedEnrollmentId: `enr-${selectionA.id}` })
+  h.select(null); h.select(selectionB)
+  resolve({ ok: false, json: async () => { throw new Error('synthetic lost response') } })
+  await pending
+  expect(h.locks()).toEqual({ [selectionA.id]: `enr-${selectionA.id}` })
+  h.setResponse(async body => ({ ok: true, json: async () => h.preview(body.admissionId, body.admissionId === selectionB.id) }))
+  h.confirm(); await h.button(0).props.onClick()
+  h.select(selectionA); h.confirm(); await h.button(0).props.onClick()
+  expect(h.button(1).props.disabled).toBe(true)
+  expect(h.locks()[selectionA.id]).toBe(`enr-${selectionA.id}`)
+  h.setResponse(async body => ({ ok: true, json: async () => h.preview(body.admissionId, true, 'different-enrollment') }))
+  await h.button(0).props.onClick()
+  expect(h.locks()[selectionA.id]).toBe(`enr-${selectionA.id}`)
+  h.setResponse(async body => ({ ok: true, json: async () => h.preview(body.admissionId, true) }))
+  await h.button(0).props.onClick()
+  expect(h.locks()).toEqual({})
+  expect(h.button(1).props.disabled).toBe(true) // already recovered, not a retry
+  expect(h.requests.filter(x => !x.dryRun)).toHaveLength(1)
+})
+
+test('AdminView reuses the existing study admission search and keeps session lock above selection', () => {
+  const source = readFileSync(new URL('../../src/components/aact/AdminView.tsx', import.meta.url), 'utf8')
+  expect(source).toContain('selectedAdmissionId ? admissions.find((x) => x.id === selectedAdmissionId)')
+  expect(source).toContain('id: selectedAdmission.id, fullName: selectedAdmission.fullName, program: selectedAdmission.program, reference: selectedAdmission.reference')
+  expect(source).toContain('selectionRevision={admissionSelection.revision}')
+  expect(source).toContain('unknownLocks: recoveryUnknownLocks, setUnknownLocks: setRecoveryUnknownLocks')
+  expect(source).toContain('busyRef: recoveryBusyRef')
+  expect(source).toContain('selectAdmissionFromCurrentResults(a.id)')
+  expect(source).toContain('invalidateAdmissionResults(); setSelectedAdmissionId(null); setAdmissionSearch(v)')
+  expect(source).toContain("setAdmissionSelection(previous => ({ id, revision: previous.revision + 1, recoverySelected: true }))")
+})
+
+test('multiple applications for the same student and program, and two unresolved executions, stay separately bound', async () => {
+  const h = panelHarness()
+  const otherApplication = { ...selectionA, id: 'canonical-second-application', reference: 'REF-SECOND' }
+  h.setResponse(async body => body.dryRun
+    ? { ok: true, json: async () => h.preview(body.admissionId) }
+    : { ok: false, json: async () => { throw new Error('synthetic lost response') } })
+  h.select(selectionA); h.confirm(); await h.button(0).props.onClick()
+  await h.button(1).props.onClick()
+  h.select(otherApplication); h.confirm(); await h.button(0).props.onClick()
+  await h.button(1).props.onClick()
+  expect(h.locks()).toEqual({
+    [selectionA.id]: `enr-${selectionA.id}`,
+    [otherApplication.id]: `enr-${otherApplication.id}`,
+  })
+  h.select(selectionA); h.confirm(); await h.button(0).props.onClick()
+  expect(h.button(1).props.disabled).toBe(true)
+  expect(h.requests.filter(x => !x.dryRun).map(x => [x.admissionId, x.expectedEnrollmentId])).toEqual([
+    [selectionA.id, `enr-${selectionA.id}`],
+    [otherApplication.id, `enr-${otherApplication.id}`],
+  ])
 })

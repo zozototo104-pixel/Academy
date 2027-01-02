@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { visibleStudyBooks } from '@/lib/learning-material-policy'
 import { requireUser } from '@/lib/auth'
+import { supervisionMessagePage } from '@/lib/supervision-message-page'
 import {
   assessmentWindowEndsAt,
   buildAssessmentPolicy,
@@ -56,8 +57,8 @@ export async function GET() {
       },
     })
     const rows = await Promise.all(apps.map(async (app: any) => {
-      const [messages, assessments] = await Promise.all([
-        db.supervisorChannelMessage.findMany({ where: { admissionId: app.id, scope: 'SUPERVISION' }, orderBy: { createdAt: 'asc' }, take: 100 }),
+      const [messagePage, assessments] = await Promise.all([
+        supervisionMessagePage(app.id),
         db.supervisorAssessment.findMany({
           where: { admissionId: app.id, studentId: user.id, status: { in: ['PUBLISHED', 'CLOSED'] } },
           orderBy: { createdAt: 'desc' },
@@ -99,7 +100,7 @@ export async function GET() {
           books: app.programRef?.books || [],
           theses: app.theses || [],
         },
-        messages,
+        ...messagePage,
         assessments: assessments.map((a: any) => {
           const policy = policyFor(a)
           return {

@@ -78,6 +78,7 @@ export async function loadCast(){
         body.removeFromParent()
         body.traverse(node=>{if(node instanceof T.SkinnedMesh)node.skeleton.dispose()})
         mixer.stopAllAction()
+        mixer.uncacheRoot(body)
       }}
     },
   }

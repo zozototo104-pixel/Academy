@@ -29,16 +29,14 @@ type ProgressUnit = {
   exam: { id: string; title: string } | null
 }
 
-function inCurriculum(row: { cohortCurriculumVersionId: string | null }, versionId: string | null) {
-  return row.cohortCurriculumVersionId == null || row.cohortCurriculumVersionId === versionId
-}
+import { inCurriculum, visibleProgressUnits, unitProgress } from '@/lib/unit-progress'
+import { unitExamListState } from '@/lib/unit-exam-list-state'
 
 async function presentResources<U extends ProgressUnit>(
   userId: string, versionId: string | null, restricted: boolean, visibleBookIds: ReadonlySet<string>,
   units: U[], assignments: ProgressAssignment[],
 ) {
-  const visibleUnits = units.filter(u => inCurriculum(u, versionId)
-    && (!restricted || (u.sourceBookId !== null && visibleBookIds.has(u.sourceBookId))))
+  const visibleUnits = visibleProgressUnits(units, versionId, restricted, visibleBookIds)
   const visibleUnitIds = new Set(visibleUnits.map(u => u.id))
   const candidateAssignments = assignments.filter(a => inCurriculum(a, versionId)
     && (!a.unitId || visibleUnitIds.has(a.unitId)))
@@ -95,7 +93,7 @@ export async function GET(req: NextRequest) {
       include: {
         units: {
           orderBy: { order: 'asc' },
-          include: { exam: { select: { id: true, title: true, passScore: true } } },
+          include: { exam: { select: { id: true, title: true, passScore: true, status: true } } },
         },
         learningPlan: { select: { progressiveMaterialsEnabled: true } },
         books: { where: visibleStudyBooks(user.id), orderBy: { createdAt: 'asc' }, select: { id: true, title: true, titleEn: true, semester: true, source: true, fileName: true, storageKey: true, fileUrl: true, link: true } },
@@ -146,10 +144,7 @@ export async function GET(req: NextRequest) {
     }
 
     const completedUnits: string[] = JSON.parse(enrollment.completedUnits || '[]')
-    const academicUnitIds = new Set(program.units.filter(u => inCurriculum(u, academicScope.versionId)).map(u => u.id))
-    const completedCount = new Set(completedUnits.filter(id => academicUnitIds.has(id))).size
-    const totalUnits = academicUnitIds.size
-    const progress = totalUnits ? Math.round((completedCount / totalUnits) * 100) : 0
+    const { completedCount, totalUnits, progress } = unitProgress(program.units, academicScope.versionId, completedUnits)
 
     // 12.2: امتحانا الفصلين المبنيان على الكتب المقررة + عدد الكتب
     const [readyExams, reviewCount, booksCount, knowledgeCount] = await Promise.all([
@@ -256,6 +251,12 @@ export async function GET(req: NextRequest) {
     ])
     const semesterTracking = await getStudentSemesterTracking(db, { userId: user.id, programId, finalGrade: grade }).catch(() => null)
     const finalExam = semesterExams[0] || null
+    // A read-only projection: exam/detail starts an attempt and must not be
+    // called to populate a list. Use only units already visible to this account.
+    const examRows = !archiveMode && req.nextUrl.searchParams.get('examSummary') === '1'
+      ? await import('@/lib/student-exam-summary').then(m => m.studentExamSummary(user.id,programId,visibleUnits.map(u=>u.id)))
+      : []
+    const byExam = new Map(examRows.filter(e=>e.examId).map(e=>[e.examId,e]))
     const researchRequired = graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id), program.category)
 
     return NextResponse.json({
@@ -362,10 +363,12 @@ export async function GET(req: NextRequest) {
         summary: u.summary,
         hasExam: !!u.exam,
         examId: u.exam?.id || null,
+        examSummary: u.exam ? byExam.get(u.exam.id) : undefined,
         examTitle: u.exam?.title || null,
         examPassScore: u.exam?.passScore || null,
         bestScore: u.exam ? bestByExam[u.exam.id]?.score ?? null : null,
         examPassed: u.exam ? bestByExam[u.exam.id]?.passed ?? false : false,
+        examListState: u.exam ? unitExamListState(u.exam.status, attemptsByExam.get(u.exam.id) ?? []) : null,
         completed: completedUnits.includes(u.id),
       })),
     })

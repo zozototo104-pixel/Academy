@@ -18,10 +18,14 @@
 // so tests run them with an in-memory store and stubbed fetch.
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
-import { failureState, loadVerdicts, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
+import { failureState, loadVerdicts, readVerdict, readinessForTask, readinessKey, saveVerdict, verdict } from './ai-auto-readiness'
 import {
   AUTO_PURPOSES,
   autoCostTier,
+  autoTierOrder,
+  clearObsoleteCostReason,
+  isTrialCostTier,
+  capabilityHardFilterReason,
   recentAutoStats,
   autoRankingKey,
   buildAutoRankingPayload,
@@ -32,8 +36,8 @@ import {
   type AutoCandidate,
   type ReferenceWarning,
 } from './ai-auto-mode'
-import { buildJsonProbe, buildLongContextProbe, buildOcrProbe, evaluateProbeResponse, runCapabilityProbes, type ProbeCallFn, type ProbeCallInput, type ProbeKind, type ProbeResult } from './ai-capability-probes'
-import type { ModelCapability, TextAiProvider } from './text-ai'
+import { buildLongContextProbe, buildOcrProbe, buildTextProbe, evaluateProbeResponse, runCapabilityProbes, type ProbeCallFn, type ProbeCallInput, type ProbeKind, type ProbeResult } from './ai-capability-probes'
+import type { ModelCapability, TextAiProvider, TextAiPurpose } from './text-ai'
 
 export const AI_AUTO_LAST_REFRESH_KEY = 'AI_AUTO_LAST_REFRESH'
 export const AI_AUTO_REFRESH_LAST_RUN_KEY = 'AI_AUTO_REFRESH_LAST_RUN'
@@ -45,6 +49,7 @@ export const AI_AUTO_TASK_BOOTSTRAP_LAST_RUN_KEY = 'AI_AUTO_TASK_BOOTSTRAP_LAST_
 export const AI_AUTO_TASK_BOOTSTRAP_COOLDOWN_MS = 10 * 60 * 1000
 export const AI_AUTO_CAPABILITY_PROBES_KEY_PREFIX = 'AI_AUTO_CAPABILITY_PROBES:'
 export const AI_AUTO_PROBE_CURSOR_KEY_PREFIX = 'AI_AUTO_PROBE_CURSOR:'
+export const AI_AUTO_PROBE_PURPOSE_CURSOR_PREFIX = 'AI_AUTO_PROBE_PURPOSE_CURSOR:'
 export const AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX = 'AI_AUTO_TASK_PREFLIGHT:'
 export const AI_AUTO_TASK_PREFLIGHT_VALID_MS = 24 * 60 * 60 * 1000
 export const AI_AUTO_TASK_PREFLIGHT_RETRY_MS = 10 * 60 * 1000
@@ -58,11 +63,12 @@ export const ROUND_ROBIN_PROVIDERS: readonly string[] = [
 ]
 
 export interface AutoRefreshStore {
+  // Sample at recovery time, independently of the discovery/probe timestamp.
+  decisionNow?(): number
   read(keys: string[]): Promise<Record<string, string>>
   write(key: string, value: string): Promise<void>
-  // Optional: present on the router's settingStore, the test stores and
-  // the cron route's inline store. A store without delete simply cannot
-  // clear a pending no-model event (decision 3 recovery).
+  compareAndSet?(key: string, expected: string, value: string): Promise<boolean>
+  // Pending recovery requires compareAndSet, never an unconditional delete.
   delete?(key: string): Promise<void>
 }
 
@@ -192,9 +198,12 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
       ? [{ mimeType: 'image/png', base64: (await (await import('sharp')).default(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="820" height="240"><rect width="100%" height="100%" fill="white"/><text x="40" y="140" font-family="sans-serif" font-size="37" fill="black">${input.planted.replace(/[^A-Za-z0-9-]/g, '')}</text></svg>`)).png().toBuffer()).toString('base64') }]
       : undefined
     const { textAiCompleteWithMetadata } = await import('./text-ai')
+    const purpose = input.kind === 'ocr' ? 'VISION' : input.kind === 'long-context' ? 'LONG_CONTEXT' : input.purpose || 'CHAT'
     const result = await textAiCompleteWithMetadata({
       history: [{ role: 'user', text: input.prompt }],
-      purpose: 'CHAT',
+      purpose,
+      // Count probe usage separately even when its response fails validation.
+      taskType: `AUTO_PROBE_${purpose}`,
       system: 'Answer the prompt exactly as instructed, with nothing else.',
       restrictToModels: [{ provider: input.provider as Exclude<TextAiProvider, 'AUTO'>, model: input.model }],
       skipAutoSelection: true,
@@ -207,6 +216,7 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
     if (result.provider !== input.provider || result.model !== input.model) return { text: '', ok: false, error: 'PROBE_MODEL_MISMATCH' }
     return { text: result.text, ok: true }
   } catch (error: any) {
+    if (error?.code === 'AI_PROBE_NOT_FREE') return { text: '', ok: false, policyBlocked: true }
     return { text: '', ok: false, status: Number(error?.status) || undefined, retryAt: Number(error?.retryAt) || undefined, error: String(error?.message || 'PROBE_CALL_FAILED').slice(0, 120) }
   }
 }
@@ -215,35 +225,37 @@ async function callPinnedProbe(input: ProbeCallInput & { provider: string; model
 export const callPinnedAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 5_000, 128)
 export const callFastAutoProbeModel: ProbeCallFn = (input) => callPinnedProbe(input, 2_000, 128)
 
-function taskProbe(purpose: string): ProbeCallInput {
-  if (purpose === 'VISION') return buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase())
-  // A short acceptance smoke test, not a full 64k-token stress test.
-  if (purpose === 'LONG_CONTEXT') return buildLongContextProbe(8_000)
-  const instruction = purpose === 'ANALYSIS'
-    ? 'An accounting ledger has revenue of 75 and expenses of 33. Calculate net profit.'
-    : purpose === 'GRADING'
-      ? 'A learner wrote 6 times 7 equals 40. Determine the correct numeric answer.'
-      : purpose === 'REVIEW'
-        ? 'Audit and correct this erroneous statement: 21 plus 21 equals 41.'
-        : purpose === 'GENERATION'
-          ? 'Generate the numeric answer to 7 multiplied by 6.'
-          : 'What is the numeric answer to 6 multiplied by 7?'
-  return { ...buildJsonProbe(), prompt: `${instruction} Reply ONLY as JSON with keys "probe":true and "value":the computed integer. Do not quote the answer from the question.` }
+export function taskProbe(purpose: TextAiPurpose, seed?: number): ProbeCallInput {
+  if (purpose === 'VISION') return { ...buildOcrProbe(Math.random().toString(36).slice(2, 10).toUpperCase()), purpose }
+  // Short retrieval smoke test, not a full 64k-token stress test.
+  const probe = purpose === 'LONG_CONTEXT' ? buildLongContextProbe(8_000, seed) : buildTextProbe(purpose)
+  return { ...probe, purpose }
 }
 
 export function parseTaskPreflight(raw: string): PreflightSnapshot | null {
   try {
     const parsed = JSON.parse(raw || 'null') as PreflightSnapshot
     if (!parsed || !Number.isFinite(parsed.at) || parsed.at <= 0 || parsed.at > 8.64e15 || !Array.isArray(parsed.verdicts)
-      || !['json', 'ocr', 'long-context'].includes(parsed.kind)) return null
+      || !['json', 'ocr', 'long-context', 'text'].includes(parsed.kind)) return null
     return parsed
   } catch { return null }
+}
+
+// An old successful JSON challenge is stronger than plain text evidence.
+// Its failed format challenge is not a failed ordinary text response;
+// leave active operational readiness blocks and the existing lease intact.
+function compatibleTaskSnapshot(snapshot: PreflightSnapshot | null, purpose?: string): PreflightSnapshot | null {
+  if (!purpose || purpose === 'VISION' || purpose === 'LONG_CONTEXT' || snapshot?.kind !== 'json') return snapshot
+  const verdicts = snapshot.verdicts.filter(row => row.pass)
+  return verdicts.length ? { ...snapshot, verdicts, consecutiveFailures: 0 } : null
 }
 
 export function orderByTaskPreflight(
   candidates: AutoCandidate[], snapshot: PreflightSnapshot | null,
   lastSuccess?: { provider: string; model: string; at: string } | null,
+  purpose?: typeof AUTO_PURPOSES[number],
 ): AutoCandidate[] {
+  snapshot = compatibleTaskSnapshot(snapshot, purpose)
   if (!snapshot && !lastSuccess) return candidates
   const now = Date.now()
   const at = Date.parse(lastSuccess?.at || '')
@@ -252,13 +264,23 @@ export function orderByTaskPreflight(
   const status = { worked: 0, passed: 1, untested: 2, failed: 3 }
   return candidates.map((item): AutoCandidate => {
     const verdict = verdicts.get(`${item.provider}:${item.model}`)
-    if (freshSuccess && lastSuccess?.provider === item.provider && lastSuccess.model === item.model &&
-        (!verdict || verdict.pass || at > (snapshot?.at || 0))) return { ...item, availability: 'worked' }
+    const worked = freshSuccess && lastSuccess?.provider === item.provider && lastSuccess.model === item.model
+    // Readiness is shared across purposes. A different task succeeding
+    // cannot erase this task's failed check.
+    if (snapshot && verdict && !verdict.pass && item.readiness?.state === 'READY') {
+      const rechecked = purpose ? (item.readiness.checks?.[purpose] || 0) > snapshot.at
+        : item.readiness.at > snapshot.at && (item.readiness.source === 'probe' || (worked && at > snapshot.at))
+      if (!rechecked) return { ...item, availability: 'failed' }
+      return worked && at > snapshot.at ? { ...item, availability: 'worked' } : item
+    }
+    if (worked && (!verdict || verdict.pass || at > (snapshot?.at || 0))) return { ...item, availability: 'worked' }
     return verdict ? { ...item, availability: verdict.pass ? 'passed' : 'failed' } : item
   }).sort((a, b) => status[a.availability || 'untested'] - status[b.availability || 'untested'])
 }
 
 export interface TaskPreflightInput {
+  maxModels?: number
+  renewMissingEvidence?: boolean
   store: AutoRefreshStore
   purpose: string
   candidates: AutoCandidate[] // Already filtered by paid/quota/verifier constraints.
@@ -274,44 +296,70 @@ export interface TaskPreflightInput {
 // Vercel workers. Transient failures retry after a 10-minute lease; normal
 // requests incur zero calls. Sorting never admits excluded candidates.
 export async function preflightAutoCandidatesForTask(input: TaskPreflightInput): Promise<AutoCandidate[]> {
-  if (!AUTO_PURPOSES.includes(input.purpose as typeof AUTO_PURPOSES[number]) || !input.candidates.length) return input.candidates
+  let candidates = input.candidates.filter(item => isTrialCostTier(item.costTier) && !clearObsoleteCostReason(item.excludedReason)).map(item => ({ ...item, excludedReason: clearObsoleteCostReason(item.excludedReason) }))
+  if (!AUTO_PURPOSES.includes(input.purpose as typeof AUTO_PURPOSES[number]) || !candidates.length) return candidates
   const nowMs = input.nowMs ?? Date.now()
   const key = taskPreflightKey(input.purpose)
-  const saved = parseTaskPreflight((await input.store.read([key]))[key] || '')
-  const available = new Set(input.candidates.map((item) => `${item.provider}:${item.model}`))
+  const purpose = input.purpose as TextAiPurpose
+  const pending = noModelPendingKey(purpose)
+  const rows = await input.store.read([key, pending])
+  let saved = compatibleTaskSnapshot(parseTaskPreflight(rows[key] || ''), purpose)
+  const scopeFor = input.keyScopeForProvider
+  if (scopeFor) {
+    // A saved pass is an ordering hint, never a replacement for the
+    // corresponding task proof on this key set. Respect active blocks too.
+    const scoped = candidates.map(c => ({ ...c, keyScope: scopeFor(c.provider) }))
+    const records = await loadVerdicts(input.store, scoped, nowMs)
+    const ready = new Set<string>()
+    candidates = candidates.filter((c, index) => {
+      if (!scoped[index].keyScope) return false
+      const record = readinessForTask(records.get(readinessKey(c)), purpose, nowMs)
+      if (record?.state === 'READY') ready.add(readinessKey(c))
+      return !record || record.state === 'READY'
+    })
+    if (!candidates.length) return []
+    if (saved?.verdicts.some(v => v.pass)) {
+      const verdicts = saved.verdicts.filter(v => !v.pass || ready.has(readinessKey(v)))
+      // Losing the only pass is not a failed round. The existing lease
+      // still limits retries, including after a key or catalog change.
+      saved = verdicts.some(v => v.pass) ? { ...saved, verdicts } : null
+    }
+  }
+  const available = new Set(candidates.map((item) => `${item.provider}:${item.model}`))
   const passedStillEligible = saved?.verdicts.some((item) => item.pass && available.has(`${item.provider}:${item.model}`)) || false
   // Exponential backoff if an entire pool is down: 10, 20, 40 ... up
   // to 6h. A new candidate can be explored at the next allowed check.
   const failures = Math.max(0, Math.min(8, Number(saved?.consecutiveFailures) || 0))
   const retryMs = Math.min(6 * 60 * 60 * 1000, AI_AUTO_TASK_PREFLIGHT_RETRY_MS * 2 ** Math.max(0, failures - 1))
   const validFor = passedStillEligible ? AI_AUTO_TASK_PREFLIGHT_VALID_MS : retryMs
-  if (saved && nowMs >= saved.at && nowMs - saved.at < validFor) return orderByTaskPreflight(input.candidates, saved)
+  if (saved && !(input.renewMissingEvidence && saved.verdicts.some(v => v.pass)) && nowMs >= saved.at && nowMs - saved.at < validFor) return orderByTaskPreflight(candidates, saved)
   if (!(await (input.claim || claimAiAutoTaskPreflightRun)(input.purpose))) {
     return saved && nowMs - saved.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS
-      ? orderByTaskPreflight(input.candidates, saved) : input.candidates
+      ? orderByTaskPreflight(candidates, saved) : candidates
   }
 
   const chosen: AutoCandidate[] = []
+  const limit = Math.max(0, Math.min(2, Math.floor(input.maxModels ?? 2)))
   const seenProviders = new Set<string>()
   const passedBefore = new Set((saved?.verdicts || []).filter((item) => item.pass).map((item) => `${item.provider}:${item.model}`))
   const failedBefore = new Set((saved?.verdicts || []).filter((item) => !item.pass).map((item) => `${item.provider}:${item.model}`))
   const candidatePool = [
-    ...input.candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)).slice(0, 1),
-    ...input.candidates.filter((item) => !passedBefore.has(`${item.provider}:${item.model}`) && !failedBefore.has(`${item.provider}:${item.model}`)),
-    ...input.candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)).slice(1),
-    ...input.candidates.filter((item) => failedBefore.has(`${item.provider}:${item.model}`)),
+    ...candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)).slice(0, 1),
+    ...candidates.filter((item) => !passedBefore.has(`${item.provider}:${item.model}`) && !failedBefore.has(`${item.provider}:${item.model}`)),
+    ...candidates.filter((item) => passedBefore.has(`${item.provider}:${item.model}`)).slice(1),
+    ...candidates.filter((item) => failedBefore.has(`${item.provider}:${item.model}`)),
   ]
   for (const item of candidatePool) {
-    if (chosen.length >= 2) break
+    if (chosen.length >= limit) break
     if (!seenProviders.has(item.provider)) { chosen.push(item); seenProviders.add(item.provider) }
   }
   for (const item of candidatePool) {
-    if (chosen.length >= 2) break
+    if (chosen.length >= limit) break
     if (!chosen.includes(item)) chosen.push(item)
   }
-  const probe = taskProbe(input.purpose)
+  const probe = taskProbe(purpose)
   const timeoutMs = Math.max(1000, Math.min(8_000, input.timeoutMs ?? 6_500))
-  const verdicts = await Promise.all(chosen.map(async ({ provider, model }): Promise<PreflightVerdict> => {
+  const probeResults = await Promise.all(chosen.map(async ({ provider, model }): Promise<PreflightVerdict | null> => {
     const started = Date.now()
     let timer: ReturnType<typeof setTimeout> | undefined
     const keyScope = input.keyScopeForProvider?.(provider)
@@ -320,16 +368,25 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
         input.callModel({ ...probe, provider, model }),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('PROBE_TIMEOUT')), timeoutMs) }),
       ])
+      if (result.policyBlocked) return null
       const pass = evaluateProbeResponse(probe.kind, result, probe).pass
-      const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error) || 'UNAVAILABLE'
-      if (state) await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined, undefined, result.ok ? undefined : { status: result.status, detail: result.error }))
+      const state = result.ok ? (pass ? 'READY' : undefined) : failureState(result.status, result.error)
+      if (state) await saveVerdict(input.store, { provider, model, keyScope }, {
+        ...verdict(state, 'probe', nowMs, result.retryAt ? result.retryAt - nowMs : undefined, undefined, result.ok ? undefined : { status: result.status, detail: result.error }),
+        ...(pass ? { checks: { [input.purpose]: nowMs } } : {}),
+      })
       return { provider, model, pass, available: result.ok, latencyMs: Date.now() - started }
     } catch (error) {
-      const state = failureState(undefined, String(error)) || 'UNAVAILABLE'
-      await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, undefined, undefined, { detail: String(error) }))
+      const status = Number((error as { status?: number })?.status) || undefined
+      const state = failureState(status, String(error))
+      if (state) await saveVerdict(input.store, { provider, model, keyScope }, verdict(state, 'probe', nowMs, undefined, undefined, { status, detail: String(error) }))
       return { provider, model, pass: false, available: false, latencyMs: Date.now() - started }
     } finally { if (timer) clearTimeout(timer) }
   }))
+  const verdicts = probeResults.filter((item): item is PreflightVerdict => item !== null)
+  // A local refusal (e.g. changed cost evidence) is not a failed model
+  // check and cannot create artificial provider/task failure evidence.
+  if (!verdicts.length) return orderByTaskPreflight(candidates, saved)
   // Keep negative evidence from earlier bounded rounds so the next round
   // explores untested providers/models rather than paying for the same two.
   // Old passes are NOT rolled forward as fresh evidence.
@@ -342,7 +399,10 @@ export async function preflightAutoCandidatesForTask(input: TaskPreflightInput):
     consecutiveFailures: verdicts.some((item) => item.pass) ? 0 : failures + 1,
   }
   await input.store.write(key, JSON.stringify(snapshot))
-  return orderByTaskPreflight(input.candidates, snapshot)
+  if (rows[pending] && verdicts.some(v => v.pass)) {
+    await clearRecoveredPending(input.store, [purpose], rows)
+  }
+  return orderByTaskPreflight(candidates, snapshot)
 }
 
 export interface RunAutoRefreshInput {
@@ -407,15 +467,203 @@ export function mergeProviderRanking(previous: AutoCandidate[], provider: string
   return combined
 }
 
+// All ranking writers merge the latest value. This avoids replacing a
+// concurrent provider's entries (or a newer scoped cost observation) with
+// an old snapshot. Production stores provide compareAndSet.
+async function updateRanking(store: AutoRefreshStore, key: string, update: (raw: string) => string | undefined): Promise<boolean> {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = (await store.read([key]))[key] || ''
+    const next = update(raw)
+    if (next === undefined || next === raw) return false
+    if (!store.compareAndSet) { await store.write(key, next); return true }
+    if (await store.compareAndSet(key, raw, next)) return true
+  }
+  return false
+}
+
+// Manual health checked a single existing inventory model. Do not replace
+// its provider's other entries, invent a purpose ranking, or touch the
+// full-ranking computedAt. Only real catalog pricing is persisted here;
+// task qualification remains the independent scoped readiness contract.
+export async function persistObservedRankingCost(args: {
+  store: AutoRefreshStore; provider: string; model: string; observedAt: number; scope: string; capability: ModelCapability
+}): Promise<boolean> {
+  const { store, provider, model, observedAt, scope, capability } = args
+  if (!store.compareAndSet) return false
+  const positive = capability.costTier === 'free' &&
+    (capability.costEvidence === 'zero_price' || capability.costEvidence === 'free_flag')
+  let canProbe = positive
+  for (const purpose of AUTO_PURPOSES) {
+    const key = autoRankingKey(purpose)
+    let found = false, blocked = false
+    const written = await updateRanking(store, key, raw => {
+      const payload = parseRecord(raw)
+      const previous = parseAutoRanking(raw)
+      const row = previous.find(candidate => candidate.provider === provider && candidate.model === model)
+      found = !!row
+      blocked = false
+      if (!row) return
+      const previousAt = row.costObservedAt ?? Date.parse(String(payload.computedAt || ''))
+      // A newer full ranking or scoped observation cannot be overwritten
+      // by a slower catalog request. Ties retain negative over positive.
+      if (Number.isFinite(previousAt) && (previousAt > observedAt ||
+        (previousAt === observedAt && positive && row.costEvidence === 'unverified'))) { blocked = true; return }
+      const paid = row.costTier === 'paid' || capability.costTier === 'paid'
+      const costTier = paid ? 'paid' : positive ? 'free' : 'unknown'
+      blocked = costTier !== 'free'
+      const next: AutoCandidate = { ...row, costTier, costObservedAt: observedAt, costScope: scope,
+        costEvidence: costTier === 'free' ? capability.costEvidence : !positive && capability.costTier !== 'paid' ? 'unverified' : undefined }
+      if (costTier === 'free' && ['COST_NOT_PROVEN', 'COST_UNKNOWN'].includes(next.excludedReason || '')) delete next.excludedReason
+      // The old free task proof cannot silently authorize a newly paid
+      // path. Leave the normal full refresh to re-evaluate paid policy.
+      if (costTier === 'paid' && row.costTier !== 'paid' && !next.excludedReason) next.excludedReason = 'PAID_BLOCKED'
+      // Keep all stored fields on unrelated candidates and the old ranking
+      // timestamp, including legacy bare arrays.
+      let original: unknown
+      try { original = JSON.parse(raw) } catch { return }
+      const candidates = Array.isArray(original) ? original : payload.candidates
+      if (!Array.isArray(candidates)) return
+      const merged = candidates.map(item => typeof item?.provider === 'string' && item.provider.toUpperCase() === provider && item.model === model
+        ? { ...item, costTier: next.costTier, costEvidence: next.costEvidence, costScope: scope, costObservedAt: observedAt,
+          excludedReason: next.excludedReason } : item)
+      return JSON.stringify(Array.isArray(original) ? merged : { ...payload, candidates: merged })
+    })
+    // A losing/stale positive observation must not proceed to generation
+    // after a concurrent newer negative catalog or failed write.
+    if (found && (blocked || !written)) canProbe = false
+  }
+  return canProbe
+}
+
+// The administrator's existing priced catalog can only refine UNKNOWN
+// price in an already stored CHAT row. No readiness, new candidate, other
+// purpose or ranking timestamp is written. One CAS per successful batch.
+export async function persistExistingChatZeroPrice(args: {
+  store: AutoRefreshStore; provider: string; scope: string; observedAt: number; models: readonly string[]
+  currentModels: () => Promise<ReadonlySet<string> | null>
+}): Promise<boolean> {
+  const { store, provider, scope, observedAt } = args
+  const fresh = () => Number.isSafeInteger(observedAt) && observedAt > 0 && Date.now() >= observedAt &&
+    Date.now() - observedAt < 60_000
+  if (!store.compareAndSet || provider !== 'OPENROUTER' || !/^[a-f0-9]{64}$/.test(scope) || !fresh()) return false
+  const observed = new Set(args.models)
+  const key = autoRankingKey('CHAT')
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = (await store.read([key]))[key]
+    if (!raw) return false
+    let payload: unknown
+    try { payload = JSON.parse(raw) } catch { return false }
+    const object = !Array.isArray(payload) && payload && typeof payload === 'object' ? payload as Record<string, unknown> : null
+    const candidates = Array.isArray(payload) ? payload : object?.candidates
+    if (!Array.isArray(candidates)) return false
+    const current = await args.currentModels()
+    if (!current || !fresh()) return false
+    const computedAt = Date.parse(String(object?.computedAt || ''))
+    const parsed = new Map(parseAutoRanking(raw).filter(row => row.provider === provider).map(row => [row.model, row]))
+    const frequencies = new Map<string, number>()
+    for (const candidate of candidates) {
+      const id = typeof candidate?.provider === 'string' && candidate.provider.toUpperCase() === provider &&
+        typeof candidate.model === 'string' ? candidate.model.toLowerCase() : ''
+      if (id) frequencies.set(id, (frequencies.get(id) || 0) + 1)
+    }
+    let changed = false
+    const merged = candidates.map(item => {
+      if (typeof item?.provider !== 'string' || item.provider.toUpperCase() !== provider ||
+          typeof item.model !== 'string' || frequencies.get(item.model.toLowerCase()) !== 1 ||
+          !observed.has(item.model) || !current.has(item.model)) return item
+      const candidate = parsed.get(item.model)
+      if (!candidate || candidate.costTier || !['COST_UNKNOWN', 'COST_NOT_PROVEN'].includes(candidate.excludedReason || '')) return item
+      // A newer or same-time observation wins; malformed explicit scope or
+      // timestamp is not evidence we can repair. Unscoped legacy rows use
+      // the original ranking time, never this catalog's completion time.
+      if (item.costScope !== undefined && (!candidate.costScope || !candidate.costObservedAt)) return item
+      if (item.costObservedAt !== undefined && !candidate.costObservedAt) return item
+      const previousAt = candidate.costObservedAt ?? computedAt
+      if (!Number.isFinite(previousAt) || previousAt >= observedAt) return item
+      const next = { ...item, costTier: 'free', costEvidence: 'zero_price', costScope: scope, costObservedAt: observedAt }
+      delete next.excludedReason
+      changed = true
+      return next
+    })
+    if (!changed || !fresh()) return false
+    const next = JSON.stringify(Array.isArray(payload) ? merged : { ...object, candidates: merged })
+    if (await store.compareAndSet(key, raw, next)) return true
+  }
+  return false
+}
+
 const AUTO_COST_KEYS = ['AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIERS', 'AI_PROVIDER_TIER_OPENAI_COMPAT', 'AI_PAID_MODELS']
 
-function refreshCostPolicy(rows: Record<string, string>, provider: string) {
+async function refreshCostPolicy(rows: Record<string, string>, provider: string) {
   const value = (key: string) => rows[key] || process.env[key] || ''
-  const tier = value('AI_PROVIDER_TIERS').split(',').map(item => item.split(':'))
-    .find(([id]) => id.trim().toUpperCase() === provider)?.[1]?.trim()
+  const { parseProviderTiers } = await import('./text-ai')
+  const tiers: Record<string, string | undefined> = parseProviderTiers(value('AI_PROVIDER_TIERS'))
   const paid = new Set(value('AI_PAID_MODELS').toLowerCase().split(/[\n,]+/).map(item => item.trim()))
   return (model: string, capability?: ModelCapability | null) =>
-    autoCostTier({ provider, model, costTier: capability?.costTier }, tier, paid, value('AI_PROVIDER_TIER_OPENAI_COMPAT'))
+    autoCostTier({ provider, model, costTier: capability?.costTier, costEvidence: capability?.costEvidence }, tiers[provider], paid, value('AI_PROVIDER_TIER_OPENAI_COMPAT'))
+}
+
+// Discovery can rank a model before any task proof exists. Revisit only
+// pending purposes, using the same read-only admission checks as the dashboard.
+async function clearRecoveredPending(store: AutoRefreshStore, purposes: TextAiPurpose[], initial: Record<string, string>) {
+  if (!purposes.length || !store.compareAndSet) return
+  try {
+    const keys = purposes.map(autoRankingKey)
+    const rows = await store.read(keys)
+    const pools = purposes.map(purpose => ({
+      purpose, candidates: parseAutoRanking(rows[autoRankingKey(purpose)]).filter(c => !clearObsoleteCostReason(c.excludedReason)),
+    }))
+    const inventory = pools.flatMap(pool => pool.candidates)
+    if (!inventory.length) return
+    const { textAiAutoMonitoringPolicy } = await import('./text-ai')
+    const policy = await textAiAutoMonitoringPolicy(inventory)
+    const clock = () => store.decisionNow?.() ?? Date.now()
+    const admittedScope = (current: typeof policy, c: AutoCandidate, purpose: TextAiPurpose) => {
+      const { costTier, keyScope, excludedReason } = current.inspect(c, purpose)
+      if (excludedReason || !autoTierOrder(current.paidMode, false).includes(costTier) ||
+          (costTier === 'paid' && !current.budgetAvailable)) return
+      return keyScope
+    }
+    const admitted = pools.map(({ purpose, candidates }) => ({
+      purpose,
+      candidates: candidates.flatMap(c => {
+        const keyScope = admittedScope(policy, c, purpose)
+        return keyScope ? [{ ...c, keyScope }] : []
+      }),
+    }))
+    const records = await loadVerdicts(store, admitted.flatMap(pool => pool.candidates), clock())
+    for (const { purpose, candidates } of admitted) {
+      const pending = noModelPendingKey(purpose)
+      const ranking = autoRankingKey(purpose)
+      const check = taskPreflightKey(purpose)
+      const possible = candidates.filter(c => records.get(readinessKey(c))?.state === 'READY')
+      if (!initial[pending] || !possible.length) continue
+      // Refresh policy after reading proof: keys or health can change during
+      // that read. Retain the report if evidence changes during policy lookup.
+      const keys = [pending, ranking, check, ...possible.map(readinessKey)]
+      const latest = await store.read(keys)
+      if (latest[pending] !== initial[pending] || latest[ranking] !== rows[ranking]) continue
+      const current = await textAiAutoMonitoringPolicy(possible)
+      const confirmed = await store.read(keys)
+      if (keys.some(k => latest[k] !== confirmed[k])) continue
+      const snapshot = parseTaskPreflight(latest[check] || '')
+      const now = clock()
+      if (!Number.isFinite(now)) continue
+      const fresh = snapshot && now >= snapshot.at && now - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
+      const eligible = possible.flatMap(c => {
+        if (admittedScope(current, c, purpose) !== c.keyScope) return []
+        const proof = readVerdict(latest[readinessKey(c)], now, c.keyScope)
+        const readiness = readinessForTask(proof, purpose, now)
+        return readiness?.state === 'READY' ? [{ ...c, readiness }] : []
+      })
+      const ordered = orderByTaskPreflight(eligible, fresh, null, purpose)
+      const decision = clock()
+      if (!Number.isFinite(decision) || decision < now ||
+          !ordered.some(c => c.availability !== 'failed' && readinessForTask(c.readiness, purpose, decision)?.state === 'READY')) continue
+      // CAS guards the report only. The policy and evidence are separate reads.
+      await store.compareAndSet(pending, initial[pending], '')
+    }
+  } catch { /* Diagnostic recovery cannot fail a refresh or a successful preflight. */ }
 }
 
 async function computeAndPersistRankings(args: {
@@ -424,6 +672,7 @@ async function computeAndPersistRankings(args: {
   models: string[]
   capabilities: Record<string, ModelCapability>
   nowMs: number
+  observationStartedAt?: number
 }): Promise<string[]> {
   const { store, provider, models, capabilities, nowMs } = args
   if (!models.length) return []
@@ -433,8 +682,10 @@ async function computeAndPersistRankings(args: {
     `AI_MODEL_HEALTH:${provider}:${model}`,
     ...AUTO_PURPOSES.map((purpose) => `AI_MODEL_STATS:${purpose}:${provider}:${model}`),
   ])
-  const rows = await store.read([...rankingKeys, ...statsKeys, ...AUTO_COST_KEYS])
-  const policy = refreshCostPolicy(rows, provider)
+  const rows = await store.read([...rankingKeys, ...statsKeys, ...AUTO_COST_KEYS, ...AUTO_PURPOSES.map(noModelPendingKey)])
+  const pending: TextAiPurpose[] = []
+  const policy = await refreshCostPolicy(rows, provider)
+  const keyState = await import('./text-ai').then(m => m.textAiMonitoringKeyState(provider)).catch(() => undefined)
   const allowPaid = ['last_resort', 'critical_first'].includes(String(rows.AI_PAID_USAGE_MODE || process.env.AI_PAID_USAGE_MODE || '').toLowerCase())
   for (const purpose of AUTO_PURPOSES) {
     const ranked = rankModelsForTask(models.map((model) => {
@@ -452,7 +703,9 @@ async function computeAndPersistRankings(args: {
         evidenceOk: Number(rawStats.evidenceOk) || 0,
         evidenceTotal: Number(rawStats.evidenceTotal) || 0,
       }
-      const health = parseRecord(rows[`AI_MODEL_HEALTH:${provider}:${model}`])
+      const storedHealth = parseRecord(rows[`AI_MODEL_HEALTH:${provider}:${model}`])
+      const health = (storedHealth.keyScope && storedHealth.keyScope !== keyState?.scope) ||
+        (storedHealth.ok === false && storedHealth.keyFingerprint && !keyState?.singleKey) ? {} : storedHealth
       const capability = capabilities[model] || null
       const costTier = policy(model, capability)
       // A recent explicit provider 402 is useful negative evidence. An
@@ -477,16 +730,32 @@ async function computeAndPersistRankings(args: {
     }))
     const key = autoRankingKey(purpose)
     const fresh = buildAutoRankingPayload({ purpose, ranked, computedAtMs: nowMs }).candidates as AutoCandidate[]
-    const combined = mergeProviderRanking(parseAutoRanking(rows[key]), provider, fresh)
-    await store.write(key, JSON.stringify({ purpose, computedAt: new Date(nowMs).toISOString(), candidates: combined }))
-    // Decision 3 recovery: a ranking with >= 1 qualified candidate
-    // clears that purpose's pending "no model" event, so the dashboard
-    // banner disappears on next load. Best-effort and check-then-clear:
-    // an all-excluded ranking leaves the event in place.
-    if (combined.some((candidate) => !candidate.excludedReason)) {
-      try { await store.delete?.(noModelPendingKey(purpose)) } catch { /* best-effort: never break the refresh */ }
-    }
+    let combined: AutoCandidate[] = []
+    const written = await updateRanking(store, key, raw => {
+      const previous = parseAutoRanking(raw)
+      const observationAt = args.observationStartedAt ?? nowMs
+      // A refresh that started before a manual observation may finish
+      // afterwards; its stale snapshot must never erase that price verdict.
+      const newer = previous.filter(row => row.provider === provider && (row.costObservedAt || 0) >= observationAt)
+      const retained = new Set(newer.map(row => row.model))
+      const eligibleFresh = fresh.filter(row => !retained.has(row.model)).map(row => {
+        const prior = previous.find(old => old.provider === provider && old.model === row.model)
+        // A newly paid model was blocked because its existing proof was
+        // earned for free. An ordinary paid catalog refresh cannot turn
+        // that old task proof into paid authorization.
+        if (prior?.costScope && prior.costTier === 'paid' && prior.excludedReason === 'PAID_BLOCKED' &&
+          !(row.costTier === 'free' && (row.costEvidence === 'zero_price' || row.costEvidence === 'free_flag'))) {
+          return { ...row, costTier: 'paid' as const, costEvidence: row.costTier === 'paid' ? row.costEvidence : 'unverified' as const,
+            excludedReason: 'PAID_BLOCKED', costObservedAt: prior.costObservedAt, costScope: prior.costScope }
+        }
+        return row
+      })
+      combined = mergeProviderRanking(previous, provider, [...eligibleFresh, ...newer])
+      return JSON.stringify({ purpose, computedAt: new Date(nowMs).toISOString(), candidates: combined })
+    })
+    if (written && rows[noModelPendingKey(purpose)]) pending.push(purpose)
   }
+  await clearRecoveredPending(store, pending, rows)
   return [...AUTO_PURPOSES]
 }
 
@@ -549,6 +818,7 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
       const provider = providers[index++]
       summary.scanned.push(provider)
       let timer: ReturnType<typeof setTimeout> | undefined
+      const observationStartedAt = input.nowMs ?? Date.now()
       let discovery: DiscoveryResult | null = null
       try {
         discovery = await Promise.race([
@@ -577,7 +847,7 @@ export async function bootstrapAutoRankingsForTask(input: AutoTaskBootstrapInput
         const capabilities = Object.fromEntries(result.models.map((model) => [
           model, { ...(catalog[model] || {}), ...(probes[model] || {}) } as ModelCapability,
         ]))
-        await computeAndPersistRankings({ store: input.store, provider, models: result.models, capabilities, nowMs: input.nowMs ?? Date.now() })
+        await computeAndPersistRankings({ store: input.store, provider, models: result.models, capabilities, nowMs: input.nowMs ?? Date.now(), observationStartedAt })
         summary.ranked.push(provider)
       }).catch((error) => { if (!captureDbError(error)) summary.failed.push(provider) })
       rankWrites = write
@@ -636,42 +906,86 @@ export async function runAutoRefresh(input: RunAutoRefreshInput): Promise<RunAut
   const catalogCapabilities: Record<string, ModelCapability> = result.models.length
     ? { ...await input.capabilitiesForProvider?.(provider), ...result.autoCapabilities } : {}
   if (input.callModel && result.discoveryOk && probeOptIn.includes(provider.toUpperCase()) && result.models.length) {
-    const policy = refreshCostPolicy(await store.read(AUTO_COST_KEYS), provider)
-    // Synthetic calls need explicit free eligibility. Unpriced routes learn
-    // from real authorized tasks and never become "free" by passing a test.
-    const probePool = result.models.filter(model => policy(model, catalogCapabilities[model]) === 'free')
+    const policy = await refreshCostPolicy(await store.read(AUTO_COST_KEYS), provider)
+    // Discovery is inventory. A configured spending ceiling never prices a model.
     const keyScope = await import('./text-ai').then((m) => m.textAiProviderKeyScope?.(provider)).catch(() => undefined)
+    const probePool = keyScope ? result.models.filter(model => isTrialCostTier(policy(model, catalogCapabilities[model]))) : []
     const records = await loadVerdicts(store, probePool.map(model => ({ provider, model, keyScope })), nowMs)
     const cursorKey = `${AI_AUTO_PROBE_CURSOR_KEY_PREFIX}${provider}`
-    const oldCursor = Number((await store.read([cursorKey]))[cursorKey]) || 0
+    const purposeCursorKey = `${AI_AUTO_PROBE_PURPOSE_CURSOR_PREFIX}${provider}`
+    const cursorRows = await store.read([cursorKey, purposeCursorKey])
+    const oldCursor = Number(cursorRows[cursorKey]) || 0
+    const purposeCursors = parseRecord(cursorRows[purposeCursorKey])
+    const slots = [...new Set(input.probeKinds?.length ? input.probeKinds : ['json', 'ocr'])] as ProbeKind[]
+    // One existing text-call slot rotates among missing task smoke checks.
+    // Its cursor persists even after proof expiry, so a provider visited
+    // infrequently cannot qualify CHAT forever while starving other tasks.
+    const textPurposes = AUTO_PURPOSES.filter(p => p !== 'VISION' && (p !== 'LONG_CONTEXT' || !slots.includes('long-context')))
+    const plans = new Map<string, { [slot in ProbeKind]?: TextAiPurpose }>()
+    const desiredText = new Map<string, TextAiPurpose>()
     const size = probePool.length || 1
     const start = ((oldCursor % size) + size) % size
-    const rotated = [...probePool.slice(start), ...probePool.slice(0, start)]
-      .filter(model => !records.has(readinessKey({ provider, model, keyScope })))
+    const rotated = [...probePool.slice(start), ...probePool.slice(0, start)].filter(model => {
+      const current = records.get(readinessKey({ provider, model }))
+      if (current && current.state !== 'READY') return false
+      const cap = catalogCapabilities[model]
+      const missing = (purpose: TextAiPurpose) => !readinessForTask(current, purpose, nowMs) &&
+        !capabilityHardFilterReason(purpose, cap) &&
+        !(purpose === 'LONG_CONTEXT' && Number.isFinite(cap?.contextLength) && Number(cap.contextLength) < 64_000)
+      const plan: { [slot in ProbeKind]?: TextAiPurpose } = {}
+      if (slots.includes('json') && textPurposes.length) {
+        const savedIndex = Math.max(0, Math.floor(Number(purposeCursors[model]) || 0)) % textPurposes.length
+        for (let offset = 0; offset < textPurposes.length; offset++) {
+          const purpose = textPurposes[(savedIndex + offset) % textPurposes.length]
+          if (missing(purpose)) { plan.json = purpose; break }
+        }
+      }
+      if (slots.includes('ocr') && missing('VISION')) plan.ocr = 'VISION'
+      if (slots.includes('long-context') && missing('LONG_CONTEXT')) plan['long-context'] = 'LONG_CONTEXT'
+      plans.set(model, plan)
+      if (plan.json) desiredText.set(model, plan.json)
+      return Object.keys(plan).length > 0
+    })
     const probeRun = await runCapabilityProbes({
       provider,
       models: rotated,
-      kinds: input.probeKinds || ['json', 'ocr'],
+      kinds: slots,
+      probeFor: (model, slot) => {
+        const purpose = plans.get(model)?.[slot]
+        return purpose ? taskProbe(purpose) : null
+      },
       callModel: input.callModel,
       maxModelsPerRun: input.probeModelsPerRun ?? 2,
       timeoutMs: input.probeTimeoutMs ?? 8_000,
     })
     probes = probeRun.results
     probedModels = probeRun.probedModels
-    skippedProbeModels = probeRun.skipped
-    const last = probedModels[probedModels.length - 1]
+    skippedProbeModels = [...result.models.filter(model => !probePool.includes(model)), ...probeRun.skipped]
+    // The model cursor advances even if dispatch refused a price change.
+    const last = probeRun.lastConsidered
     if (last) await store.write(cursorKey, String((probePool.indexOf(last) + 1) % size))
+    // Persist only inventory-model cursors. Never increment beyond the
+    // existing call budget, and rotate only when a text slot was attempted.
     for (const model of probedModels) {
       const checks = probes.filter(probe => probe.model === model)
-      // OCR can be unsupported even on a healthy text model. Never convert
-      // an image-specific error into a general subscription block.
-      const textCheck = checks.find(probe => probe.kind === 'json')
-      const state = textCheck?.readiness || (checks.some(probe => probe.pass) ? 'READY' : undefined)
+      const attemptedText = desiredText.get(model)
+      // 402/429 are global for this model/key-set even if the failed slot
+      // is OCR or long-context; an image-specific unsupported error is not.
+      const operational = checks.find(p => p.readiness === 'PAYMENT_REQUIRED' || p.readiness === 'QUOTA') ||
+        checks.find(p => (p.kind === 'json' || p.kind === 'text') && p.readiness && p.readiness !== 'READY')
+      if (!operational && attemptedText && checks.some(check => check.purpose === attemptedText)) {
+        purposeCursors[model] = (textPurposes.indexOf(attemptedText) + 1) % textPurposes.length
+      }
+      const evidence = Object.fromEntries(checks.filter(p => p.purpose).map(p => [p.purpose!, p.pass ? nowMs : 0]))
+      const state = operational?.readiness || (checks.some(p => p.pass) ? 'READY' : undefined)
       if (state) await saveVerdict(store, { provider, model, keyScope }, {
-        ...verdict(state, 'probe', nowMs, textCheck?.retryAt ? textCheck.retryAt - nowMs : undefined),
-        ...(state !== 'READY' && textCheck?.reason ? { ...(textCheck.httpStatus ? { httpStatus: textCheck.httpStatus } : {}), reason: textCheck.reason } : {}),
+        ...verdict(state, 'probe', nowMs, operational?.retryAt ? operational.retryAt - nowMs : undefined),
+        ...(state === 'READY' ? { checks: evidence } : {}),
+        ...(state !== 'READY' && operational?.reason ? { ...(operational.httpStatus ? { httpStatus: operational.httpStatus } : {}), reason: operational.reason } : {}),
       })
     }
+    if (probedModels.length) await store.write(purposeCursorKey, JSON.stringify(Object.fromEntries(
+      probePool.filter(model => Object.hasOwn(purposeCursors, model)).map(model => [model, purposeCursors[model]]))))
     if (Object.keys(probeRun.capabilityUpdates).length) {
       const previousRaw = (await store.read([probeCapabilityKey(provider)]))[probeCapabilityKey(provider)] || ''
       let previous: Record<string, unknown> = {}

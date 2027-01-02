@@ -26,6 +26,8 @@ import { redactSecrets } from '@/lib/secret-crypto'
 import { getGeminiLiveAllowance, reserveGeminiLiveUsage, type LivePurpose } from '@/lib/live-usage-guard'
 import { VOICE_DEFAULT_DIALECT } from '@/lib/voice-dialect'
 import { requireStudentAiSupervisorAccess } from '@/lib/student-ai-access'
+import { campusLiveExpiry, type CampusLiveActor } from '@/lib/campus-gemini-live-policy'
+import { campusLiveAccessForUser, reserveCampusLiveSession, releaseUnissuedCampusLiveSession } from '@/lib/campus-gemini-live-access'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -195,6 +197,53 @@ async function requestGeminiLiveToken(args: {
 }
 
 
+// Dedicated campus subscription path. It cannot use the general Gemini keys,
+// private academic context, tools or the supervisor's free/paid minutes wallet.
+async function openCampusLive(user: CampusLiveActor, req: NextRequest, body: {campusDesk?: unknown; purpose?: string; testOnly?: boolean; managedDefenseScope?: unknown; microphoneConfirmed?: boolean; adultConfirmed?: boolean}) {
+  const unavailable = () => NextResponse.json({error:'Gemini Live غير متاح في المقر حاليًا. تابع كتابةً أو استخدم صوت المتصفح.',code:'CAMPUS_GEMINI_LIVE_UNAVAILABLE'}, {status:403})
+  const access = await campusLiveAccessForUser(user).catch(()=>null)
+  if (!access) return unavailable()
+  if (cleanPurpose(body.purpose) !== 'SUPERVISOR' || body.testOnly || body.managedDefenseScope !== undefined || body.microphoneConfirmed !== true || body.adultConfirmed !== true || req.headers.get('sec-fetch-site') !== 'same-origin') return unavailable()
+  const { campusLiveDesk } = await import('@/lib/campus-live')
+  const campus = await campusLiveDesk(body.campusDesk, access.entitlement.permission === 'admin' ? 'admin' : 'member').catch(()=>null)
+  if (!campus) return unavailable()
+  const model = await geminiActiveLiveModel('SUPERVISOR')
+  if (!isValidGeminiLiveModel(model)) return unavailable()
+  const dialect = cleanDialect(await getSetting('VOICE_DEFAULT_DIALECT').catch(()=>VOICE_DEFAULT_DIALECT) || VOICE_DEFAULT_DIALECT)
+  const publicContext = await import('@/lib/platform-agent').then(m=>m.buildCampusPublicKnowledge(campus.topic)).catch(()=> '')
+  const systemInstruction = [campus.instruction, 'تحدث بصوت قصير وطبيعي. إذا تعلّق السؤال بسجل حساب أو إجراء رسمي، وجّه المستخدم للسؤال المكتوب في المكتب؛ لا تطلب بيانات شخصية أو أسرارًا ولا تدّعِ تنفيذ أي إجراء.', publicContext].join('\n')
+  const setup = buildGeminiLiveSetup('minimal',model,systemInstruction,campus.voice,dialect,false)
+  const lockedSetup = {...setup.setup, tools: []}
+  const sdkConfig = buildGeminiLiveSdkConfig(systemInstruction,campus.voice,dialect,false)
+  const limit = access.entitlement.permission === 'admin' ? access.config.adminMinutes : access.config.subscriberMinutes
+  const expiry = campusLiveExpiry(access.entitlement,limit,Date.now())
+  if (!expiry) return unavailable()
+  const lease = await reserveCampusLiveSession(user,expiry.expiresAt).catch(()=>null)
+  if (!lease) return NextResponse.json({error:'تعذر حجز مكالمة جديدة؛ أنهِ المكالمة السابقة أو حاول مجددًا.',code:'CAMPUS_LIVE_SESSION_BUSY'}, {status:409})
+  let delivered = false
+  try {
+    // Only a one-use constrained token, no fallback to unconstrained tokens.
+    // The provider may reject constraints; that is an unavailable session,
+    // not grounds to fall back to the free/general credential.
+    const result = await requestGeminiLiveToken({key:access.config.key,model,body:{
+      uses:1,expireTime:new Date(expiry.expiresAt).toISOString(),newSessionExpireTime:new Date(expiry.newSessionExpiresAt).toISOString(),
+      bidiGenerateContentSetup:lockedSetup,
+    }})
+    const current = await requireUser().catch(()=>null)
+    if (!current || current.id !== user.id || current.role !== user.role) return unavailable()
+    const verified = await campusLiveAccessForUser(current).catch(()=>null)
+    if (!verified || verified.config.key !== access.config.key || verified.entitlement.permission !== access.entitlement.permission || (verified.entitlement.until !== null && verified.entitlement.until < expiry.expiresAt) || Date.now() >= expiry.newSessionExpiresAt) return unavailable()
+    const response = NextResponse.json({token:result.token,sessionId:lease.sessionId,model,voice:campus.voice,dialect,setupVariant:'minimal',expiresAt:new Date(expiry.expiresAt).toISOString(),sessionLimitMinutes:Math.max(0,(expiry.expiresAt-Date.now())/60000),wsUrl:`${LIVE_WS_BASE}?access_token=${encodeURIComponent(result.token)}`,setup:{setup:lockedSetup},sdkConfig}, {headers:{'Cache-Control':'private, no-store'}})
+    delivered=true
+    return response
+  } catch {
+    return NextResponse.json({error:'تعذر بدء الصوت الحي للمقر. استخدم المحادثة المكتوبة أو صوت المتصفح.',code:'CAMPUS_GEMINI_LIVE_UPSTREAM'}, {status:503})
+  } finally {
+    if (!delivered) await releaseUnissuedCampusLiveSession(user.id,lease.sessionId).catch(()=>{})
+  }
+}
+
+
 export async function POST(req: NextRequest) {
   const user = await requireUser().catch(() => null)
   if (!user) {
@@ -207,12 +256,14 @@ export async function POST(req: NextRequest) {
   const sessionLimit = enforceApiRateLimit(req, 'ai:gemini-live-session', 12, 10 * 60 * 1000, user.id)
   if (sessionLimit) return sessionLimit
 
-  let body: { programId?: string; thesisId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant; managedDefenseScope?: unknown; microphoneConfirmed?: boolean } = {}
+  let body: { campusDesk?: unknown; programId?: string; thesisId?: string; model?: string; voice?: string; dialect?: string; context?: string; purpose?: string; testOnly?: boolean; setupVariant?: SetupVariant; managedDefenseScope?: unknown; microphoneConfirmed?: boolean; adultConfirmed?: boolean } = {}
   try {
     body = await req.json()
   } catch (error) {
     console.warn('Failed to parse Gemini live session request body JSON.', error)
   }
+
+  if (body.campusDesk !== undefined) return openCampusLive(user,req,body)
 
   const purpose = cleanPurpose(body.purpose)
   const managedRequested = body.managedDefenseScope !== undefined

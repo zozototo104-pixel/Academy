@@ -28,7 +28,8 @@ const routeDb = raw.$extends({
 mock.module('@/lib/db', () => ({ db: routeDb }))
 mock.module('@/lib/exam-attempt-notifications', () => ({ notifyAttemptNeedsReview: async () => {} }))
 mock.module('@/lib/auth', () => ({ requireUser: async () => actor }))
-const { GET } = await import('@/app/api/exam/detail/route')
+const { GET, POST } = await import('@/app/api/exam/detail/route')
+const startRequest = (examId: string, expectedProgramId?: string) => new NextRequest('http://localhost/api/exam/detail', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ examId, expectedProgramId }) })
 afterAll(() => raw.$disconnect())
 
 pgTest('unit question delivery preserves an owned start but only starts fresh work in the current curriculum', async () => {
@@ -74,12 +75,28 @@ pgTest('unit question delivery preserves an owned start but only starts fresh wo
         } })
       },
     ))
-    const detail = async (userId: string, examId: string) => {
+    const detail = async (userId: string, examId: string, start = true) => {
       actor = { ...actor, id: userId }
-      const res = await GET(new NextRequest('http://localhost/api/exam/detail?examId=' + examId))
+      const res = start ? await POST(startRequest(examId, tag)) : await GET(new NextRequest('http://localhost/api/exam/detail?examId=' + examId))
       return { status: res.status, body: await res.json() }
     }
-    const first = await detail(cohortStudent, oldA.id)
+    for (let i = 0; i < 2; i++) {
+      const preview = await detail(cohortStudent, oldA.id, false)
+      expect(preview.status).toBe(200)
+      expect(preview.body.questions).toEqual([])
+      expect(preview.body.exam).toMatchObject({ startedAt: null, draftScope: null, hasActiveAttempt: false, questionsCount: 1 })
+    }
+    expect(await raw.examAttempt.count({ where: { userId: cohortStudent, examId: oldA.id } })).toBe(0)
+    expect(await raw.examDraft.count({ where: { userId: cohortStudent, examId: oldA.id } })).toBe(0)
+    const wrongProgram = await POST(startRequest(oldA.id, 'other-program'))
+    expect(wrongProgram.status).toBe(409)
+    expect((await wrongProgram.json()).code).toBe('UNIT_EXAM_CHANGED')
+    expect(await raw.examAttempt.count({ where: { userId: cohortStudent, examId: oldA.id } })).toBe(0)
+    const [first, duplicate] = await Promise.all([detail(cohortStudent, oldA.id), detail(cohortStudent, oldA.id)])
+    expect(duplicate.status).toBe(200)
+    expect(duplicate.body.exam.draftScope).toEqual(first.body.exam.draftScope)
+    expect(duplicate.body.exam.startedAt).toBe(first.body.exam.startedAt)
+    expect(await raw.examAttempt.count({ where: { userId: cohortStudent, examId: oldA.id } })).toBe(1)
     expect(first.status).toBe(200)
     expect(first.body.questions).toHaveLength(1)
     expect(first.body.questions[0]).not.toHaveProperty('correctAnswer')
@@ -100,7 +117,7 @@ pgTest('unit question delivery preserves an owned start but only starts fresh wo
     expect(stale.body.code).toBe('UNIT_COHORT_NOT_AVAILABLE')
     expect(stale.body).not.toHaveProperty('questions')
     expect(await raw.examAttempt.count({ where: { examId: newA.id } })).toBe(0)
-    const resumed = await detail(cohortStudent, oldA.id)
+    const resumed = await detail(cohortStudent, oldA.id, false)
     expect(resumed.status).toBe(200)
     expect(resumed.body.exam.startedAt).toBe(first.body.exam.startedAt)
     expect(resumed.body.questions).toEqual(first.body.questions)
@@ -167,11 +184,15 @@ pgTest('a shared progressive exam rechecks a withdrawn release before a new star
       } }))
     }
     actor = { ...actor, id: student }
-    const open = (id: string) => GET(new NextRequest('http://localhost/api/exam/detail?examId=' + id))
+    const open = (id: string, start = true) => start ? POST(startRequest(id)) : GET(new NextRequest('http://localhost/api/exam/detail?examId=' + id))
     const first = await open(exams[0].id)
     expect(first.status).toBe(200)
     const firstBody = await first.json()
     expect(firstBody.questions[0]).not.toHaveProperty('correctAnswer')
+    const availablePreview = await open(exams[1].id, false)
+    expect(availablePreview.status).toBe(200)
+    expect((await availablePreview.json()).questions).toEqual([])
+    expect(await raw.examAttempt.count({ where: { userId: student, examId: exams[1].id } })).toBe(0)
     beforeQuestionRead = async () => {
       await raw.learningMaterialMilestone.update({
         where: { id: release.id }, data: { releasedAt: null, releaseCohortId: null, revision: { increment: 1 } },
@@ -183,7 +204,7 @@ pgTest('a shared progressive exam rechecks a withdrawn release before a new star
     expect(deniedBody.code).toBe('UNIT_SOURCE_NOT_RELEASED')
     expect(deniedBody).not.toHaveProperty('questions')
     expect(await raw.examAttempt.count({ where: { userId: student, examId: exams[1].id } })).toBe(0)
-    const resumed = await open(exams[0].id)
+    const resumed = await open(exams[0].id, false)
     expect(resumed.status).toBe(200)
     const resumedBody = await resumed.json()
     expect(resumedBody.exam.startedAt).toBe(firstBody.exam.startedAt)
@@ -204,5 +225,41 @@ pgTest('a shared progressive exam rechecks a withdrawn release before a new star
     await raw.enrollment.deleteMany({ where: { programId } })
     await raw.program.deleteMany({ where: { id: programId } })
     await raw.user.deleteMany({ where: { id: { in: [student, supervisor] } } })
+  }
+}, 20000)
+
+pgTest('preview never grants a later start after window closure, archival, or human waiting', async () => {
+  const programId = 'unit-start-window-' + crypto.randomUUID()
+  const student = programId + '-student'
+  try {
+    await raw.user.create({ data: { id: student, email: student + '@example.test', name: 'synthetic', password: 'test-fixture', role: 'STUDENT' } })
+    await raw.program.create({ data: { id: programId, slug: programId, titleAr: 'synthetic window', description: 'fixture', category: 'DIPLOMA', semestersCount: 2, maxStudyDays: 90 } })
+    const enrollment = await raw.enrollment.create({ data: { userId: student, programId, status: 'ACTIVE', academicStartedAt: new Date(), studyMode: 'AI_SELF_STUDY' } })
+    const unit = await raw.unit.create({ data: { programId, title: 'First unit', content: '[]', order: 1, semester: 1, status: 'APPROVED' } })
+    await raw.unit.create({ data: { programId, title: 'Second unit', content: '[]', order: 2, semester: 1, status: 'APPROVED' } })
+    const exam = await raw.exam.create({ data: { unitId: unit.id, title: 'Unit exam', status: 'READY', questions: { create: { order: 1, type: 'MCQ', text: 'synthetic', options: '["أ","ب"]', correctAnswer: '0', points: 10 } } } })
+    actor = { ...actor, id: student }
+    const preview = await GET(new NextRequest('http://localhost/api/exam/detail?examId=' + exam.id))
+    expect(preview.status).toBe(200)
+    expect((await preview.json()).questions).toEqual([])
+    await raw.enrollment.update({ where: { id: enrollment.id }, data: { academicStartedAt: new Date(Date.now() - 30 * 86400000) } })
+    const ended = await POST(startRequest(exam.id))
+    expect(ended.status).toBe(403)
+    expect((await ended.json()).code).toBe('UNIT_WINDOW_ENDED')
+    await raw.enrollment.update({ where: { id: enrollment.id }, data: { academicStartedAt: new Date(Date.now() - 100 * 86400000) } })
+    const archived = await POST(startRequest(exam.id))
+    expect(archived.status).toBe(403)
+    expect((await archived.json()).code).toBe('ENROLLMENT_ARCHIVED')
+    await raw.enrollment.update({ where: { id: enrollment.id }, data: { status: 'WAITING_HUMAN_COHORT', academicStartedAt: null } })
+    const waiting = await POST(startRequest(exam.id))
+    expect(waiting.status).toBe(403)
+    expect(await raw.examAttempt.count({ where: { userId: student, examId: exam.id } })).toBe(0)
+    expect(await raw.examDraft.count({ where: { userId: student, examId: exam.id } })).toBe(0)
+  } finally {
+    await raw.examAttempt.deleteMany({ where: { userId: student, exam: { unit: { programId } } } })
+    await raw.unit.deleteMany({ where: { programId } })
+    await raw.enrollment.deleteMany({ where: { programId } })
+    await raw.program.deleteMany({ where: { id: programId } })
+    await raw.user.deleteMany({ where: { id: student } })
   }
 }, 20000)

@@ -1,8 +1,11 @@
 'use client'
 
+import { campusPaymentMethods, invoiceDestination, paymentProofView } from '../../lib/payment-proof-view'
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { api, getToken } from '@/lib/store'
+import { parseOptionalProgramScope,parseOptionalRecordScope } from '@/lib/program-scope'
+import { transcriptGradeFromRecord } from '@/lib/transcript-grade'
 import { trainerPortalHref } from '@/lib/trainer-portal-scope'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -16,6 +19,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { CertificateDialog, CertificateData } from '@/components/aact/CertificateDialog'
 import { StudentThesisTab } from '@/components/aact/StudentThesisTab'
 import { ScholarshipCampaignsCard } from '@/components/aact/ScholarshipCampaigns'
+import { StudentRefundHistoryCard } from '@/components/aact/StudentRefundHistoryCard'
+import type { StudentRefundHistory } from '@/lib/student-refund-history'
 import {
   Award,
   Banknote,
@@ -77,6 +82,8 @@ interface PaymentProofSummary {
   downloadUrl?: string | null
   mimeType: string
   fileSize: number
+  checksum?: string
+  declaredAmountCents?: number | null
   createdAt: string
   reviewedAt?: string | null
 }
@@ -132,6 +139,18 @@ interface TuitionPlan {
   installmentAppealBlockedReason?: string | null
 }
 
+type ExistingAppeal = {
+  id: string
+  status: string
+  requestedInitialAmount: number
+  reason: string | null
+  proposedSchedule: string | null
+}
+
+type FinanceRecovery =
+  | { kind: 'appeal'; amount: number; reason: string; schedule: string; existing: ExistingAppeal | null }
+  | { kind: 'invoice'; amount: number }
+
 const PURPOSE_LABEL: Record<string, string> = {
   APPLICATION_FEE: 'رسوم تقديم وحجز مقعد',
   TUITION: 'الرسوم الدراسية الكاملة',
@@ -177,6 +196,44 @@ function Money({ value }: { value: number }) {
   return <span dir='ltr'>{Math.round((Number(value) || 0) * 100) / 100}$</span>
 }
 
+// The Academy issues USD invoices; other explicit codes are accepted for
+// display only when the runtime recognizes them as currencies. This is
+// not a payment-eligibility or exchange-rate policy. Older runtimes fail
+// closed for other codes, rather than grouping unverified values.
+const displayCurrencyCodes = (() => {
+  try { return new Set(['USD', ...Intl.supportedValuesOf('currency')]) }
+  catch { return new Set(['USD']) }
+})()
+
+// Invoice currency is explicit in the payment record; plan balances have
+// no currency field in their current contract and must not be combined.
+function paymentCurrency(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const code = value.trim().toUpperCase()
+  return code !== 'XXX' && code !== 'XTS' && displayCurrencyCodes.has(code) ? code : null
+}
+
+function PaymentAmount({ value, currency }: { value: number; currency?: unknown }) {
+  const code = paymentCurrency(currency)
+  const amount = Math.round((Number(value) || 0) * 100) / 100
+  return <span><span dir='ltr'>{amount}{code === 'USD' ? '$' : code ? ` ${code}` : ''}</span>{!code && <span className='text-xs'> · {typeof currency === 'string' && currency.trim() ? 'العملة غير موثقة' : 'العملة غير محددة'}</span>}</span>
+}
+
+function PaymentCurrencyTotals({ rows, emptyCurrency }: { rows: Payment[]; emptyCurrency: string | null }) {
+  const totals = new Map<string, number>()
+  const unknown: Payment[] = []
+  for (const row of rows) {
+    const code = paymentCurrency(row.currency)
+    if (code) totals.set(code, (totals.get(code) || 0) + row.amount)
+    else unknown.push(row)
+  }
+  return <div className='space-y-1 text-lg font-black text-[#0f2b46]'>
+    {rows.length === 0 && <p>{emptyCurrency ? <PaymentAmount value={0} currency={emptyCurrency} /> : 0}</p>}
+    {[...totals].map(([code, total]) => <p key={code}><PaymentAmount value={total} currency={code} /></p>)}
+    {unknown.map(row => <p key={row.id}><PaymentAmount value={row.amount} currency={row.currency} /></p>)}
+  </div>
+}
+
 async function openAuthenticatedPdf(path: string, filename: string, onError: (message: string) => void) {
   const popup = window.open('', '_blank')
   if (popup) {
@@ -212,7 +269,7 @@ async function openAuthenticatedPdf(path: string, filename: string, onError: (me
   }
 }
 
-export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPaymentClosed }: { requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean } = {}) {
+export function PaymentsTab({ requestedPlan, requestedInvoice, trainerRequestId, trainerPaymentClosed, campusCounter = false, refundViewerId }: { campusCounter?: boolean; requestedPlan?: string; requestedInvoice?: string; trainerRequestId?: string; trainerPaymentClosed?: boolean; refundViewerId?:string } = {}) {
   const { toast } = useToast()
   const router = useRouter()
   const [payments, setPayments] = useState<Payment[]>([])
@@ -230,6 +287,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
   const [appealAmount, setAppealAmount] = useState('')
   const [appealReason, setAppealReason] = useState('')
   const [appealSchedule, setAppealSchedule] = useState('')
+  const [financeRecovery, setFinanceRecovery] = useState<Record<string, FinanceRecovery>>({})
   const [partialAmount, setPartialAmount] = useState<Record<string, string>>({})
   const [transferAmounts, setTransferAmounts] = useState<Record<string, string>>({})
   const [usdtHashes, setUsdtHashes] = useState<Record<string, string>>({})
@@ -237,12 +295,28 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
   const [verifyingWaiver, setVerifyingWaiver] = useState<string | null>(null)
   const [verifyingUsdt, setVerifyingUsdt] = useState<string | null>(null)
   const [uploadingProof, setUploadingProof] = useState<string | null>(null)
+  const [proofDrafts, setProofDrafts] = useState<Record<string, File>>({})
+  const proofInFlight = useRef(false)
+  const financeInFlight = useRef(false)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
   const [initialInvoiceNo, setInitialInvoiceNo] = useState<string | null>(requestedInvoice || null)
+  const [urlPlan] = useState<string | undefined>(() =>
+    typeof window === 'undefined' ? undefined : new URLSearchParams(window.location.search).get('plan') || undefined,
+  )
+  const effectivePlan = requestedPlan || urlPlan
+  const refundScope = JSON.stringify([refundViewerId??null, effectivePlan??null, trainerRequestId??null])
+  const [studentRefund, setStudentRefund] = useState<{scope:string;history:StudentRefundHistory}|null>(null)
+  const refundLoadGeneration = useRef(0)
   const [autoOpenedInvoiceNo, setAutoOpenedInvoiceNo] = useState<string | null>(null)
   const initialWaiverModeRef = useRef(false)
 
   const load = async () => {
+    const refundGeneration = ++refundLoadGeneration.current
+    setStudentRefund(null)
+    const refundUnavailable = () => {
+      if (!trainerRequestId && refundViewerId && refundGeneration === refundLoadGeneration.current)
+        setStudentRefund({scope:refundScope,history:{ownerId:refundViewerId,rows:[],truncated:false,unavailable:true}})
+    }
     const url = new URLSearchParams(window.location.search)
     const paid = url.get('paid') || undefined
     const canceled = url.get('canceled') || undefined
@@ -251,13 +325,18 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     if (trainerRequestId) {
       params.set('scope', 'trainer')
       params.set('request', trainerRequestId)
+    } else if (effectivePlan) {
+      params.set('plan', effectivePlan)
     } else if (paid || canceled || invoice) {
       params.set('target', (paid || canceled || invoice)!)
     }
     let redirected = false
     let containsPaidInvoice = false
-    await api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[]; trainerRequestId?: string }>(`/api/payments?${params}`)
+    let snapshot: { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null = null
+    await api<{ payments: Payment[]; tuitionPlans?: TuitionPlan[]; trainerRequestId?: string; refundHistory?:StudentRefundHistory }>(`/api/payments?${params}`)
       .then((d) => {
+        // A slower load cannot overwrite a newer official financial snapshot.
+        if (refundGeneration !== refundLoadGeneration.current) return
         if (!trainerRequestId && d.trainerRequestId) {
           redirected = true
           window.location.replace(trainerPortalHref({ requestId: d.trainerRequestId, invoice, paid, waived: url.get('waiver') === '1' }))
@@ -265,18 +344,31 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         }
         const rows = Array.isArray(d.payments) ? d.payments : []
         containsPaidInvoice = Boolean(paid && rows.some((row) => row.invoiceNo === paid))
+        const plans = Array.isArray(d.tuitionPlans) ? d.tuitionPlans : []
+        snapshot = { payments: rows, tuitionPlans: plans }
         setPayments(rows)
-        setTuitionPlans(Array.isArray(d.tuitionPlans) ? d.tuitionPlans : [])
+        setTuitionPlans(plans)
+        if (!trainerRequestId && refundViewerId && refundGeneration === refundLoadGeneration.current) {
+          if (d.refundHistory?.ownerId===refundViewerId && Array.isArray(d.refundHistory.rows))
+            setStudentRefund({scope:refundScope,history:d.refundHistory})
+          else refundUnavailable()
+        }
       })
-      .catch(() => {})
-      .finally(() => { if (!redirected) setLoading(false) })
-    return { redirected, containsPaidInvoice }
+      .catch(() => {
+        if (refundGeneration !== refundLoadGeneration.current) return
+        refundUnavailable()
+        if (effectivePlan) { setPayments([]); setTuitionPlans([]) }
+      })
+      .finally(() => { if (!redirected && refundGeneration === refundLoadGeneration.current) setLoading(false) })
+    const stale=refundGeneration!==refundLoadGeneration.current
+    return { redirected, stale, containsPaidInvoice, snapshot: (stale?null:snapshot) as { payments: Payment[]; tuitionPlans: TuitionPlan[] } | null }
   }
 
   useEffect(() => {
-    const loaded = load()
+    const loaded = Promise.resolve().then(load)
     api<PaymentConfig>('/api/payments/config')
       .then((d) => {
+        if (campusCounter) d = { ...d, methods: campusPaymentMethods(d.methods) }
         setPayConfig(d)
         setPayMode(d.mode || 'SANDBOX')
         const preferred = preferredPaymentMethodId(d.methods)
@@ -289,8 +381,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     const invoice = q.get('invoice')
     if (invoice) setInitialInvoiceNo(current => current || invoice)
     const paid = q.get('paid')
-    if (paid) void loaded.then(({ redirected, containsPaidInvoice }) => {
-      if (redirected || (trainerRequestId && !containsPaidInvoice)) return
+    if (paid) void loaded.then(({ redirected, stale, containsPaidInvoice }) => {
+      if (stale || redirected || (trainerRequestId && !containsPaidInvoice)) return
       api<{ ok: boolean; status: string; receiptNo?: string; note?: string }>(`/api/payments/verify-session?invoiceNo=${encodeURIComponent(paid)}`)
         .then((d) => {
           if (d.status === 'PAID') toast({ title: 'تم تأكيد الدفع', description: `سُددت الفاتورة ${paid} — الإيصال ${d.receiptNo || ''}` })
@@ -301,7 +393,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         .catch(() => {})
       window.history.replaceState({}, '', trainerRequestId ? trainerPortalHref({ requestId: trainerRequestId }) : '/dashboard?tab=payments')
     })
-  }, [])
+  }, [campusCounter, effectivePlan, refundViewerId, trainerRequestId])
 
   const openPaymentDialog = (payment: Payment) => {
     const preferred = preferredPaymentMethodId(payConfig?.methods)
@@ -314,27 +406,34 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     const target = payments.find((p) => p.invoiceNo === initialInvoiceNo)
     if (!target) return
     setAutoOpenedInvoiceNo(initialInvoiceNo)
-    if (target.status === 'UNPAID') {
-      if (initialWaiverModeRef.current) {
-        window.setTimeout(() => {
-          const card = Array.from(document.querySelectorAll<HTMLElement>('[data-waiver-invoice]')).find((el) => el.dataset.waiverInvoice === initialInvoiceNo)
-          card?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-          card?.querySelector<HTMLInputElement>('[data-waiver-code-input="1"]')?.focus()
-        }, 100)
-        return
-      }
-      const firstEnabled = visiblePaymentMethods(payConfig?.methods).find((m) => m.enabled)?.id
-      if (firstEnabled) setMethod(firstEnabled)
-      setPayTarget(target)
-    } else {
-      toast({ title: 'الفاتورة مسددة', description: `الفاتورة ${initialInvoiceNo} لا تحتاج إلى دفع جديد.` })
+    const destination = invoiceDestination(target, initialWaiverModeRef.current, campusCounter)
+    if (destination !== 'checkout') {
+      const card = Array.from(document.querySelectorAll<HTMLElement>('[data-waiver-invoice]')).find(el => el.dataset.waiverInvoice === initialInvoiceNo)
+      const field = destination === 'waiver' ? card?.querySelector<HTMLInputElement>('[data-waiver-code-input="1"]') : null
+      const proof = destination === 'proof' ? card?.querySelector<HTMLElement>('[data-proof-panel]') : null
+      const focusTarget = field || proof || card
+      focusTarget?.scrollIntoView({ block: 'center' })
+      if (target.status === 'WAIVED') toast({ title: 'الفاتورة معفاة', description: target.invoiceNo })
+      if (target.status === 'PAID') toast({ title: 'الفاتورة مسددة', description: target.invoiceNo })
+      field?.focus({ preventScroll: true })
+      if (campusCounter) proof?.focus({ preventScroll: true })
+      return
     }
-  }, [initialInvoiceNo, autoOpenedInvoiceNo, loading, payments, payConfig, toast, trainerPaymentClosed])
+    const firstEnabled = preferredPaymentMethodId(payConfig?.methods)
+    if (firstEnabled) setMethod(firstEnabled)
+    setPayTarget(target)
+  }, [campusCounter, initialInvoiceNo, autoOpenedInvoiceNo, loading, payments, payConfig, toast, trainerPaymentClosed])
 
   const approvedInitialRemaining = (plan: TuitionPlan) =>
     plan.appealStatus === 'APPROVED' && plan.approvedInitialAmount !== null && plan.paidTuition < plan.approvedInitialAmount
       ? Math.max(0, Math.round((plan.approvedInitialAmount - plan.paidTuition) * 100) / 100)
       : 0
+
+  const clearFinanceRecovery = (admissionId: string) => setFinanceRecovery(previous => {
+    const next = { ...previous }
+    delete next[admissionId]
+    return next
+  })
 
   const submitInstallmentAppeal = async (plan: TuitionPlan) => {
     if (!plan.canRequestInstallmentAppeal) {
@@ -342,25 +441,43 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
       return
     }
     const amount = Number(appealAmount || 0)
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast({ title: 'أدخل مبلغاً صحيحاً', description: 'حدد الدفعة التي تستطيع دفعها الآن.', variant: 'destructive' })
       return
     }
+    if (financeInFlight.current) return
+    if (campusCounter && !window.confirm(`تأكيد إرسال التماس التقسيط للطلب ${plan.reference} — دفعة مقترحة ${amount}$؟`)) return
+    financeInFlight.current = true
     setAppealBusy(true)
+    const draft = { kind: 'appeal' as const, amount, reason: appealReason, schedule: appealSchedule }
     try {
       await api('/api/tuition-appeals', {
+        retry: false,
         method: 'POST',
         body: JSON.stringify({ admissionId: plan.admissionId, requestedInitialAmount: amount, reason: appealReason, proposedSchedule: appealSchedule }),
       })
       toast({ title: 'تم إرسال الالتماس', description: 'سيظهر القرار بعد مراجعة الإدارة.' })
+      clearFinanceRecovery(plan.admissionId)
       setAppealPlanId(null)
       setAppealAmount('')
       setAppealReason('')
       setAppealSchedule('')
       load()
     } catch (e: any) {
-      toast({ title: 'تعذر إرسال الالتماس', description: e.message, variant: 'destructive' })
+      const { snapshot } = await load()
+      const current = snapshot?.tuitionPlans.find(p => p.admissionId === plan.admissionId)
+      // A different tab can commit before this POST ever reaches the server.
+      // Finding a record (even with the same values) is not proof of our POST.
+      let existing: ExistingAppeal | null = null
+      if (current?.appealId) {
+        const params = new URLSearchParams({ admissionId: plan.admissionId, appealId: current.appealId })
+        const result = await api<{ appeal: ExistingAppeal }>(`/api/tuition-appeals?${params}`, { retry: false }).catch(() => null)
+        if (result?.appeal?.id === current.appealId) existing = result.appeal
+      }
+      setFinanceRecovery(prev => ({ ...prev, [plan.admissionId]: { ...draft, existing } }))
+      toast({ title: 'تعذر تأكيد إرسال الالتماس', description: current?.appealId ? 'يوجد التماس في السجل، لكن لم يثبت أنه طلبك من هذه الصفحة. مسودتك محفوظة هنا.' : e.message, variant: 'destructive' })
     } finally {
+      financeInFlight.current = false
       setAppealBusy(false)
     }
   }
@@ -374,23 +491,33 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
     }
     const initialDue = approvedInitialRemaining(plan)
     const amount = initialDue > 0 ? initialDue : Number(partialAmount[plan.admissionId] || 0)
-    if (!amount || amount <= 0) {
+    if (!Number.isFinite(amount) || amount <= 0) {
       toast({ title: 'أدخل مبلغ الدفعة', description: 'يمكنك دفع أي مبلغ متوفر لديك ضمن المتبقي بعد تفعيل التسجيل.', variant: 'destructive' })
       return
     }
+    if (financeInFlight.current) return
+    if (campusCounter && !window.confirm(`تأكيد إنشاء فاتورة دفعة للطلب ${plan.reference} بمبلغ ${amount}$؟ لا يتم خصم أي مبلغ.`)) return
+    financeInFlight.current = true
     setAppealBusy(true)
     try {
       const r = await api<{ payment: Payment }>('/api/payments/installment', {
+        retry: false,
         method: 'POST',
         body: JSON.stringify({ admissionId: plan.admissionId, amount }),
       })
       toast({ title: 'تم إنشاء فاتورة دفعة جزئية', description: `يمكنك الآن دفع ${amount}$ من الفواتير.` })
+      clearFinanceRecovery(plan.admissionId)
       setPartialAmount((prev) => ({ ...prev, [plan.admissionId]: '' }))
       load()
       if (r.payment) setPayTarget(r.payment)
     } catch (e: any) {
-      toast({ title: 'تعذر إنشاء الدفعة', description: e.message, variant: 'destructive' })
+      const { snapshot } = await load()
+      const current = snapshot?.payments.filter(p => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT')
+      // Do not clear the entered amount or open another invoice on an ambiguous response.
+      setFinanceRecovery(prev => ({ ...prev, [plan.admissionId]: { kind: 'invoice', amount } }))
+      toast({ title: 'تعذر تأكيد إنشاء الدفعة', description: current?.length ? 'توجد فاتورة محفوظة في السجل، لكن لم يثبت أنها الدفعة المطلوبة من هذه الصفحة. مسودتك محفوظة هنا.' : e.message, variant: 'destructive' })
     } finally {
+      financeInFlight.current = false
       setAppealBusy(false)
     }
   }
@@ -412,7 +539,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
 
   const uploadPaymentProof = async (payment: Payment, file?: File | null) => {
     if (!file) return
-    const declaredAmount = Number(transferAmounts[payment.id] || payment.amount || 0)
+    if (proofInFlight.current) return
+    const declaredAmount = Number(transferAmounts[payment.id] ?? payment.amount ?? 0)
     if (!Number.isFinite(declaredAmount) || declaredAmount <= 0) {
       toast({ title: 'أدخل مبلغ التحويل', description: 'قيمة المبلغ المحوّل يجب أن تكون أكبر من صفر.', variant: 'destructive' })
       return
@@ -421,8 +549,13 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
       toast({ title: 'الملف كبير جداً', description: 'حجم إثبات الدفع يجب ألا يتجاوز 8MB.', variant: 'destructive' })
       return
     }
+    proofInFlight.current = true
     setUploadingProof(payment.id)
+    let checksum: string | null = null
     try {
+      if (campusCounter && globalThis.crypto?.subtle) {
+        checksum = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())), byte => byte.toString(16).padStart(2, '0')).join('')
+      }
       const form = new FormData()
       form.set('paymentId', payment.id)
       form.set('proofType', payment.method === 'USDT' ? 'USDT_RECEIPT' : 'TRANSFER_RECEIPT')
@@ -436,11 +569,22 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data?.error || 'تعذر رفع إثبات الدفع')
+      if (!data?.ok || data.proof?.paymentId !== payment.id) throw new Error('تعذر تأكيد حفظ الإثبات')
+      setProofDrafts(prev => { const next = { ...prev }; delete next[payment.id]; return next })
       toast({ title: data?.duplicate ? 'الإثبات مرفوع سابقاً' : 'تم رفع إثبات الدفع', description: 'سيظهر للإدارة داخل نفس الفاتورة للمراجعة.' })
       load()
     } catch (e: any) {
-      toast({ title: 'تعذر رفع إثبات الدفع', description: e.message, variant: 'destructive' })
+      const { snapshot } = await load()
+      const current = snapshot?.payments.find(row => row.id === payment.id)
+      const recovered = checksum && current?.proofs?.some(proof => proof.checksum === checksum && proof.declaredAmountCents === Math.round(declaredAmount * 100))
+      if (recovered) {
+        setProofDrafts(prev => { const next = { ...prev }; delete next[payment.id]; return next })
+        toast({ title: 'تم العثور على الإثبات المحفوظ', description: 'راجع حالته في نفس الفاتورة. لا تكرر التحويل.' })
+      } else {
+        toast({ title: 'تعذر تأكيد حفظ إثبات الدفع', description: e.message, variant: 'destructive' })
+      }
     } finally {
+      proofInFlight.current = false
       setUploadingProof(null)
     }
   }
@@ -496,6 +640,10 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
   const pay = async () => {
     if (!payTarget) return
     const selectedMethod = payConfig?.methods?.find((m) => m.id === method)
+    if (campusCounter && !selectedMethod) {
+      toast({ title: 'تعذّر التحقق من طريقة الدفع. أعد فتح الفاتورة أو راجع المالية.', variant: 'destructive' })
+      return
+    }
     if (selectedMethod && !selectedMethod.enabled) {
       toast({ title: 'طريقة الدفع غير متاحة حالياً', description: selectedMethod.reason || 'اختر وسيلة أخرى أو راجع الإدارة.', variant: 'destructive' })
       return
@@ -539,15 +687,32 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
 
   if (loading) return <div className='flex h-40 items-center justify-center'><Loader2 className='h-8 w-8 animate-spin text-[#c9a227]' /></div>
 
+  if (effectivePlan && !tuitionPlans.some(plan => plan.admissionId === effectivePlan)) {
+    return <div role="status" className="space-y-3 rounded-xl bg-white p-4">
+      <p>تعذّر فتح خطة هذا الطلب من حسابك. أعد المحاولة أو راجع مكتب المالية.</p>
+      <Button onClick={() => { setLoading(true); void load() }}>إعادة المحاولة</Button>
+    </div>
+  }
+
+  if (initialInvoiceNo && !payments.some(p => p.invoiceNo === initialInvoiceNo)) {
+    return <div role="alert" className="space-y-3 rounded-xl bg-white p-4">
+      <p>الفاتورة المحددة غير متاحة ضمن حسابك الحالي؛ تحقّق من رقم الفاتورة أو راجع مكتب المالية.</p>
+      <Button onClick={() => { setLoading(true); void load() }}>إعادة المحاولة</Button>
+    </div>
+  }
+
   const approvedPlanIds = new Set(tuitionPlans.filter((p) => p.appealStatus === 'APPROVED').map((p) => p.admissionId))
   const paymentHasActiveWaiver = (p: Payment) => ['REQUESTED', 'VERIFIED'].includes(String(p.waiverStatus || '')) || (p.waiverCodes || []).some((code) => ['ISSUED', 'VERIFIED'].includes(String(code.status || '')))
-  const tuitionRemainingDue = tuitionPlans.filter((p) => p.appealStatus === 'APPROVED' && p.totalTuition > 0).reduce((s, p) => s + p.remainingTuition, 0)
+  const approvedPlansWithTuition = tuitionPlans.filter((p) => p.appealStatus === 'APPROVED' && p.totalTuition > 0)
   const invoiceDueOutsideApprovedPlans = payments
     .filter((p) => p.status === 'UNPAID')
     .filter((p) => paymentHasActiveWaiver(p) || !(p.admissionId && approvedPlanIds.has(p.admissionId) && ['TUITION', 'TUITION_INSTALLMENT'].includes(p.purpose)))
-    .reduce((s, p) => s + p.amount, 0)
-  const totalDue = Math.round((invoiceDueOutsideApprovedPlans + tuitionRemainingDue) * 100) / 100
-  const totalPaid = payments.filter((p) => p.status === 'PAID').reduce((s, p) => s + p.amount, 0)
+  const paidInvoices = payments.filter((p) => p.status === 'PAID')
+  // A zero subtotal can use a currency only when every invoice in this
+  // scoped snapshot has that same verified code. Empty, mixed and unknown
+  // records cannot establish a currency for the zero.
+  const invoiceCurrencies = new Set(payments.map(p => paymentCurrency(p.currency)))
+  const emptyInvoiceCurrency = invoiceCurrencies.size === 1 ? invoiceCurrencies.values().next().value ?? null : null
   const displayPayments = [...payments]
     .filter((p) => paymentHasActiveWaiver(p) || !(p.status === 'UNPAID' && p.admissionId && approvedPlanIds.has(p.admissionId) && p.purpose === 'TUITION'))
     .sort((a, b) => new Date(b.paidAt || b.createdAt).getTime() - new Date(a.paidAt || a.createdAt).getTime())
@@ -555,13 +720,15 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
 
   return (
     <div className='space-y-4'>
-      {!trainerRequestId && <ScholarshipCampaignsCard />}
+      {effectivePlan && <h2 className="font-bold">خطة الرسوم · {tuitionPlans[0].program} · {tuitionPlans[0].reference}</h2>}
+      {!trainerRequestId && !effectivePlan && <ScholarshipCampaignsCard />}
       <div className='grid grid-cols-2 gap-3 sm:grid-cols-3'>
-        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalDue} /></p><p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
-        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'><Money value={totalPaid} /></p><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
+        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-amber-100 p-2.5 text-amber-600'><Clock3 className='h-5 w-5' /></span><div className='min-w-0'>{(invoiceDueOutsideApprovedPlans.length > 0 || approvedPlansWithTuition.length === 0) && <PaymentCurrencyTotals rows={invoiceDueOutsideApprovedPlans} emptyCurrency={emptyInvoiceCurrency} />}{approvedPlansWithTuition.map(plan => <p key={plan.admissionId} className='break-words text-xs font-bold text-slate-600'>متبقي خطة الرسوم — {plan.program}: <PaymentAmount value={plan.remainingTuition} /></p>)}<p className='text-[10px] font-bold text-slate-500'>مستحق السداد</p></div></CardContent></Card>
+        <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-emerald-100 p-2.5 text-emerald-600'><Wallet className='h-5 w-5' /></span><div className='min-w-0'><PaymentCurrencyTotals rows={paidInvoices} emptyCurrency={emptyInvoiceCurrency} /><p className='text-[10px] font-bold text-slate-500'>إجمالي المسدد</p></div></CardContent></Card>
         <Card className='border-[#0f2b46]/10'><CardContent className='flex items-center gap-3 p-4'><span className='rounded-xl bg-[#f7edd0] p-2.5 text-[#a8841a]'><ReceiptText className='h-5 w-5' /></span><div><p className='text-lg font-black text-[#0f2b46]'>{displayPayments.length}</p><p className='text-[10px] font-bold text-slate-500'>عدد الفواتير</p></div></CardContent></Card>
       </div>
 
+      {!trainerRequestId&&studentRefund?.scope===refundScope&&<StudentRefundHistoryCard history={studentRefund.history}/>}
       {tuitionPlans.some((p) => p.totalTuition > 0) && (
         <div className='rounded-2xl border border-[#c9a227]/30 bg-[#fffaf0] p-4 text-xs font-bold leading-6 text-[#0f2b46]'>
           <p className='font-black text-[#a8841a]'>قواعد فتح الاختبارات حسب السداد</p>
@@ -571,6 +738,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
 
       {plansWithBalance.map((plan) => {
         const initialDue = approvedInitialRemaining(plan)
+        const recovery = financeRecovery[plan.admissionId]
         const pendingInstallmentInvoice = payments.find((p) => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT')
         return (
           <Card key={plan.admissionId} className='border-blue-100 bg-blue-50/40'>
@@ -588,12 +756,43 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                 <div className='rounded-xl bg-white p-3 text-xs font-bold text-slate-600'>فتح امتحان الفصل الأول: يلزم <Money value={plan.halfRequired} /> {plan.firstSemesterAllowed ? <span className='text-emerald-700'>— مستوفى</span> : <span className='text-amber-700'>— غير مستوفى</span>}</div>
                 <div className='rounded-xl bg-white p-3 text-xs font-bold text-slate-600'>فتح امتحان الفصل الثاني: يلزم <Money value={plan.finalRequired} /> {plan.secondSemesterAllowed ? <span className='text-emerald-700'>— مستوفى</span> : <span className='text-amber-700'>— غير مستوفى</span>}</div>
               </div>
+              {recovery && (
+                <div role='status' data-finance-recovery={recovery.kind} className='mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold text-amber-900'>
+                  <p>لم نتمكن من إثبات نتيجة الإرسال من هذه الصفحة. لا تُعد الإرسال قبل مراجعة السجل الرسمي.</p>
+                  <p>مسودتك في هذه الصفحة: <Money value={recovery.amount} /></p>
+                  {recovery.kind === 'appeal' ? (
+                    <>
+                      {recovery.reason && <p className='break-words'>سبب المسودة: {recovery.reason}</p>}
+                      {recovery.schedule && <p className='break-words'>جدول المسودة: {recovery.schedule}</p>}
+                      {recovery.existing && recovery.existing.id === plan.appealId ? (
+                        <div className='space-y-1 border-t border-amber-200 pt-2'>
+                          <p>مبلغ الالتماس الموجود في السجل: <Money value={recovery.existing.requestedInitialAmount} /></p>
+                          {recovery.existing.reason && <p className='break-words'>سبب الالتماس الموجود: {recovery.existing.reason}</p>}
+                          {recovery.existing.proposedSchedule && <p className='break-words'>جدول الالتماس الموجود: {recovery.existing.proposedSchedule}</p>}
+                        </div>
+                      ) : plan.appealId ? <p>يوجد التماس رسمي؛ لم نتمكن من قراءة تفاصيله المطابقة.</p> : <p>لا يظهر التماس حالي في السجل.</p>}
+                    </>
+                  ) : (
+                    payments.filter(p => p.admissionId === plan.admissionId && p.status === 'UNPAID' && p.purpose === 'TUITION_INSTALLMENT').map(p => (
+                      <p key={p.id}>فاتورة موجودة في السجل: {p.invoiceNo} — <PaymentAmount value={p.amount} currency={p.currency} /></p>
+                    ))
+                  )}
+                  <Button variant='outline' size='sm' onClick={() => {
+                    clearFinanceRecovery(plan.admissionId)
+                    if (recovery.kind === 'appeal' && appealPlanId === plan.admissionId) {
+                      setAppealPlanId(null); setAppealAmount(''); setAppealReason(''); setAppealSchedule('')
+                    } else if (recovery.kind === 'invoice') {
+                      setPartialAmount(prev => ({ ...prev, [plan.admissionId]: '' }))
+                    }
+                  }}>تجاهل المسودة بعد المراجعة</Button>
+                </div>
+              )}
               {plan.appealStatus === 'APPROVED' ? (
                 <div className='mt-3 rounded-xl border border-emerald-100 bg-white p-3'>
                   {pendingInstallmentInvoice ? (
                     <div className='space-y-3'>
                       <p className='text-xs font-black leading-6 text-emerald-800'>
-                        توجد فاتورة دفعة جزئية قيد السداد بقيمة <Money value={pendingInstallmentInvoice.amount} />. تم إيقاف إنشاء فاتورة جديدة حتى تؤكد الإدارة هذه الفاتورة أو يتم سدادها.
+                        توجد فاتورة دفعة جزئية قيد السداد بقيمة <PaymentAmount value={pendingInstallmentInvoice.amount} currency={pendingInstallmentInvoice.currency} />. تم إيقاف إنشاء فاتورة جديدة حتى تؤكد الإدارة هذه الفاتورة أو يتم سدادها.
                       </p>
                       <Button onClick={() => openPaymentDialog(pendingInstallmentInvoice)} className='w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]'>
                         <CreditCard className='ml-2 h-4 w-4' /> متابعة دفع الفاتورة الحالية
@@ -657,14 +856,17 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
         <Card className='border-[#0f2b46]/10'><CardContent className='p-10 text-center text-sm text-slate-400'>لا توجد فواتير بعد</CardContent></Card>
       ) : (
         <div className='space-y-3'>
-          {displayPayments.map((p) => (
+          {displayPayments.map((p) => {
+            const review = paymentProofView(p)
+            const selectedProof = campusCounter && p.invoiceNo === initialInvoiceNo
+            return (
             <Card key={p.id} data-waiver-invoice={p.invoiceNo} className={`border ${p.status === 'PAID' ? 'border-emerald-100 bg-emerald-50/30' : 'border-amber-200 bg-amber-50/30'}`}>
               <CardContent className='grid gap-3 p-4 sm:flex sm:flex-wrap sm:items-center sm:justify-between'>
                 <div className='min-w-0 w-full sm:flex-1'>
                   <div className='flex flex-wrap items-center gap-2'>
                     <span className='rounded-md bg-[#0f2b46] px-2 py-0.5 font-mono text-[10px] font-bold text-[#e0b83a]' dir='ltr'>{p.invoiceNo}</span>
                     <h4 className='text-sm font-black text-[#0f2b46]'>{p.description}</h4>
-                    {p.status === 'PAID' ? <Badge className='bg-emerald-100 text-emerald-700 hover:bg-emerald-100'><CheckCircle2 className='ml-1 h-3 w-3' /> مسددة</Badge> : p.status === 'WAIVED' ? <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة</Badge> : <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> بانتظار السداد</Badge>}
+                    {p.status === 'PAID' ? <Badge className='bg-emerald-100 text-emerald-700 hover:bg-emerald-100'><CheckCircle2 className='ml-1 h-3 w-3' /> مسددة</Badge> : p.status === 'WAIVED' ? <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة</Badge> : <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> {review && review.status !== 'REJECTED' ? 'لم يُعتمد السداد بعد' : 'بانتظار السداد'}</Badge>}
                   </div>
                   <p className='mt-1 text-[11px] text-slate-500'>{PURPOSE_LABEL[p.purpose] || p.purpose}{p.reference ? ` — طلب ${p.reference}` : ''}{p.method ? ` — عبر ${METHOD_LABEL[p.method] || p.method}` : ''}{p.receiptNo ? ` — إيصال ${p.receiptNo}` : ''}</p>
                   {trainerRequestId && (p.waivedAmount || 0) > 0 && <p className='mt-1 text-xs font-bold text-blue-800'>إعفاء هذه الفاتورة: <Money value={p.waivedAmount || 0} /> · المتبقي: <Money value={p.status === 'UNPAID' ? p.amount : 0} /></p>}
@@ -686,11 +888,22 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                     </div>
                   )}
                   {!trainerPaymentClosed && p.status === 'UNPAID' && ['DIRECT_PAYMENT', 'BANK_TRANSFER', 'USDT', 'CASH'].includes(String(p.method || '').toUpperCase()) && (
-                    <div className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900'>
+                    <div
+                      data-proof-panel
+                      tabIndex={selectedProof ? -1 : undefined}
+                      role={selectedProof ? 'group' : undefined}
+                      aria-label={selectedProof ? `إثبات الدفع للفاتورة ${p.invoiceNo} · ${p.description}` : undefined}
+                      className='mt-3 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-[11px] font-bold text-emerald-900 focus:outline-2 focus:outline-emerald-700'
+                    >
                       <div className='flex flex-wrap items-center justify-between gap-2'>
                         <span>إثباتات الدفع المرفوعة: {p.proofs?.length || 0}</span>
-                        {p.proofs?.[0] ? <Badge className='bg-white text-emerald-700 hover:bg-white'>{p.proofs[0].status === 'PENDING' ? 'قيد مراجعة الإدارة' : p.proofs[0].status}</Badge> : null}
+                        {p.proofs?.[0] ? <Badge className='bg-white text-emerald-700 hover:bg-white'>{review?.label || p.proofs[0].status}</Badge> : null}
                       </div>
+                      {review && <p className='mt-1'>{review.detail}</p>}
+                      {review?.status === 'REJECTED' && p.proofs?.[0]?.adminNote &&
+                        <p className='mt-1 break-words text-rose-800'>سبب الرفض · {p.proofs[0].adminNote}</p>}
+                      {campusCounter && !review && ['DIRECT_PAYMENT', 'USDT'].includes(p.method || '') &&
+                        <Button type='button' variant='outline' onClick={() => { setMethod(p.method === 'USDT' ? 'USDT' : 'DIRECT_PAYMENT'); setPayTarget(p) }}>عرض تعليمات الدفع</Button>}
                       {p.proofs?.[0] ? (
                         <div className='mt-1 space-y-1 text-emerald-800'>
                           <p>آخر ملف: {p.proofs[0].fileName}</p>
@@ -713,14 +926,22 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                         <Input
                           type='file'
                           accept='image/jpeg,image/png,image/webp,image/heic,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain'
-                          disabled={uploadingProof === p.id}
+                          disabled={uploadingProof !== null}
                           onChange={(event) => {
                             const file = event.currentTarget.files?.[0]
                             event.currentTarget.value = ''
-                            uploadPaymentProof(p, file)
+                            if (campusCounter) {
+                              if (file) setProofDrafts(prev => ({ ...prev, [p.id]: file }))
+                            } else void uploadPaymentProof(p, file)
                           }}
                           className='bg-white text-[11px]'
                         />
+                        {campusCounter && proofDrafts[p.id] && <div className='rounded-lg border bg-white p-2'>
+                          <p className='break-all'>الملف المحدد: {proofDrafts[p.id].name} · الفاتورة {p.invoiceNo}</p>
+                          <p>المبلغ المحوّل: {transferAmounts[p.id] ?? String(p.amount)}$</p>
+                          <Button type='button' size='sm' disabled={uploadingProof !== null} onClick={() => void uploadPaymentProof(p, proofDrafts[p.id])}>تأكيد وإرسال الإثبات</Button>
+                          <Button type='button' size='sm' variant='outline' disabled={uploadingProof !== null} onClick={() => setProofDrafts(prev => { const next = { ...prev }; delete next[p.id]; return next })}>إلغاء الإثبات</Button>
+                        </div>}
                         {uploadingProof === p.id ? <p className='mt-1 flex items-center gap-1 text-emerald-700'><Loader2 className='h-3 w-3 animate-spin' /> جاري رفع إثبات الدفع...</p> : null}
                       </div>
                     </div>
@@ -743,7 +964,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                   )}
                 </div>
                 <div className='flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end'>
-                  <span className='text-lg font-black text-[#0f2b46]'><Money value={p.amount} /></span>
+                  <span className='text-lg font-black text-[#0f2b46]'><PaymentAmount value={p.amount} currency={p.currency} /></span>
                   <Button type='button' size='sm' variant='outline' disabled={pdfBusy === p.id} onClick={() => openInvoicePdf(p)} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
                     {pdfBusy === p.id ? <Loader2 className='ml-1 h-3.5 w-3.5 animate-spin' /> : <FileText className='ml-1 h-3.5 w-3.5' />}
                     PDF
@@ -754,6 +975,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                     <Badge className='bg-blue-100 text-blue-700 hover:bg-blue-100'><CheckCircle2 className='ml-1 h-3 w-3' /> معفاة من الإدارة</Badge>
                   ) : trainerPaymentClosed ? (
                     <Badge variant='outline'>الطلب مغلق</Badge>
+                  ) : review ? (
+                    <Badge variant='outline'>{review.label}</Badge>
                   ) : p.method === 'DIRECT_PAYMENT' ? (
                     <Badge className='bg-amber-100 text-amber-700 hover:bg-amber-100'><Clock3 className='ml-1 h-3 w-3' /> بانتظار تأكيد الإدارة</Badge>
                   ) : p.method === 'USDT' ? (
@@ -764,7 +987,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                 </div>
               </CardContent>
             </Card>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -773,7 +997,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
           <DialogHeader>
             <DialogTitle className='flex items-center justify-between gap-2 font-black text-[#0f2b46]'>
               <span className='flex items-center gap-2'><Banknote className='h-5 w-5 text-[#c9a227]' /> إتمام الدفع</span>
-              <Badge className={['DIRECT_PAYMENT', 'USDT'].includes(method) || payMode === 'LIVE' ? 'bg-emerald-100 text-emerald-700' : payConfig?.sandboxAllowed ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}>{['DIRECT_PAYMENT', 'USDT'].includes(method) ? 'دفع يدوي فعال' : payMode === 'LIVE' ? 'دفع حقيقي' : payConfig?.sandboxAllowed ? 'تجريبي' : 'غير مفعل'}</Badge>
+              <Badge className={['DIRECT_PAYMENT', 'USDT'].includes(method) || payMode === 'LIVE' ? 'bg-emerald-100 text-emerald-700' : payConfig?.sandboxAllowed ? 'bg-amber-100 text-amber-700' : 'bg-red-100 text-red-700'}>{campusCounter && !payConfig?.methods?.some(m => m.id === method && m.enabled) ? 'غير متاح' : ['DIRECT_PAYMENT', 'USDT'].includes(method) ? 'دفع يدوي فعال' : payMode === 'LIVE' ? 'دفع حقيقي' : payConfig?.sandboxAllowed ? 'تجريبي' : 'غير مفعل'}</Badge>
             </DialogTitle>
             <DialogDescription>{payTarget?.description} — المبلغ <strong className='text-[#a8841a]'>{payTarget?.amount}$</strong></DialogDescription>
           </DialogHeader>
@@ -783,7 +1007,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
               <Select value={method} onValueChange={setMethod}>
                 <SelectTrigger className='w-full'><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {(visiblePaymentMethods(payConfig?.methods).length ? visiblePaymentMethods(payConfig?.methods) : [{ id: 'DIRECT_PAYMENT', label: 'دفع مباشر — تواصل مع الإدارة', enabled: true, configured: true, kind: 'manual' as const }]).map((m) => (
+                  {(visiblePaymentMethods(payConfig?.methods).length || campusCounter ? visiblePaymentMethods(payConfig?.methods) : [{ id: 'DIRECT_PAYMENT', label: 'دفع مباشر — تواصل مع الإدارة', enabled: true, configured: true, kind: 'manual' as const }]).map((m) => (
                     <SelectItem key={m.id} value={m.id} disabled={!m.enabled}>
                       <span className='flex w-full items-center justify-between gap-2'>
                         <span>{m.label}</span>
@@ -874,7 +1098,8 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
                 {payConfig.usdt.instructions && <p className='text-blue-800'>{payConfig.usdt.instructions}</p>}
               </div>
             )}
-            <Button onClick={pay} disabled={paying} className='w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]'>
+            {campusCounter && !payConfig?.methods?.length && <p role="status">لم تتوفر تعليمات دفع مفعّلة. أعد فتح الفاتورة أو راجع المالية.</p>}
+            <Button onClick={pay} disabled={paying || (campusCounter && !payConfig?.methods?.some(m => m.id === method && m.enabled))} className='w-full bg-[#c9a227] font-extrabold text-[#0f2b46] hover:bg-[#e0b83a]'>
               {paying ? <Loader2 className='ml-2 h-4 w-4 animate-spin' /> : <Landmark className='ml-2 h-4 w-4' />}
               {method === 'DIRECT_PAYMENT' ? 'اختيار الدفع المباشر وإبلاغ الإدارة' : method === 'USDT' ? 'تسجيل اختيار USDT وإبلاغ الإدارة' : `ادفع ${payTarget?.amount}$ الآن`}
             </Button>
@@ -885,7 +1110,7 @@ export function PaymentsTab({ requestedInvoice, trainerRequestId, trainerPayment
       <Dialog open={!!receipt} onOpenChange={(v) => !v && setReceipt(null)}>
         <DialogContent className='max-w-md' dir='rtl'>
           <DialogHeader><DialogTitle className='flex items-center gap-2 font-black text-[#0f2b46]'><ReceiptText className='h-5 w-5 text-emerald-600' /> إيصال دفع</DialogTitle></DialogHeader>
-          {receipt && <div className='space-y-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-4 text-sm'><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>رقم الإيصال</span><span className='font-mono font-black text-[#0f2b46]' dir='ltr'>{receipt.payment.receiptNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>الفاتورة</span><span dir='ltr'>{receipt.payment.invoiceNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>المبلغ</span><span className='font-black text-emerald-700'><Money value={receipt.payment.amount} /></span></div><Button type='button' variant='outline' disabled={pdfBusy === receipt.payment.id} onClick={() => openInvoicePdf(receipt.payment)} className='w-full border-emerald-200 font-bold text-emerald-700'>{pdfBusy === receipt.payment.id ? <Loader2 className='ml-1.5 h-4 w-4 animate-spin' /> : <Printer className='ml-1.5 h-4 w-4' />} طباعة / حفظ PDF</Button></div>}
+          {receipt && <div className='space-y-3 rounded-xl border border-emerald-100 bg-emerald-50/40 p-4 text-sm'><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>رقم الإيصال</span><span className='font-mono font-black text-[#0f2b46]' dir='ltr'>{receipt.payment.receiptNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>الفاتورة</span><span dir='ltr'>{receipt.payment.invoiceNo}</span></div><div className='flex items-center justify-between'><span className='font-bold text-slate-500'>المبلغ</span><span className='font-black text-emerald-700'><PaymentAmount value={receipt.payment.amount} currency={receipt.payment.currency} /></span></div><Button type='button' variant='outline' disabled={pdfBusy === receipt.payment.id} onClick={() => openInvoicePdf(receipt.payment)} className='w-full border-emerald-200 font-bold text-emerald-700'>{pdfBusy === receipt.payment.id ? <Loader2 className='ml-1.5 h-4 w-4 animate-spin' /> : <Printer className='ml-1.5 h-4 w-4' />} طباعة / حفظ PDF</Button></div>}
         </DialogContent>
       </Dialog>
     </div>
@@ -930,14 +1155,46 @@ interface TranscriptData {
 }
 
 export function TranscriptTab() {
-  const { toast } = useToast()
   const [data, setData] = useState<TranscriptData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
   const [pdfBusy, setPdfBusy] = useState<string | null>(null)
+  const [pdfFailure,setPdfFailure]=useState<{enrollmentId:string;message:string}|null>(null)
+  async function openTranscriptPdf(programId:string,enrollmentId:string){
+    setPdfBusy(enrollmentId)
+    setPdfFailure(null)
+    const showError=(message:string)=>setPdfFailure({enrollmentId,message})
+    try{
+      await openAuthenticatedPdf(`/api/pdf/transcript?programId=${encodeURIComponent(programId)}&enrollmentId=${encodeURIComponent(enrollmentId)}`,`AACT-TRANSCRIPT-${enrollmentId}.pdf`,showError)
+    }catch{
+      // A popup can be refused before the PDF request starts. Keep the
+      // error visible in the actual transcript frame, not only a toast.
+      showError('تعذر فتح ملف PDF. أعد المحاولة.')
+    }finally{setPdfBusy(null)}
+  }
   useEffect(() => {
-    api<TranscriptData>('/api/transcript').then((d) => setData(d)).catch(() => setData(null)).finally(() => setLoading(false))
+    const controller = new AbortController()
+    const params = new URLSearchParams(window.location.search)
+    const scope = parseOptionalProgramScope(params)
+    const enrollment = parseOptionalRecordScope(params,'enrollmentId')
+    const query=new URLSearchParams()
+    if(scope.kind==='program')query.set('programId',scope.programId)
+    if(enrollment.kind==='record')query.set('enrollmentId',enrollment.id)
+    const endpoint = '/api/transcript' + (query.size?'?'+query.toString():'')
+    const load = scope.kind === 'invalid'||enrollment.kind==='invalid'
+      ? Promise.reject(new Error('Invalid programme scope'))
+      : api<TranscriptData>(endpoint, { signal: controller.signal })
+    load.then(d => {
+      if (!controller.signal.aborted) setData(d)
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true)
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false)
+    })
+    return () => controller.abort()
   }, [])
   if (loading) return <div className='flex h-40 items-center justify-center'><Loader2 className='h-8 w-8 animate-spin text-[#c9a227]' /></div>
+  if (failed) return <p role="status" className="p-6 text-sm">تعذّر فتح السجل الأكاديمي للنطاق المطلوب. ارجع للخدمة واختر البرنامج من جديد.</p>
   return (
     <Card className='border-[#0f2b46]/10 bg-white'>
       <CardContent className='p-6'>
@@ -955,27 +1212,32 @@ export function TranscriptTab() {
           <p className='p-8 text-center text-sm text-slate-400'>لا توجد برامج مكتملة في السجل بعد</p>
         ) : (
           <div className='mt-4 grid gap-4'>
-            {data.programs.map((p, i) => (
-              <div key={p.enrollmentId || p.id || i} className='rounded-2xl border border-slate-100 bg-slate-50 p-4'>
+            {data.programs.map((p, i) => {
+              const grade=transcriptGradeFromRecord(p)
+              return <div key={p.enrollmentId || p.id || i} className='rounded-2xl border border-slate-100 bg-slate-50 p-4'>
                 <div className='flex flex-wrap items-start justify-between gap-2'>
                   <div>
                     <p className='font-black text-[#0f2b46]'>{p.title || p.programTitle || 'برنامج'}</p>
                     <p className='mt-1 text-[11px] font-bold text-slate-500'>الحالة: {p.status || '—'}{p.certificateNo ? ` — شهادة ${p.certificateNo}` : ''}</p>
                   </div>
                   <div className='flex flex-wrap items-center gap-2'>
-                    {p.enrollmentId ? (
-                      <Button type='button' size='sm' variant='outline' disabled={pdfBusy === p.enrollmentId} onClick={async () => { setPdfBusy(p.enrollmentId); await openAuthenticatedPdf(`/api/pdf/transcript?enrollmentId=${encodeURIComponent(p.enrollmentId)}`, `AACT-TRANSCRIPT-${p.enrollmentId}.pdf`, (message) => toast({ title: 'تعذر فتح PDF السجل الأكاديمي', description: message, variant: 'destructive' })); setPdfBusy(null) }} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
+                    {p.enrollmentId && p.programId ? (
+                      <Button type='button' size='sm' variant='outline' disabled={pdfBusy!==null} onClick={()=>void openTranscriptPdf(p.programId,p.enrollmentId)} className='border-[#c9a227]/40 font-bold text-[#a8841a]'>
                         {pdfBusy === p.enrollmentId ? <Loader2 className='ml-1 h-3.5 w-3.5 animate-spin' /> : <FileText className='ml-1 h-3.5 w-3.5' />}
                         PDF
                       </Button>
                     ) : null}
-                    <Badge className={p.gradebook?.score != null || p.finalScore != null ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
-                      الدرجة النهائية: {p.gradebook?.score != null ? `${p.gradebook.score}%` : p.finalScore != null ? `${p.finalScore}%` : 'قيد الاكتمال'}
+                    <Badge className={grade.score !== null ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'bg-amber-100 text-amber-700 hover:bg-amber-100'}>
+                      الدرجة النهائية: {grade.score !== null ? `${grade.score}%` : grade.status==='unavailable' ? 'تعذّر التحقق' : 'قيد الاكتمال'}
                     </Badge>
                   </div>
                 </div>
+                {pdfFailure&&pdfFailure.enrollmentId===p.enrollmentId&&<div role='alert' className='mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800'>
+                  <p className='font-bold'>تعذر فتح PDF السجل الأكاديمي</p>
+                  <p>{pdfFailure.message}</p>
+                </div>}
               </div>
-            ))}
+            })}
           </div>
         )}
       </CardContent>

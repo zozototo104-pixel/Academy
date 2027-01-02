@@ -6,6 +6,9 @@ import { academicProfileFromRules, buildAcademicProgramProfile } from '@/lib/pro
 import { enforceDatabaseApiRateLimit } from '@/lib/rate-limit'
 import { certificateCredentialUrl, certificateVerificationUrl } from '@/lib/w3c/certificate-credential'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
+import { resolveCertificateProgramBinding, type CertificateProgramBinding } from '@/lib/certificate-program-binding'
+import { hasAgencyApplication, readAgencyCertificateOwner } from '@/lib/agency-certificate-owner'
+import { captureCertificateBinding, certificateSnapshotCurrent } from '@/lib/certificate-read-snapshot'
 import { researcherCertificateState } from '@/lib/academic-research'
 
 function toIso(value?: Date | string | null): string | null {
@@ -38,28 +41,21 @@ function phoneLast4(value?: string | null): string {
   return normalizeDigits(value).slice(-4)
 }
 
-async function resolveCertificateOwnerUserId(cert: { userId?: string | null; admissionId?: string | null }): Promise<string | null> {
-  if (cert.userId) return cert.userId
-  if (!cert.admissionId) return null
-  const admission = await db.admissionApplication.findUnique({ where: { id: cert.admissionId }, select: { userId: true } }).catch(() => null)
-  return admission?.userId || null
-}
+async function buildCertificateAcademicRecord(binding:CertificateProgramBinding) {
+  const {userId,programId,admissionId,enrollmentId}=binding
+  if(!binding.ok||!userId||!programId)return null
+  const program=await db.program.findUnique({
+    where:{id:programId},
+    select:{id:true,titleAr:true,titleEn:true,category:true,hours:true},
+  }).catch(()=>null)
+  if(!program)return null
 
-async function buildCertificateAcademicRecord(cert: { userId?: string | null; admissionId?: string | null; enrollmentId?: string | null; program: string }) {
-  const userId = await resolveCertificateOwnerUserId(cert)
-  if (!userId) return null
-
-  const program = await db.program.findFirst({
-    where: { titleAr: cert.program },
-    select: { id: true, titleAr: true, titleEn: true, category: true, hours: true },
-  }).catch(() => null)
-  if (!program) return null
-
-  const [enrollment, unitAttempts, programAttempts, assignments, thesis] = await Promise.all([
-    db.enrollment.findFirst({
-      where: cert.enrollmentId ? { id: cert.enrollmentId } : { userId, programId: program.id },
-      select: { id: true, status: true, finalScore: true, certificateNo: true, createdAt: true, academicStartedAt: true, updatedAt: true },
-    }).catch(() => null),
+  const enrollment=await db.enrollment.findFirst({
+    where:{userId,programId:program.id,...(enrollmentId?{id:enrollmentId}:{}),...(admissionId?{OR:[{admissionId:null},{admissionId}]}:{})},
+    select:{id:true,status:true,finalScore:true,certificateNo:true,createdAt:true,academicStartedAt:true,updatedAt:true},
+  }).catch(()=>null)
+  if(!enrollment)return null
+  const [unitAttempts, programAttempts, assignments, thesis] = await Promise.all([
     db.examAttempt.findMany({
       where: { userId, exam: { unit: { programId: program.id } } },
       orderBy: { submittedAt: 'desc' },
@@ -121,7 +117,7 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
         committee: true,
         admission: { select: { programId: true } },
       },
-    }).then((rows) => rows.find((t) => t.admission?.programId === program.id || (!!cert.admissionId && t.admissionId === cert.admissionId)) || null).catch(() => null),
+    }).then((rows) => rows.find((t) => t.admission?.programId === program.id && (!admissionId || t.admissionId === admissionId)) || null).catch(() => null),
   ])
 
   const examScores = [...unitAttempts.map((a) => a.score), ...programAttempts.map((a) => a.finalScore ?? a.score)].filter((x): x is number => typeof x === 'number')
@@ -200,10 +196,10 @@ async function buildCertificateAcademicRecord(cert: { userId?: string | null; ad
   }
 }
 
-async function buildCertificateAcademicProfile(cert: { program: string }) {
-  const program = cert.program
-    ? await db.program.findFirst({
-        where: { titleAr: cert.program },
+async function buildCertificateAcademicProfile(binding:CertificateProgramBinding) {
+  const program = binding.ok&&binding.programId
+    ? await db.program.findUnique({
+        where: { id: binding.programId },
         select: {
           titleAr: true, titleEn: true, description: true, category: true, hours: true, admissionRules: true,
           units: { orderBy: { order: 'asc' }, select: { order: true, title: true } },
@@ -292,11 +288,19 @@ async function resolveCertificateOwnerContact(cert: { userId?: string | null; ad
   return contacts.filter((c) => normalizeEmail(c.email) || phoneLast4(c.phone).length === 4)
 }
 
-async function certificateOwnerMatches(cert: { userId?: string | null; admissionId?: string | null; enrollmentId?: string | null; agentId?: string | null; program?: string | null }, email: string, last4: string) {
+async function certificateOwnerMatches(cert: { type?:string|null;legacy?:boolean|null;serial?:string|null;userId?: string | null; admissionId?: string | null; enrollmentId?: string | null; agentId?: string | null; program?: string | null }, email: string, last4: string) {
   const normalizedEmail = normalizeEmail(email)
   const normalizedLast4 = normalizeDigits(last4).slice(-4)
   if (!normalizedEmail || normalizedLast4.length !== 4) return false
-  const contacts = await resolveCertificateOwnerContact(cert)
+  if(cert.type==='PROGRAM_COMPLETION'&&!(await resolveCertificateProgramBinding(cert,{allowSerialFallback:false})).ok)return false
+  // Agency contact details do not authenticate a programme certificate.
+  const contacts = hasAgencyApplication(cert)
+    ? await readAgencyCertificateOwner(cert).then(agent=>agent?[agent, ...(agent.user?[agent.user]:[])]:[])
+    : cert.type==='AGENCY'
+      // Historical agency award without an application: only an explicit
+      // direct owner is evidence, not an unrelated academic admission.
+      ? cert.userId?await db.user.findUnique({where:{id:cert.userId},select:{email:true,phone:true}}).then(user=>user?[user]:[]):[]
+      : await resolveCertificateOwnerContact(cert.type==='PROGRAM_COMPLETION'?{...cert,agentId:null}:cert)
   const linkedEmails = new Set(contacts.map((contact) => normalizeEmail(contact.email)).filter(Boolean))
   const linkedPhoneLast4 = new Set(contacts.map((contact) => phoneLast4(contact.phone)).filter((value) => value.length === 4))
   return linkedEmails.has(normalizedEmail) && linkedPhoneLast4.has(normalizedLast4)
@@ -318,8 +322,9 @@ async function buildVerifyPayload(cert: any, verificationMode: 'QR_TOKEN' | 'SER
   const isRevoked = researcherState ? researcherState === 'REVOKED' : !cert.valid || !!revokedAt
   const isExpired = researcherState === 'EXPIRED'
   const effectiveValid = !isRevoked && !isExpired && eligibility.ok
-  const academicProfile = includeDetails && effectiveValid ? await buildCertificateAcademicProfile(cert) : null
-  const academicRecord = includeDetails && effectiveValid ? await buildCertificateAcademicRecord(cert) : null
+  const binding=includeDetails&&effectiveValid&&cert.type!=='AGENCY'?await resolveCertificateProgramBinding(cert):null
+  const academicProfile=binding?await buildCertificateAcademicProfile(binding):null
+  const academicRecord=binding?await buildCertificateAcademicRecord(binding):null
   return {
     valid: effectiveValid,
     verificationMode,
@@ -396,7 +401,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ valid: false, message: byToken ? 'رابط QR غير صحيح أو لم تعد الشهادة متاحة للتحقق' : 'لا توجد شهادة بهذا الرقم — تأكد من الرقم أو تواصل مع الإدارة' })
     }
 
-    return NextResponse.json(await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', false))
+    const binding=await captureCertificateBinding(cert)
+    const payload=await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', false)
+    if(!await certificateSnapshotCurrent(cert,binding))return NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
+    return NextResponse.json(payload)
   } catch (e) {
     console.error('certificates verify error:', e)
     return NextResponse.json({ error: 'تعذر التحقق من الشهادة' }, { status: 500 })
@@ -429,12 +437,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ valid: false, message: byToken ? 'رابط QR غير صحيح أو لم تعد الشهادة متاحة للتحقق' : 'لا توجد شهادة بهذا الرقم — تأكد من الرقم أو تواصل مع الإدارة' })
     }
 
+    const binding=await captureCertificateBinding(cert)
     const matched = await certificateOwnerMatches(cert, email, phone4)
     if (!matched) {
       return NextResponse.json({ error: 'تعذر التحقق من بيانات صاحب الشهادة' }, { status: 403 })
     }
 
-    return NextResponse.json(await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', true))
+    const payload=await buildVerifyPayload(cert, byToken ? 'QR_TOKEN' : 'SERIAL', true)
+    if(!await certificateSnapshotCurrent(cert,binding)||!await certificateOwnerMatches(cert,email,phone4)||!await certificateSnapshotCurrent(cert,binding))return NextResponse.json({error:'تغيرت حالة الشهادة. أعد التحقق.'},{status:503,headers:{'Cache-Control':'no-store'}})
+    return NextResponse.json(payload)
   } catch (e) {
     console.error('certificates verify details error:', e)
     return NextResponse.json({ error: 'تعذر فتح تفاصيل الشهادة' }, { status: 500 })

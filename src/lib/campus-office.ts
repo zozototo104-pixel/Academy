@@ -64,6 +64,42 @@ export type Card = {
   changed: string
   program?: string | null
 }
+export type OfficeDecisionAction = 'approve' | 'cancelBooking'
+export type OfficeVerifiedDecision = {
+  key: string
+  action: OfficeDecisionAction
+  time: string
+  recordId: string
+}
+export type PendingOfficeDecision = {
+  lineId: string
+  action: OfficeDecisionAction
+  appointment: string
+  requestKey: string
+  expectedChanged: string
+}
+export type PendingOfficeVerification = PendingOfficeDecision & { actorId: string }
+export const officeVerificationIdentity = (actorId: string, lineId: string) => JSON.stringify([actorId, lineId])
+export function matchesOfficeVerificationPoll(
+  requested: PendingOfficeVerification | undefined,
+  active: PendingOfficeVerification | undefined,
+  responseActor: string,
+  responseLine: string,
+): boolean {
+  return !!requested && !!active &&
+    requested.actorId === active.actorId && active.actorId === responseActor &&
+    requested.lineId === active.lineId && active.lineId === responseLine &&
+    requested.requestKey === active.requestKey && requested.action === active.action &&
+    requested.appointment === active.appointment && requested.expectedChanged === active.expectedChanged
+}
+export type OfficeDecisionReconciliation = {
+  outcome: 'confirmed_own' | 'confirmed_own_state_changed' | 'changed_unattributed' | 'replaced_unattributed' | 'unchanged_unverified'
+  clearError: boolean
+  message: string
+}
+export function validOfficeRequestKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_-]{16,64}$/.test(value)
+}
 export type Snapshot = {
   me: string
   staff: boolean
@@ -76,6 +112,7 @@ export type Snapshot = {
     description?: { type: 'offer' | 'answer'; sdp: string }
     ice?: RTCConfiguration
     posts: { id: string; mine: boolean; content: string; clip: string | null; time: string }[]
+    verifiedDecision?: OfficeVerifiedDecision | null
   }
 }
 
@@ -112,9 +149,137 @@ export async function deliverOfficeSignal(
   }
   return false
 }
-export class TemporaryOfficeFailure extends Error {}
+// Distinguish official route decisions from intermediary/proxy responses.
+export const OFFICE_RESPONSE_MARKER = 'x-campus-office-response'
+export function isOfficeDefiniteRejection(status: number, marker: string | null): boolean {
+  return marker === '1' && [401, 403, 409, 413].includes(status)
+}
+export class TemporaryOfficeFailure extends Error {
+  constructor(message?: string, readonly status?: number) {
+    super(message)
+  }
+}
+export class OfficeRejectionError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
 export function consentMatches(grant: string | null, token: string | null) {
   return !!token && grant === token
+}
+
+export function reconcileOfficeDecision(
+  pending: PendingOfficeDecision,
+  card: Pick<Card, 'id' | 'scope' | 'booking' | 'appointment' | 'changed'>,
+  verifiedDecision?: OfficeVerifiedDecision | null,
+): OfficeDecisionReconciliation {
+  if (card.id !== pending.lineId) {
+    return {
+      outcome: 'changed_unattributed',
+      clearError: true,
+      message:
+        'تغيّرت حالة الموعد في السجل الرسمي دون إثبات أن طلبك السابق هو الذي حُفظ؛ راجع الحالة الحالية وسجل الإشراف قبل اتخاذ أي إجراء.',
+    }
+  }
+
+  const ownProof =
+    !!verifiedDecision &&
+    verifiedDecision.key === pending.requestKey &&
+    verifiedDecision.action === pending.action &&
+    verifiedDecision.time === pending.appointment &&
+    !!verifiedDecision.recordId
+  // A same-time re-request has a different official version. The server now rejects the
+  // old decision for that version, so the user can review the replacement rather than wait forever.
+  const versionChanged = typeof card.changed === 'string' && card.changed !== pending.expectedChanged
+  const changedVersionResult: OfficeDecisionReconciliation = {
+    outcome: 'changed_unattributed',
+    clearError: true,
+    message: 'تغيّر سجل الموعد في السجل الرسمي دون إثبات أن طلبك السابق هو الذي حُفظ؛ راجع الطلب الحالي قبل اتخاذ قرار جديد.',
+  }
+
+  if (pending.action === 'approve') {
+    const stateApproved =
+      (card.booking === 'confirmed' || card.booking === 'current') && card.appointment === pending.appointment
+    if (ownProof && stateApproved) {
+      return {
+        outcome: 'confirmed_own',
+        clearError: true,
+        message: 'تأكّد حفظ قرارك (تأكيد الموعد) في السجل الرسمي بعد التحقق من سجل الإشراف؛ لم يُكرَّر الإجراء.',
+      }
+    }
+    if (ownProof) {
+      return {
+        outcome: 'confirmed_own_state_changed',
+        clearError: true,
+        message: 'ثبت حفظ قرارك السابق في سجل الإشراف، لكن الحالة الظاهرة للموعد لا تطابق ذلك القرار؛ راجع الحالة الحالية قبل اتخاذ إجراء جديد.',
+      }
+    }
+    if (card.appointment && card.appointment !== pending.appointment) {
+      return {
+        outcome: 'replaced_unattributed',
+        clearError: true,
+        message:
+          'تغيّر الموعد في السجل الرسمي إلى وقت مختلف دون إثبات أن طلبك السابق هو الذي حُفظ؛ راجع الموعد الحالي وسجل الإشراف قبل اتخاذ أي إجراء.',
+      }
+    }
+    if (card.booking !== 'requested' || card.appointment !== pending.appointment) {
+      return {
+        outcome: 'changed_unattributed',
+        clearError: true,
+        message:
+          'تغيّرت حالة الموعد في السجل الرسمي دون إثبات أن طلبك السابق هو الذي حُفظ؛ راجع الحالة الحالية وسجل الإشراف قبل اتخاذ أي إجراء.',
+      }
+    }
+    if (versionChanged) return changedVersionResult
+    return {
+      outcome: 'unchanged_unverified',
+      clearError: false,
+      message: 'لم يظهر بعد دليل حفظ القرار في السجل الرسمي، وحالة الموعد لم تتغيّر. لا يمكن الجزم بأن الطلب لم يصل؛ جارٍ التحقق دون إعادة إرساله.',
+    }
+  }
+
+  const slotReplaced = !!card.appointment && card.appointment !== pending.appointment
+  const stateCancelled = !card.booking || slotReplaced
+  if (ownProof && stateCancelled) {
+    return {
+      outcome: 'confirmed_own',
+      clearError: true,
+      message: slotReplaced
+        ? 'تأكّد حفظ إلغاء الموعد السابق في السجل الرسمي بعد التحقق، ويظهر الآن موعد جديد يحتاج مراجعتك.'
+        : 'تأكّد حفظ قرارك (إلغاء الموعد) في السجل الرسمي بعد التحقق من سجل الإشراف؛ لم يُكرَّر الإجراء.',
+    }
+  }
+  if (ownProof) {
+    return {
+      outcome: 'confirmed_own_state_changed',
+      clearError: true,
+      message: 'ثبت حفظ إلغاء الموعد السابق في سجل الإشراف، لكن الحالة الظاهرة للموعد لا تطابق ذلك القرار؛ راجع الحالة الحالية قبل اتخاذ إجراء جديد.',
+    }
+  }
+  if (slotReplaced) {
+    return {
+      outcome: 'replaced_unattributed',
+      clearError: true,
+      message:
+        'تغيّر الموعد في السجل الرسمي إلى وقت مختلف دون إثبات أن طلبك السابق هو الذي حُفظ؛ راجع الموعد الحالي وسجل الإشراف قبل اتخاذ أي إجراء.',
+    }
+  }
+  if (!card.booking) {
+    return {
+      outcome: 'changed_unattributed',
+      clearError: true,
+      message:
+        'تغيّرت حالة الموعد في السجل الرسمي دون إثبات أن طلبك السابق هو الذي حُفظ؛ راجع الحالة الحالية وسجل الإشراف قبل اتخاذ أي إجراء.',
+    }
+  }
+  if (versionChanged) return changedVersionResult
+  return {
+    outcome: 'unchanged_unverified',
+    clearError: false,
+    message: 'لم يظهر بعد دليل حفظ القرار في السجل الرسمي، وحالة الموعد لم تتغيّر. لا يمكن الجزم بأن الطلب لم يصل؛ جارٍ التحقق دون إعادة إرساله.',
+  }
 }
 
 export function privateMapParticipants(viewer: string, lines: { visitor: string; host: string }[]) {
@@ -144,4 +309,10 @@ export function officeQueue<T extends Slot & { state: string }>(rows: T[], now: 
     else regular.push(row)
   }
   return priority.concat(regular)
+}
+
+export function bookingLabel(state: string | null) {
+  if (state === 'expired') return 'انتهى الموعد'
+  if (state === 'current') return 'موعدك الآن · أولوية في الدور'
+  return state === 'confirmed' ? 'موعد مؤكد' : 'طلب موعد'
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {InRoomAction} from "./CampusService";
 import { CampusExam, type ExamRecord } from "./CampusExam";
 import { academicSummary, studyFacts } from "./campus-academic";
 
@@ -38,7 +39,7 @@ export default function CampusAcademic({ programId }: { programId: string }) {
     {lines && <div aria-live="polite">
       {lines.length ? lines.map(line => <p key={line} className="my-2">{line}</p>) : <p>لا توجد تفاصيل إضافية للعرض.</p>}
       <p>تظهر أهلية التماس إعادة التسليم على بطاقة الواجب في البرنامج.</p>
-      <a className="mt-2 inline-block rounded-xl bg-teal-700 px-3 py-2" href={"/dashboard/program/" + encodeURIComponent(programId)} target="_blank" rel="noopener noreferrer">افتح البرنامج ↗</a>
+      <InRoomAction className="block py-3 underline" href={"/dashboard/program/"+encodeURIComponent(programId)+"?section=appeals"} label="نتائج الامتحانات والاعتراضات"/>
     </div>}
   </div>;
 }
@@ -65,7 +66,7 @@ function RecordView({ programId, question, exams, refresh }: { programId: string
     }
     const id = encodeURIComponent(programId);
     void Promise.all([
-      read("/api/progress?programId=" + id),
+      read("/api/progress?programId=" + id + (exams ? "&examSummary=1" : "")),
       exams ? read("/api/program-exam/appeal?programId=" + id) : undefined,
       exams ? read("/api/reopen-appeals?view=status") : undefined,
     ]).then(([progress, grades, appeals]) => {
@@ -87,6 +88,6 @@ function RecordView({ programId, question, exams, refresh }: { programId: string
     {!lines ? <p>جارٍ التحقق…</p> : lines.length ? lines.map((line, i) => <p key={i}>{line}</p>) : <p>لم تظهر محاولات أو متطلبات إضافية.</p>}
     {record && <CampusExam data={record} refresh={refresh} />}
     {lines && <button type="button" className="mx-2 underline" onClick={refresh}>تحديث السجل</button>}
-    <a className="underline" href={"/dashboard/program/" + encodeURIComponent(programId)} target="_blank" rel="noopener noreferrer">متابعة البرنامج ↗</a>
+    <InRoomAction className="block py-3 underline" href={"/dashboard/program/"+encodeURIComponent(programId)+(exams?"?section=appeals":"?section=units")} label={exams?"نتائج الامتحانات والاعتراضات":"وحدات البرنامج"}/>
   </section>;
 }

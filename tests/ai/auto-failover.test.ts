@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 
 // Step 5 — smart failover: distinct failure buckets (quota vs dead-key
@@ -7,6 +8,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'b
 // before re-admission, sticky-as-hint at the router level.
 const autoMode = await import('../../src/lib/ai-auto-mode')
 const { classifyBookReadFailure } = await import('../../src/lib/book-read-job-control')
+const { completeCampusDialogueTurn, invalidCampusUnderstanding } = await import('../../src/lib/campus-dialogue-no-read-review')
+const { selectCampusSharedUnderstanding } = await import('../../src/lib/campus-shared-understanding')
 
 // Router-level tests need the DB + native-Gemini mocks BEFORE text-ai is
 // imported (module top level, like auto-mode-router-seam.test.ts).
@@ -76,6 +79,90 @@ describe('classifyAutoFailure — distinct buckets, distinct scopes', () => {
   })
   test('dead model 404 → UNSUPPORTED_CAPABILITY, model scope', () => {
     expect(autoMode.classifyAutoFailure(new Error('model does not exist'), 404).failureKind).toBe('UNSUPPORTED_CAPABILITY')
+  })
+})
+
+describe('campus contract rejection — typed at the production sites, general classifier untouched', () => {
+  const baseOpts = {
+    system: 's', history: [{ role: 'user' as const, text: '{}' }],
+    temperature: 0, maxOutputTokens: 10, json: true,
+    purpose: 'CHAT' as const, taskLevel: 'GENERAL' as const,
+  }
+  test('understanding validate site throws typed VALIDATION_REJECTED, classified OUTPUT_QUALITY not TIMEOUT', async () => {
+    let captured: any
+    let call = 0
+    const complete = async (opts: any) => {
+      call++
+      if (call === 1) {
+        try { opts.validate('not json') } catch (e) { captured = e }
+        return JSON.stringify({ mode: 'conversation', reply: 'أهلًا وسهلًا' })
+      }
+      const verdict = JSON.stringify({ review: 'safe_no_record', institutionalClaim: false, speechAct: 'social' })
+      opts.validate(verdict)
+      return verdict
+    }
+    await selectCampusSharedUnderstanding(
+      [{ index: 1, operationText: 'مرحبا' }], 'STUDENT', complete as any)
+    expect(captured?.code).toBe('VALIDATION_REJECTED')
+    expect(String(captured?.message)).toStartWith('invalid shared understanding')
+    const c = autoMode.classifyAutoFailure(captured)
+    expect(c.failureKind).toBe('OUTPUT_QUALITY')
+    expect(c.skipModelOnly).toBe(true)
+  })
+  test('repair validate site throws typed VALIDATION_REJECTED', async () => {
+    let captured: any
+    let call = 0
+    const complete = async (opts: any) => {
+      call++
+      if (call === 1) {
+        const turn = JSON.stringify({ mode: 'tools', decisions: [
+          { index: 1, text: 'كم منحي؟', polarity: 'unknown', owner: 'unknown' }] })
+        opts.validate(turn)
+        return turn
+      }
+      try { opts.validate(JSON.stringify({ mode: 'conversation', reply: 'x' })) } catch (e) { captured = e }
+      return JSON.stringify({ mode: 'conversation', reply: 'x' })
+    }
+    await selectCampusSharedUnderstanding(
+      [{ index: 1, operationText: 'كم منحي؟' }], 'STUDENT', complete as any)
+    expect(call).toBe(2)
+    expect(captured?.code).toBe('VALIDATION_REJECTED')
+    expect(captured?.message).toBe('invalid shared understanding repair')
+  })
+  test('no-read review site throws typed; internal review-context failure keeps original untyped message', async () => {
+    let call = 0
+    const badReview = async (opts: any) => {
+      call++
+      if (call === 1) return JSON.stringify({ mode: 'conversation', reply: 'أهلًا وسهلًا' })
+      return JSON.stringify({ review: 'bogus' })
+    }
+    let err: any
+    try { await completeCampusDialogueTurn(badReview as any, baseOpts as any) } catch (e) { err = e }
+    expect(err?.code).toBe('VALIDATION_REJECTED')
+    expect(err?.message).toBe('invalid shared understanding review')
+    // Server-owned context integrity: same original message, NO code, so
+    // its classification is exactly what it was before this change.
+    call = 0
+    const unsafeNoContext = async (opts: any) => {
+      call++
+      if (call === 1) return JSON.stringify({ mode: 'conversation', reply: 'أهلًا وسهلًا' })
+      return JSON.stringify({ review: 'unsafe' })
+    }
+    err = undefined
+    try { await completeCampusDialogueTurn(unsafeNoContext as any, baseOpts as any) } catch (e) { err = e }
+    expect(err?.message).toBe('invalid shared understanding review')
+    expect(err?.code).toBeUndefined()
+  })
+  test('real TIMEOUT and 429 keep their buckets; OCR/general VALIDATION_REJECTED expectations unchanged', () => {
+    expect(autoMode.classifyAutoFailure(new Error('timeout'), 504).failureKind).toBe('TIMEOUT')
+    expect(autoMode.classifyAutoFailure(new Error('rate limit exceeded for model llama-x'), 429).failureKind)
+      .toBe('QUOTA_EXHAUSTED')
+    const general: any = new Error('bad output')
+    general.code = 'VALIDATION_REJECTED'
+    const c = autoMode.classifyAutoFailure(general)
+    expect(c.failureKind).toBe('OUTPUT_QUALITY')
+    expect(c.cooldownScope).toBe('MODEL')
+    expect(autoMode.classifyAutoFailure(new Error('OCR_TEXT_FAILED_VERIFICATION')).cooldownScope).toBe('MODEL')
   })
 })
 
@@ -251,6 +338,64 @@ describe('router level — quota, provider-down, quality, timeout', () => {
     expect(calls2.map((c) => c.model)).toEqual(['groq-model-a'])
   })
 
+  test('campus contract rejection moves to another model without key repeat; later request re-enables it', async () => {
+    groqOnly()
+    process.env.GROQ_API_KEY = 'test-key-1,test-key-2'
+    const calls = installFetch()
+    const reply = await textAi.textAiCompleteJson({
+      system: 't', history: [{ role: 'user', text: 'hi' }],
+      preferredModels: [
+        { provider: 'GROQ', model: 'groq-model-a' },
+        { provider: 'GROQ', model: 'groq-model-b' },
+      ],
+      validate: (_text, ctx) => {
+        if (ctx?.model === 'groq-model-a') {
+          throw invalidCampusUnderstanding('invalid shared understanding: unexpected_decision_keys')
+        }
+      },
+    })
+    expect(reply).toContain('groq-model-b')
+    // One attempt on model-a despite two keys: no same-model key repeat.
+    expect(calls.map((c) => c.model)).toEqual(['groq-model-a', 'groq-model-b'])
+    // No cooldown written: a later request may attempt model-a again.
+    const calls2 = installFetch()
+    const reply2 = await textAi.textAiCompleteJson({
+      system: 't', history: [{ role: 'user', text: 'hi' }],
+      preferredModels: [{ provider: 'GROQ', model: 'groq-model-a' }],
+    })
+    expect(reply2).toContain('groq-model-a')
+    expect(calls2.map((c) => c.model)).toEqual(['groq-model-a'])
+  })
+
+  test('campus opt-in skips remaining keys for oversized requests; other callers still rotate keys', async () => {
+    groqOnly()
+    process.env.GROQ_API_KEY = 'test-groq-key,test-groq-key-2'
+    const attempts: string[] = []
+    const request = {
+      system: 't', history: [{ role: 'user' as const, text: 'hi' }],
+      preferredModels: [
+        { provider: 'GROQ' as const, model: 'groq-model-a' },
+        { provider: 'GROQ' as const, model: 'groq-model-b' },
+      ],
+    }
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/models')) return jsonResponse({ data: GROQ_MODELS.map(id => ({ id, context_length: 131072 })) })
+      if (!path.endsWith('/chat/completions')) throw new Error('unexpected fetch')
+      const body = JSON.parse(String(init?.body || '{}'))
+      attempts.push(body.model)
+      if (body.model === 'groq-model-a') return jsonResponse({ error: { message: 'Please reduce the length of the messages or completion.' } }, 400)
+      return jsonResponse({ choices: [{ message: { content: '{"ok":true}' } }] })
+    }) as any
+    await textAi.textAiCompleteJson({ ...request, skipModelOnEmptyOrOversized: true })
+    expect(attempts).toEqual(['groq-model-a', 'groq-model-b'])
+    textAi.__resetTextAiStateForTests()
+    textAi.__setTextAiSettingStoreForTests(store)
+    attempts.length = 0
+    await textAi.textAiCompleteJson(request)
+    expect(attempts).toEqual(['groq-model-a', 'groq-model-a', 'groq-model-b'])
+  })
+
   test('timeout: a past run deadline throws TEXT_AI_RUN_TIMEOUT, distinct from router failure', async () => {
     groqOnly()
     installFetch()
@@ -290,6 +435,10 @@ describe('router level — quota, provider-down, quality, timeout', () => {
     // Call 2 (auto ON): B scores higher, but A has proven reliable and
     // remains qualified, so the stable pin stays ahead of B.
     values.set('AI_AUTO_MODE_ENABLED', '1')
+    values.set('AI_PROVIDER_TIERS', 'GROQ:FREE')
+    for (const model of ['groq-model-a', 'groq-model-b']) {
+      values.set('AI_AUTO_READINESS:GROQ:' + model, readyFixture('test-groq-key'))
+    }
     values.set('AI_AUTO_RANKING:CHAT', JSON.stringify({ candidates: [
       { provider: 'GROQ', model: 'groq-model-b' },
       { provider: 'GROQ', model: 'groq-model-a' },
@@ -299,4 +448,23 @@ describe('router level — quota, provider-down, quality, timeout', () => {
     expect(second).toContain('groq-model-a')
     expect(calls[before].model).toBe('groq-model-a')
   })
+})
+
+test('native billing reason distinguishes explicit key scope from unverifiable shared scope and stop header', () => {
+  const failure = (code:string, provider='OPENAI') => autoMode.classifyAutoFailure(Object.assign(new Error('quota exceeded'),{providerErrorCode:code}),429,{provider,nativeOpenAi:provider==='OPENAI'})
+  expect(failure('api_key_spend_limit_exceeded')).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'KEY',stopProviderForRequest:true})
+  expect(autoMode.classifyAutoFailure(Object.assign(new Error('quota exceeded'),{providerErrorCode:'api_key_spend_limit_exceeded'}),429,{provider:'OPENAI',nativeOpenAi:false})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+  for(const code of ['insufficient_quota','project_spend_limit_exceeded','organization_spend_limit_exceeded','organization_usage_limit_exceeded','credit_balance_exhausted','billing_not_active']) {
+    expect(failure(code)).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+  }
+  expect(failure('insufficient_quota','CUSTOM_TEST')).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+  expect(autoMode.classifyAutoFailure(Object.assign(new Error('quota exceeded'),{providerErrorCode:'rate_limit_error',providerDetailErrorCode:'enforced_spend_limit_reached'}),429,{provider:'ANTHROPIC'})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+})
+
+test('B1 v2 dynamic compatible provider and non-native hints are request-only, no invented pool', () => {
+  for (const p of ['CUSTOM_TEST','OPENAI_COMPAT','ANTHROPIC','GROQ']) {
+    expect(autoMode.classifyAutoFailure(Object.assign(new Error('Quota exceeded'),{providerErrorCode:'insufficient_quota'}),429,{provider:p})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+    expect(autoMode.classifyAutoFailure(new Error('insufficient_quota'),429,{provider:p})).toMatchObject({failureKind:'NO_BALANCE',cooldownScope:'NONE',stopProviderForRequest:true})
+    expect(autoMode.classifyAutoFailure(Object.assign(new Error('Rate limit'),{providerShouldRetry:false}),429,{provider:p})).toMatchObject({cooldownScope:'NONE',stopProviderForRequest:true})
+  }
 })

@@ -5,7 +5,8 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     import {mock} from 'bun:test'
     import assert from 'node:assert/strict'
     import {NextRequest} from 'next/server'
-    const student={id:'a',email:'test@example.org',role:'STUDENT',emailVerifiedAt:new Date()}
+    let registrations=[{status:'ACTIVE'}]
+    const student={status:'ACTIVE',id:'a',email:'test@example.org',role:'STUDENT',emailVerifiedAt:new Date()}
     const admin={id:'m',role:'ADMIN',status:'ACTIVE'}
     let user=student,mode='LIVE'
     const settings=new Map(), bills=new Map()
@@ -14,6 +15,7 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     mock.module('@/lib/campus-publications',()=>({books:{},units:{},guides:{}}))
     mock.module('@/lib/payments',()=>({getGatewayConfig:async()=>({mode})}))
     mock.module('@/lib/db',()=>({db:{
+      enrollment:{findMany:async()=>registrations},
       user:{findUnique:async()=>student},
       setting:{findUnique:async({where})=>({value:settings.get(where.key)}),
         upsert:async({create})=>settings.set(create.key,create.value)},
@@ -81,6 +83,17 @@ test('campus plans: admin controls, invoice ownership, expiration, paid voice ap
     user=student
     const first=await state('voice')
     assert.equal(first.active,true)
+    assert.equal(await voicePermission(),'member')
+    registrations=[]
+    assert.equal(await voicePermission(),null)
+    assert.equal((await post({...buy,plan:'voice'})).status,403)
+    assert.equal((await state('voice')).canBuy,false)
+    registrations=[{status:'EXPIRED'}]
+    assert.equal(await voicePermission(),null)
+    assert.equal((await state('library')).canBuy,false)
+    registrations.push({status:'CERTIFIED'})
+    assert.equal(await voicePermission(),'member')
+    registrations=[{status:'ACTIVE'}]
     user=admin
     await post({...grant,enabled:false})
     user=student

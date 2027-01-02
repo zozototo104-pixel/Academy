@@ -64,6 +64,8 @@ jobs:
         run: bun run db:generate
 
       - name: Run quality checks
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
         run: bun run quality
 
       - name: Test agent document privacy and staged-upload lifecycle
@@ -82,4 +84,8 @@ jobs:
         run: bun test tests/exams/stage-c-exams.test.ts
 
       - name: Build Next.js application
-        run: bun run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=5120
+        run: |
+          free -m
+          bun run build

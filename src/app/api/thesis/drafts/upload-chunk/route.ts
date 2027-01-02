@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
         if (!sameDraftGeneration(existing, generation)) throw new DraftError('معرف الرفع مرتبط بمراجعة أخرى', 409)
         return { draft: existing } as const
       }
-      if (!sameDraftGeneration(generation, scope.thesis) || !(await draftStageOpen(tx, scope))) throw new DraftError('تغيّرت الخطة أو أُغلق رفع المسودات؛ حدّث الصفحة', 409)
+      if (!sameDraftGeneration(generation, scope.thesis) || !(await draftStageOpen(tx, scope, true))) throw new DraftError('تغيّرت الخطة أو أُغلق رفع المسودات؛ حدّث الصفحة', 409)
       await tx.thesisDraftChunk.deleteMany({ where: { thesisId, OR: [
         { createdAt: { lt: new Date(Date.now() - 86400000) } },
         { planVersion: { not: planVersion } }, { titleRevision: { not: titleRevision } },
@@ -100,7 +100,7 @@ export async function POST(req: NextRequest) {
         if (!sameDraftGeneration(existing, generation)) throw new DraftError('معرف الرفع مرتبط بمراجعة أخرى', 409)
         return existing
       }
-      if (!sameDraftGeneration(generation, scope.thesis) || !(await draftStageOpen(tx, scope))) throw new DraftError('تغيّرت الخطة أثناء رفع المسودة', 409)
+      if (!sameDraftGeneration(generation, scope.thesis) || !(await draftStageOpen(tx, scope, true))) throw new DraftError('تغيّرت الخطة أثناء رفع المسودة', 409)
       const rows = await tx.thesisDraftChunk.findMany({ where, orderBy: { index: 'asc' }, select: { id: true, updatedAt: true } })
       if (rows.length !== fingerprint.length || rows.some((row, i) => row.id !== fingerprint[i].id || row.updatedAt.getTime() !== fingerprint[i].updatedAt)) throw new DraftError('تغيّرت أجزاء الرفع؛ ابدأ رفعًا جديدًا', 409)
       const previous = await tx.thesisDraft.findFirst({ where: { thesisId }, orderBy: { version: 'desc' }, select: { version: true } })

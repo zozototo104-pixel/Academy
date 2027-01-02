@@ -6,6 +6,8 @@ import { NextRequest } from 'next/server'
 import { settingStore } from '../helpers/setting-store'
 
 let cleanupCalls = 0
+let referenceCleanupCalls = 0
+let referenceCleanupFails = false
 let thesisMaintenanceFailure = ''
 let monitorLoadFails = false
 const thesisJobs: string[] = []
@@ -270,6 +272,11 @@ mock.module('@/lib/ai-retention', () => ({
 
 mock.module('@/lib/agent-upload-token', () => ({ cleanupExpiredAgentUploads: async () => ({ failed: 0 }) }))
 mock.module('@/lib/payment-proof-write', () => ({ reconcileProofUploads: async () => ({ checked: 0, failed: 0 }) }))
+mock.module('@/lib/campus-exam-reference-store', () => ({ pruneCampusExamReferences: async () => {
+  referenceCleanupCalls++
+  if (referenceCleanupFails) throw Error('synthetic stored reference cleanup failure')
+  return 2
+} }))
 
 const thesisProcessingRoute = await import('@/app/api/cron/thesis-processing/route')
 const route = await import('@/app/api/cron/ai-retention/route')
@@ -280,6 +287,8 @@ const SAVED = { cron: process.env.CRON_SECRET, backup: process.env.BACKUP_CRON_S
 
 beforeEach(() => {
   cleanupCalls = 0
+  referenceCleanupCalls = 0
+  referenceCleanupFails = false
   thesisMaintenanceFailure = ''
   thesisJobs.length = 0
   healthDb.setting.values.clear()
@@ -377,11 +386,25 @@ function get(headers: Record<string, string> = {}) {
   return route.GET(new NextRequest('http://x/api/cron/ai-retention', { headers }))
 }
 
+test('retention reports reference cleanup independently after an authorized run', async () => {
+  process.env.CRON_SECRET = 'fixture-secret'
+  const healthy = await route.GET(new NextRequest('http://x/api/cron/ai-retention', { headers: { authorization: 'Bearer fixture-secret' } }))
+  expect(healthy.status).toBe(200)
+  expect(await healthy.json()).toMatchObject({ examReferences: { removed: 2, failed: false } })
+
+  referenceCleanupFails = true
+  const errored = await route.GET(new NextRequest('http://x/api/cron/ai-retention', { headers: { authorization: 'Bearer fixture-secret' } }))
+  expect(errored.status).toBe(503)
+  expect(await errored.json()).toMatchObject({ examReferences: { removed: 0, failed: true } })
+  expect(cleanupCalls).toBe(2)
+})
+
 describe('كرون ai-retention يفشل مُغلقاً', () => {
   test('بلا أي سر مضبوط: زائر بلا ترويسة يُرفض ولا يعمل الحذف', async () => {
     const res = await get()
     expect(res.status).toBe(401)
     expect(cleanupCalls).toBe(0)
+    expect(referenceCleanupCalls).toBe(0)
   })
 
   test('سر مضبوط وبلا ترويسة: يُرفض', async () => {
@@ -389,6 +412,7 @@ describe('كرون ai-retention يفشل مُغلقاً', () => {
     const res = await get()
     expect(res.status).toBe(401)
     expect(cleanupCalls).toBe(0)
+    expect(referenceCleanupCalls).toBe(0)
   })
 
   test('سر مضبوط وترويسة خاطئة: يُرفض', async () => {
@@ -396,6 +420,7 @@ describe('كرون ai-retention يفشل مُغلقاً', () => {
     const res = await get({ authorization: 'Bearer wrong' })
     expect(res.status).toBe(401)
     expect(cleanupCalls).toBe(0)
+    expect(referenceCleanupCalls).toBe(0)
   })
 
   test('السر الصحيح Bearer: يعمل', async () => {
@@ -403,6 +428,7 @@ describe('كرون ai-retention يفشل مُغلقاً', () => {
     const res = await get({ authorization: 'Bearer s3cret' })
     expect(res.status).toBe(200)
     expect(cleanupCalls).toBe(1)
+    expect(referenceCleanupCalls).toBe(1)
   })
 
   test('سر النسخ الاحتياطي عبر x-cron-secret: يعمل (سلوك قائم محفوظ)', async () => {
@@ -410,6 +436,7 @@ describe('كرون ai-retention يفشل مُغلقاً', () => {
     const res = await get({ 'x-cron-secret': 'bkp' })
     expect(res.status).toBe(200)
     expect(cleanupCalls).toBe(1)
+    expect(referenceCleanupCalls).toBe(1)
   })
 })
 

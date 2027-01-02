@@ -1,3 +1,4 @@
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -11,7 +12,6 @@ import { notifyAttemptNeedsReview } from '@/lib/exam-attempt-notifications'
 
 const UNIT_EXAM_DURATION_MIN = Math.max(1, Number(process.env.AACT_UNIT_EXAM_DURATION_MIN || 60))
 const STALE_SUBMITTED_REVIEW_MS = 2 * 60 * 60 * 1000 // Expired only after the bounded essay grading window
-const COMPLETED_UNIT_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 
 function outsideCohort() {
   return NextResponse.json({ error: 'امتحان الوحدة ليس ضمن المنهج المتاح لدفعتك حاليًا', code: 'UNIT_COHORT_NOT_AVAILABLE' }, { status: 403 })
@@ -52,11 +52,21 @@ async function newAttemptDenial(
   return null
 }
 
-// GET /api/exam/detail?examId=xxx — أسئلة الاختبار (بدون الإجابات الصحيحة)
+// GET: metadata before start; only the owned existing STARTED attempt can
+// release questions and its original timer. POST is the explicit start action.
 export async function GET(req: NextRequest) {
+  return unitExamDetail(req, false)
+}
+
+export async function POST(req: NextRequest) {
+  return unitExamDetail(req, true)
+}
+
+async function unitExamDetail(req: NextRequest, start: boolean) {
   try {
     const user = await requireUser()
-    const examId = req.nextUrl.searchParams.get('examId')
+    const body = start ? await req.json().catch(() => null) : null
+    const examId = start ? (typeof body?.examId === 'string' ? body.examId : null) : req.nextUrl.searchParams.get('examId')
     if (!examId) return NextResponse.json({ error: 'معرف الاختبار مطلوب' }, { status: 400 })
 
     const exam = await db.exam.findUnique({
@@ -70,6 +80,8 @@ export async function GET(req: NextRequest) {
       },
     })
     if (!exam) return NextResponse.json({ error: 'الاختبار غير موجود' }, { status: 404 })
+    const expectedProgramId = start && typeof body?.expectedProgramId === 'string' ? body.expectedProgramId : null
+    if (expectedProgramId && expectedProgramId !== exam.unit.programId) throw new Error('UNIT_EXAM_CHANGED')
     if (exam.status !== 'READY') return NextResponse.json({ error: 'اختبار الوحدة غير منشور لأنه يحتوي أسئلة تحتاج مراجعة.' }, { status: 403 })
 
     const enrollment = await db.enrollment.findUnique({
@@ -134,18 +146,19 @@ export async function GET(req: NextRequest) {
         select: {
           id: true, status: true, passScore: true, title: true,
           unit: { select: {
-            cohortCurriculumVersionId: true,
+            programId: true, cohortCurriculumVersionId: true,
             program: { select: { learningPlan: { select: { progressiveMaterialsEnabled: true } } } },
           } },
         },
       })
       if (!currentExam || currentExam.status !== 'READY' || currentExam.passScore !== exam.passScore || currentExam.title !== exam.title
+        || (expectedProgramId && currentExam.unit?.programId !== expectedProgramId)
         || (currentExam.unit?.cohortCurriculumVersionId ?? null) !== (exam.unit.cohortCurriculumVersionId ?? null)) throw new Error('UNIT_EXAM_CHANGED')
       const currentQuestions = await tx.question.findMany({ where: { examId }, orderBy: { order: 'asc' } })
       if (JSON.stringify(currentQuestions) !== JSON.stringify(questions)) throw new Error('UNIT_EXAM_CHANGED')
       const maxAttempts = await getExamMaxAttempts('UNIT', tx)
       const completedAttempts = await tx.examAttempt.count({
-        where: { userId: user.id, examId, status: { in: COMPLETED_UNIT_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } },
+        where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId },
       })
       // A pending review takes precedence over the attempt limit: tell the student
       // that grading is unresolved rather than implying the result is final.
@@ -230,10 +243,17 @@ export async function GET(req: NextRequest) {
         const denial = await newAttemptDenial(tx, user.id, { unitId: exam.unitId, unit }, currentEnrollment.program.learningPlan)
         if (denial) return denial
       }
-      const attempt = existing ?? await tx.examAttempt.create({
+      // A GET must never initiate academic activity: even a concurrent
+      // preview without a current STARTED row returns metadata only.
+      // Both POSTs serialize on the same User → Enrollment → Exam locks.
+      if (!existing && start && !(exam.unit.cohortCurriculumVersionId || recheckMaterialAccess)) {
+        const denial = await newAttemptDenial(tx, user.id, exam, currentExam.unit?.program?.learningPlan ?? enrollment.program?.learningPlan)
+        if (denial) return denial
+      }
+      const attempt = existing ?? (start ? await tx.examAttempt.create({
         data: { userId: user.id, examId, status: 'STARTED' },
         select: { id: true, createdAt: true },
-      })
+      }) : null)
       return { blocked: false as const, attempt, maxAttempts, completedAttempts }
     })
     if (attemptState instanceof NextResponse) return attemptState
@@ -289,18 +309,24 @@ export async function GET(req: NextRequest) {
         programTitle: exam.unit.program.titleAr,
         totalPoints: totalQuestionPoints,
         durationMin: UNIT_EXAM_DURATION_MIN,
-        startedAt: attemptState.attempt.createdAt,
+        startedAt: attemptState.attempt?.createdAt ?? null,
+        hasActiveAttempt: !!attemptState.attempt,
+        questionsCount: questions.length,
+        draftScope: attemptState.attempt ? {
+          ownerId: user.id, programId: exam.unit.programId, examId, examType: 'UNIT',
+          attemptId: attemptState.attempt.id, startedAtMs: String(attemptState.attempt.createdAt.getTime()),
+        } : null,
         maxAttempts: attemptState.maxAttempts,
         attemptsUsed: attemptState.completedAttempts,
       },
-      questions: questions.map((q) => ({
+      questions: attemptState.attempt ? questions.map((q) => ({
         id: q.id,
         order: q.order,
         type: q.type,
         text: q.text,
         options: q.options ? JSON.parse(q.options) : null,
         points: q.points,
-      })),
+      })) : [],
       previousAttempts: attempts.map((a) => ({
         id: a.id,
         status: a.status,

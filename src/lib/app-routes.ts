@@ -87,6 +87,8 @@ export function pathForView(view: View, params: Record<string, string | null | u
       const qs = new URLSearchParams()
       if (params.tab) qs.set('tab', params.tab)
       if (params.section) qs.set('section', params.section)
+      if (params.tab === 'director-recommendations' && typeof params.recommendation === 'string' &&
+          /^[a-zA-Z0-9_-]{1,128}$/.test(params.recommendation)) qs.set('recommendation', params.recommendation)
       const suffix = qs.toString() ? `?${qs.toString()}` : ''
       return `/admin${suffix}`
     }

@@ -1,4 +1,4 @@
-import { humanRecipientAvailable, meetingSelection, supervisionRows } from '../../src/lib/campus-meeting'
+import { humanRecipientAvailable, isCampusMeeting, meetingSelection, studentSupervisionView, supervisionRows } from '../../src/lib/campus-meeting'
 import { suggest } from '../../src/lib/campus-intents'
 import { expect, test } from 'bun:test'
 import { createElement } from 'react'
@@ -37,6 +37,19 @@ test('meeting drafts go through the selected programme and unavailable channels 
   expect(render('support', undefined, null)).not.toContain('/dashboard?tab=messages')
 })
 
+test('signed-out support can open official password recovery without asking the assistant', () => {
+  const view = (desk: string, role: string, checkingService = false) =>
+    renderToStaticMarkup(createElement(CampusDesk, {
+      desk, data: { role, name: role === 'GUEST' ? null : 'QA', programs: [], cards: [] },
+      checkingService, canWalk: false, move: () => {}, openService: () => {},
+    }))
+  expect(view('support', 'GUEST')).toMatch(/<a [^>]*href="\/forgot-password"[^>]*>استعادة كلمة المرور<\/a>/)
+  expect(view('reception', 'GUEST')).not.toContain('href="/forgot-password"')
+  for (const role of ['VISITOR', 'STUDENT', 'UNVERIFIED', 'DISABLED'])
+    expect(view('support', role)).not.toContain('href="/forgot-password"')
+  expect(view('support', 'GUEST', true)).not.toContain('href="/forgot-password"')
+})
+
 test('the finance desk filters other programme grants as strictly as the dialogue', () => {
   const html = render('finance-scholarships', p)
   expect(html).toContain('Grant first')
@@ -58,6 +71,24 @@ test('meeting links never fall back to a different human or a model', () => {
   expect(meetingSelection([row('first'), row('first')], location)).toEqual([])
   expect(meetingSelection([row('first', 'AI')], location)).toEqual([])
   expect(meetingSelection([row('first')], { ...location, search: '?tab=supervision' })).toBeNull()
+})
+
+test('a room draft never arms any evaluation; ordinary supervision keeps its evaluation', () => {
+  const location = { pathname: '/dashboard/program/first', search: '?tab=supervision&campusMeeting=1' }
+  const row = (programId: string) => ({
+    admission: { programId, status: 'SUPERVISOR_ASSIGNED', supervisionMode: 'HUMAN', supervisor: { id: 's-' + programId } },
+    assessments: [{ id: 'assessment-' + programId, attemptWindow: { endsAt: '2026-12-17T07:00:00Z' } }],
+  })
+  const first = row('first')
+  const second = row('second')
+  const regular = { ...location, search: '?tab=supervision' }
+  expect(isCampusMeeting(location)).toBe(true)
+  expect(isCampusMeeting(regular)).toBe(false)
+  expect(isCampusMeeting({ search: '?tab=programs&campusMeeting=1' })).toBe(false)
+  expect(studentSupervisionView([second, first], location)).toEqual({ meeting: true, rows: [{ ...first, assessments: [] }] })
+  expect(studentSupervisionView([second], location)).toEqual({ meeting: true, rows: [] })
+  expect(studentSupervisionView([second, first], regular)).toEqual({ meeting: false, rows: [first] })
+  expect(first.assessments).toHaveLength(1)
 })
 
 test('meeting recipient must still be active, assigned and human at send time', () => {

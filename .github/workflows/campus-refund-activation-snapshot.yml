@@ -1,0 +1,52 @@
+name: Campus coherent refund activation snapshot PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refund-snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: refund_test
+          POSTGRES_PASSWORD: refund_fixture_only
+          POSTGRES_DB: academy_refund_snapshot
+        ports:
+          - 55490:5432
+        options: >-
+          --health-cmd "pg_isready -U refund_test -d academy_refund_snapshot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      REFUND_SNAPSHOT_TEST_REQUIRED: "1"
+      REFUND_SNAPSHOT_TEST_DB: postgresql://refund_test:refund_fixture_only@127.0.0.1:55490/academy_refund_snapshot
+      DATABASE_URL: postgresql://refund_test:refund_fixture_only@127.0.0.1:55490/academy_refund_snapshot
+      DIRECT_URL: postgresql://refund_test:refund_fixture_only@127.0.0.1:55490/academy_refund_snapshot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate
+      - run: bunx prisma migrate deploy
+      - name: Consistent refund snapshot on PostgreSQL (all cases required)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --timeout 60000 tests/payments/refund-activation-snapshot.pg.test.ts 2>&1 | tee refund-snapshot.log
+          grep -Eq '^[[:space:]]*6 pass([[:space:]]|$)' refund-snapshot.log
+          grep -Eq '^[[:space:]]*0 fail([[:space:]]|$)' refund-snapshot.log
+          if grep -Eq '^[[:space:]]*[1-9][0-9]* skip' refund-snapshot.log; then exit 1; fi

@@ -1,3 +1,4 @@
+import { isStudyAdmission, pendingAdmissionStatuses } from '@/lib/admission-stats'
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
@@ -18,7 +19,7 @@ export async function GET() {
         db.chatMessage.count({ where: { role: 'user' } }),
         db.agentApplication.count({ where: { status: 'PENDING' } }),
         db.admissionApplication.findMany({
-          where: { status: { in: ['PENDING', 'AWAITING_FEE', 'UNDER_REVIEW'] } },
+          where: { status: { in: pendingAdmissionStatuses } },
           select: { programRef: { select: { slug: true, category: true } } },
         }),
         db.admissionApplication.findMany({
@@ -54,10 +55,6 @@ export async function GET() {
         }),
       ])
 
-    const isStudyAdmission = (app: { programRef?: { slug?: string | null; category?: string | null } | null }) => {
-      const flow = getServiceFlow(app.programRef?.slug)
-      return flow ? flow.isStudyProgram : app.programRef?.category !== 'SERVICE'
-    }
     const isIncompleteAdmission = (app: { userId?: string | null; acknowledged?: boolean | null; status?: string | null; _count?: { files?: number } }) => {
       return !app.userId || !app.acknowledged || (app._count?.files || 0) === 0 || app.status === 'DOCUMENTS_NEED_REPLACEMENT'
     }

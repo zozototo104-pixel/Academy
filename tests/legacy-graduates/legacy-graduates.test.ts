@@ -316,6 +316,7 @@ describe('legacy graduates admin authorization', () => {
 
 describe('legacy graduate creation', () => {
   test('new graduate creates user enrollment and linked certificate', async () => {
+    const issuanceYearBefore = new Date().getFullYear()
     const result = await createLegacyGraduate({ name: 'ليلى أحمد', email: ' LEILA@EXAMPLE.COM ', programId: 'program-1', grade: 'امتياز', finalScore: 96, issuedAt: new Date('2024-06-30T00:00:00Z'), legacySerial: 'OLD-1' }, currentAdmin as any)
     expect(result.user.email).toBe('leila@example.com')
     expect(result.enrollment.status).toBe('COMPLETED')
@@ -323,7 +324,7 @@ describe('legacy graduate creation', () => {
     expect(result.certificate.userId).toBe(result.user.id)
     expect(result.certificate.enrollmentId).toBe(result.enrollment.id)
     expect(result.certificate.legacy).toBe(true)
-    expect(result.certificate.serial).toBe('AACT-C-2026-00001')
+    expect([issuanceYearBefore, new Date().getFullYear()].map(year => `AACT-C-${year}-00001`)).toContain(result.certificate.serial)
     expect(enrollments.get(enrollmentKey(result.user.id, 'program-1'))?.certificateNo).toBe(result.certificate.serial)
   })
 

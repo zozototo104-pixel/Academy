@@ -170,7 +170,7 @@ describe('AdminFinanceTab workspace organization', () => {
   })
 
   test('keeps load and query effects unchanged at contract level', () => {
-    required(financeBlock, 'const load = () => setPaymentRefresh((v) => v + 1)')
+    required(financeBlock, 'const load = () => { invalidatePaymentScope(); setPaymentRefresh((v) => v + 1) }')
     required(financeBlock, "api<{ payments: PaymentRow[]; totals: any; total: number }>(`/api/admin/payments?${params.toString()}`)")
     required(financeBlock, "api<Report>('/api/admin/reports')")
     required(financeBlock, 'const params = new URLSearchParams({ page: String(paymentPage), pageSize: String(paymentPageSize), status: paymentStatusFilter })')
@@ -179,7 +179,7 @@ describe('AdminFinanceTab workspace organization', () => {
 
   test('keeps protected finance action body contracts', () => {
     requireAll(functionBody('confirm'), [
-      "await api('/api/admin/payments', { method: 'PATCH', body: JSON.stringify({ id: payment.id, approvalReference, approvalNote }) })",
+      "await submitAdminPaymentConfirmationOnce(fetch, { id: payment.id, approvalReference, approvalNote })",
       'approvalReference = trimmed',
       'approvalNote = trimmed',
       'hasPendingProof',
@@ -268,6 +268,6 @@ describe('AdminFinanceTab workspace organization', () => {
     for (const purpose of ['APPLICATION_FEE', 'TUITION', 'TUITION_INSTALLMENT', 'ACCREDITATION_APP', 'ACCREDITATION_FEE', 'ACCREDITATION', 'SERVICE_FEE', 'AI_LIVE_CREDIT', 'OTHER']) {
       required(financeBlock, purpose)
     }
-    required(financeBlock, "onClick={() => { setPaymentStatusFilter('MANUAL_PENDING'); setPaymentPage(1) }}")
+    required(financeBlock, "onClick={() => { invalidatePaymentScope(); setPaymentStatusFilter('MANUAL_PENDING'); setPaymentPage(1) }}")
   })
 })

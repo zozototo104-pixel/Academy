@@ -24,7 +24,9 @@ function cleanDocTypes(docTypes: unknown): string[] {
   return cleaned
 }
 
-export function extractAdmissionDocumentReplacement(notes?: string | null): AdmissionDocumentReplacementRequest | null {
+export function extractAdmissionDocumentReplacement(
+  notes?: string | null, options?: { requireRecordedTimestamp?: boolean },
+): AdmissionDocumentReplacementRequest | null {
   if (!notes) return null
   const re = new RegExp(BLOCK_RE.source, 'g')
   let match: RegExpExecArray | null = null
@@ -35,6 +37,12 @@ export function extractAdmissionDocumentReplacement(notes?: string | null): Admi
     const parsed = JSON.parse(last[1]) as Partial<AdmissionDocumentReplacementRequest>
     const note = String(parsed.note || '').trim()
     const previousStatus = String(parsed.previousStatus || 'UNDER_REVIEW').trim() || 'UNDER_REVIEW'
+    // The existing upload workflow retains its historical fallback. A
+    // read-only consumer that claims a stored chronology must not invent
+    // a timestamp when the replacement marker did not record one.
+    if (options?.requireRecordedTimestamp &&
+        (typeof parsed.requestedAt !== 'string' || !Number.isFinite(Date.parse(parsed.requestedAt))))
+      return null
     const requestedAt = String(parsed.requestedAt || new Date().toISOString())
     return {
       note,

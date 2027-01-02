@@ -28,9 +28,9 @@ function teaserOf(meeting: any) {
   }
 }
 
-export async function meetingState(db: any, invite: any, user: { id: string; role?: string; name?: string } | null): Promise<Json> {
+export async function meetingState(db: any, invite: any, user: { id: string; role?: string; name?: string; email?: string | null } | null): Promise<Json> {
   const problem = meetingInviteProblem(invite)
-  if (problem) return { status: 200, body: { ok: true, level: 'NONE', problem } }
+  if (problem) return { status: 200, body: { ok: true, level: 'NONE', problem, viewerUserId: user?.id ?? null } }
   const meeting = invite.meeting
   const access = await meetingAccessFor(db, invite, user)
   const base = {
@@ -43,10 +43,10 @@ export async function meetingState(db: any, invite: any, user: { id: string; rol
     // يُملأ نموذج إنشاء حساب الزائر في صفحة الدعوة باسمه مسبقًا.
     return {
       status: 200,
-      body: { ok: true, level: 'TEASER', loginRequired: true, meeting: teaserOf(meeting), myInvite: { inviteeName: invite.inviteeName }, ...base },
+      body: { ok: true, level: 'TEASER', loginRequired: true, viewerUserId: null, meeting: teaserOf(meeting), myInvite: { inviteeName: invite.inviteeName }, ...base },
     }
   }
-  if (access.level === 'NONE') return { status: 200, body: { ok: true, level: 'NONE', problem: 'CLAIMED_BY_OTHER' } }
+  if (access.level === 'NONE') return { status: 200, body: { ok: true, level: 'NONE', problem: access.reason || 'CLAIMED_BY_OTHER', viewerUserId: user.id } }
   // فتح الدعوة من صاحبها المحتمل/المستلم يُسجَّل (مقيّدًا زمنيًا)
   if (!invite.lastOpenedAt || Date.now() - new Date(invite.lastOpenedAt).getTime() > 5 * 60_000) {
     await db.adminMeetingInvite.update({ where: { id: invite.id }, data: { lastOpenedAt: new Date() } }).catch(() => {})
@@ -80,6 +80,14 @@ export async function meetingState(db: any, invite: any, user: { id: string; rol
     body: {
       ok: true,
       level: access.level,
+      // Bind this state (especially FULL details) to the server session
+      // viewer in the same response; the client must not trust a stale
+      // local store identity after an account switch in another tab.
+      viewerUserId: user.id,
+      // The mobile in-Academy player is keyed by the claimed invitation ID.
+      // Expose that identifier only after FULL access is proven; the claimed
+      // endpoint still rechecks the session owner on every join.
+      ...(access.level === 'FULL' ? { claimedInviteId: invite.id } : {}),
       canOperateAi: access.level === 'FULL' && user.role === 'ADMIN' && meeting.aiAssistantEnabled === true && ['ZOOM', 'PLATFORM'].includes(meeting.provider),
       meeting: access.level === 'FULL'
         ? {
@@ -104,7 +112,7 @@ export async function meetingState(db: any, invite: any, user: { id: string; rol
 export async function meetingAction(
   db: any,
   invite: any,
-  user: { id: string; role?: string; name?: string } | null,
+  user: { id: string; role?: string; name?: string; email?: string | null } | null,
   action: string,
   payload?: { question?: string; text?: string; userText?: string; aiText?: string },
 ): Promise<Json> {
@@ -115,10 +123,10 @@ export async function meetingAction(
   const access = await meetingAccessFor(db, invite, user)
 
   if (action === 'claim') {
-    if (access.level === 'NONE') return { status: 403, body: { error: 'هذه الدعوة مستلَمة من حساب آخر', code: 'CLAIMED_BY_OTHER' } }
+    if (access.level === 'NONE') return { status: 403, body: { error: access.reason === 'INVITE_EMAIL_MISMATCH' ? 'هذه الدعوة مخصصة لبريد آخر' : 'هذه الدعوة مستلَمة من حساب آخر', code: access.reason || 'CLAIMED_BY_OTHER' } }
     if (access.level === 'FULL') return { status: 200, body: { ok: true, alreadyClaimed: true } }
-    const claimed = await claimMeetingInvite(db, invite, user.id)
-    if (!claimed.ok) return { status: 403, body: { error: 'هذه الدعوة مستلَمة من حساب آخر', code: claimed.code } }
+    const claimed = await claimMeetingInvite(db, invite, user)
+    if (!claimed.ok) return { status: 403, body: { error: claimed.code === 'INVITE_EMAIL_MISMATCH' ? 'هذه الدعوة مخصصة لبريد آخر' : 'هذه الدعوة مستلَمة من حساب آخر', code: claimed.code } }
     return { status: 200, body: { ok: true } }
   }
 
@@ -149,7 +157,15 @@ export async function meetingAction(
       const match = String(meeting.meetingUrl).match(/^https:\/\/[a-z0-9.-]*zoom\.us\/j\/(\d{9,11})(?:[/?#]|$)/i)
       const sdkKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
       const sdkSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
-      if (match && sdkKey && sdkSecret) {
+      const hasPwdParam = (() => {
+        try { return new URL(String(meeting.meetingUrl)).searchParams.has('pwd') } catch { return false }
+      })()
+      // JOINED above is only the entry attempt; incomplete Zoom setup must
+      // be explicit and must not become PRESENT or erase that attempt.
+      if (!match) result.zoomSdkError = 'ZOOM_MEETING_NUMBER_INVALID'
+      else if (hasPwdParam && !meeting.meetingPasscode) result.zoomSdkError = 'ZOOM_PASSCODE_REQUIRED'
+      else if (!sdkKey || !sdkSecret) result.zoomSdkError = 'ZOOM_SDK_NOT_CONFIGURED'
+      if (match && sdkKey && sdkSecret && (!hasPwdParam || meeting.meetingPasscode)) {
         const now = Math.floor(Date.now() / 1000)
         const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
         const unsigned = encode({ alg: 'HS256', typ: 'JWT' }) + '.' + encode({

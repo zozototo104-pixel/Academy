@@ -1,11 +1,19 @@
-import { createHash } from 'crypto'
-import { failureState, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { campusChatBudget, CAMPUS_CHAT_ATTEMPTS } from './campus-chat-budget'
+import { createHash, randomUUID } from 'crypto'
+import { readLocalQuotaHeadroom } from './ai-quota-headroom-adapter'
+import { createDeclaredQuotaDispatch, LocalQuotaAdmissionDenied, localQuotaClaims, localQuotaTokenReservation, type QuotaDispatch } from './ai-quota-admission'
+import { createPostgresQuotaLeaseStore, type QuotaLeaseStore } from './ai-quota-lease'
+import { AI_QUOTA_IDENTITY_SETTING, parseQuotaRegistry, quotaCredential, quotaIdentitySecret, quotaRegistryMalformed, activeQuotaGroups, quotaPoolCooldownKey, quotaRegistryRevision, parseQuotaPoolCooldown, scopedQuotaFailure, stoppedByQuotaPool, type QuotaGroup } from './ai-quota-identity'
+import { failureState, readinessForTask, loadVerdicts, readinessKey, readinessKeyScope, readinessWaitError, saveVerdict, verdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { evaluateProbeResponse } from './ai-capability-probes'
+import { parseRetryAfterMs } from './ai-retry'
+import { inventorySettingKey, parseInventory, persistInventory, projectInventory, settleInventory, type InventorySnapshot, type InventorySave } from './ai-inventory'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { db } from '@/lib/db'
 import { dbConnectionErrorCode } from '@/lib/db-connection-errors'
-import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
+import { AUTO_LAST_SUCCESS_PREFIX, readLastSuccess, autoBatches, autoCostTier, clearObsoleteCostReason, isTrialCostTier, AI_AUTO_MODE_CONFIG_KEY, AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_RANKING_ASR_KEY, AUTO_PURPOSES, autoRankingKey, AutoNoModelError, classifyAutoFailure, classifyAutoNoModel, emptyProviderDownState, filterVoiceModelsFromTextRanking, isAutoModeEnabled, isAutoRankingStale, isProviderDownLike, noModelPendingKey, parseAsrRanking, parseAutoModeConfig, parseAutoRanking, parseAutoRankingPayload, parseNoModelPendingEvent, recordNoModelPendingEvent, recordProviderDownHit, reconcileDiscoveryCatalog, resolveAutoCandidates, stickyOrderUnderAuto, TEXT_AI_RUN_TIMEOUT, type AsrRankingEntry, type AutoCandidate, type AutoBatchHeadroom, type AutoNoModelBootstrapSummary, type ProviderDownState } from '@/lib/ai-auto-mode'
 import { enforceAiUserDailyCostCap, estimateAiCostCents, estimatePromptTokens, recordAiUsage } from '@/lib/ai-usage-accounting'
 import { decryptSecret, isEncryptedSecret, isSecretKeyName, keyHashForRateLimit, redactSecrets, unsealSettingSecret } from '@/lib/secret-crypto'
 
@@ -174,8 +182,6 @@ export interface TextAiAttachment {
 }
 
 export interface TextAiCallOpts {
-  /** Exclude paid and unclassified requests before provider execution. */
-  confirmedFreeOnly?: boolean
   system: string
   history: TextAiTurn[]
   temperature?: number
@@ -207,8 +213,16 @@ export interface TextAiCallOpts {
   allowAlborihiCrossFamilyVerifier?: boolean
   deadlineMs?: number
   timeoutMs?: number
+  // Campus requests only: an empty reply or an oversized-payload
+  // rejection is a property of the model + this exact payload, not of
+  // the key, so skip straight to the next model instead of retrying
+  // the same model on every key and burning the campus deadline.
+  // Unset (the rest of the platform) = unchanged key-by-key behavior.
+  skipModelOnEmptyOrOversized?: boolean
   // Checkpointed jobs can let the scheduler resume after a database interruption.
   preserveDbSettingsConnectionError?: boolean
+  // Checkpointed summary jobs need a typed wait if no request was sent.
+  reportPreflightProviderWait?: boolean
   stickyScope?: string
   userId?: string | null
   taskType?: string
@@ -230,6 +244,9 @@ export interface TextAiAttemptDiagnostics {
   status?: number
   error?: string
   requestId?: string
+  failureKind?: ReturnType<typeof classifyAutoFailure>['failureKind']
+  cooldownScope?: ReturnType<typeof classifyAutoFailure>['cooldownScope']
+  errorCode?: string
   at: string
 }
 
@@ -418,11 +435,13 @@ type ModelCapability = {
   pdf?: boolean; ocr?: boolean; academic?: boolean; extraction?: boolean;
   enrichment?: boolean; audit?: boolean; tools?: boolean; voice?: boolean;
   maxOutputTokens?: number; costTier?: 'free' | 'paid' | 'unknown';
+  costEvidence?: 'zero_price' | 'free_flag' | 'unverified';
+  healthFreeEvidence?: 'zero_price' | 'free_flag';
   inferred?: boolean;
 }
 export type { ModelCapability }
 type FreeModelsCacheEntry = {
-  at: number; models: string[]; capabilities?: Record<string, ModelCapability>; discoveryOk?: boolean; sourceCount?: number;
+  at: number; models: string[]; capabilities?: Record<string, ModelCapability>; paidModels?: string[]; discoveryOk?: boolean; sourceCount?: number;
   // Step 3 — discovery freshness + retirement state, persisted in the SAME
   // AI_MODELS_AVAILABLE:<cacheKey> payload (no second cache).
   // discoveredAt: first time this provider's catalog was seen.
@@ -433,20 +452,66 @@ type FreeModelsCacheEntry = {
   discoveredAt?: number; lastError?: string; retired?: string[]; renamed?: Record<string, string>; missedCounts?: Record<string, number>;
 }
 const freeModelsCache = new Map<string, FreeModelsCacheEntry>()
+// A per-call observation, not the shared or persistent discovery cache.
+// It is emitted only by a successful network fetch using the supplied key.
+type HealthCatalogCapture = (entry: FreeModelsCacheEntry) => void
+type InventoryObserver = (payload: unknown, redirected?: boolean) => void
 
 type TextAiSettingStore = {
   read(keys: string[]): Promise<Record<string, string>>
   write(key: string, value: string): Promise<void>
+  compareAndSet?(key: string, expected: string, value: string): Promise<boolean>
   delete?(key: string): Promise<void>
   increment?(key: string, amount: number): Promise<number>
   scan?(prefix: string): Promise<Record<string, string>>
 }
 
 let injectedStore: TextAiSettingStore | null = null
+let injectedQuotaStore: QuotaLeaseStore | null = null
+export function __setTextAiQuotaLeaseStoreForTests(store:QuotaLeaseStore|null) { injectedQuotaStore=store }
 let persistentCooldownCache: { at: number; values: Record<string, string> } | null = null
 let routerRequestSeq = 0
 type StickyModel = { provider: ConcreteProvider; model: string; key: string; at: number }
 const stickyModels = new Map<string, StickyModel>()
+
+// OpenRouter's non-streaming response usage.cost is an actual, billed
+// credit amount. Never infer a charge from output, token counts, or estimates.
+// Scope the sticky positive observation to the *exact* request route/key.
+const reportedPaidMemory = new Set<string>()
+function reportedPaidKey(provider: string, baseUrl: string, key: string, model: string): string | undefined {
+  if (baseUrl !== 'https://openrouter.ai/api/v1' || !key ||
+      (provider !== 'OPENROUTER' && !isCustomTextAiProviderId(provider))) return undefined
+  return 'AI_REPORTED_PAID:' + createHash('sha256').update(JSON.stringify([provider, baseUrl, key, model])).digest('hex')
+}
+function isReportedPaidRecord(raw: string | undefined): boolean {
+  try {
+    const row = JSON.parse(raw || '')
+    return row?.source === 'openrouter_usage_cost' && typeof row.costCredits === 'number' &&
+      Number.isFinite(row.costCredits) && row.costCredits > 0
+  } catch { return false }
+}
+class ReportedPaidRegistryUnavailable extends Error { constructor() { super('REPORTED_PAID_REGISTRY_UNAVAILABLE') } }
+async function readReportedPaidKeys(identities: string[], preserveDbError = false, strict = false): Promise<Set<string>> {
+  const unique = [...new Set(identities)]
+  const result = new Set(unique.filter(id => reportedPaidMemory.has(id)))
+  const unread = unique.filter(id => !result.has(id))
+  if (!unread.length) return result
+  try {
+    const rows = await settingStore().read(unread)
+    for (const id of unread) if (isReportedPaidRecord(rows[id])) result.add(id)
+  } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); if (strict) throw new ReportedPaidRegistryUnavailable() }
+  return result
+}
+async function observeReportedPaid(provider: string, baseUrl: string, key: string, model: string, data: any, response: Response) {
+  const id = reportedPaidKey(provider, baseUrl, key, model)
+  const cost = data?.usage?.cost
+  if (!id || !response.ok || response.redirected || typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return
+  // Even an empty/invalid response may have already been billed. Mark it
+  // before any validation or repair can dispatch the same billed route.
+  reportedPaidMemory.add(id)
+  try { await settingStore().write(id, JSON.stringify({ source: 'openrouter_usage_cost', costCredits: cost, observedAt: Date.now() })) }
+  catch { console.warn('[text-ai-router] provider-reported charge could not be persisted', {provider,model}); /* response already billed; do not replay */ }
+}
 
 function hasDatabaseUrl(): boolean {
   return !!String(process.env.DATABASE_URL || '').trim()
@@ -464,6 +529,16 @@ function defaultSettingStore(): TextAiSettingStore {
     async write(key, value) {
       if (!hasDatabaseUrl()) return
       await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
+    },
+    async compareAndSet(key, expected, value) {
+      if (!hasDatabaseUrl()) return false
+      if (expected) return (await db.setting.updateMany({ where: { key, value: expected }, data: { value } })).count === 1
+      return (await db.$executeRaw`
+        INSERT INTO "Setting" ("key", "value", "updatedAt")
+        VALUES (${key}, ${value}, NOW())
+        ON CONFLICT ("key") DO UPDATE SET "value" = EXCLUDED."value", "updatedAt" = NOW()
+        WHERE "Setting"."value" = ${expected}
+      `) === 1
     },
     async delete(key) {
       if (!hasDatabaseUrl()) return
@@ -512,6 +587,7 @@ export function __resetTextAiStateForTests() {
   cachedRouterCooldownMinutes = normalizeRouterCooldownMinutesValue(env('AI_ROUTER_COOLDOWN_MINUTES')) || 15
   routerRequestSeq = 0
   stickyModels.clear()
+  reportedPaidMemory.clear()
 }
 
 function env(name: string): string {
@@ -945,6 +1021,13 @@ function aiDiscoveryTimeoutMs(): number {
   return 5000
 }
 
+// Only a local, pre-transport deadline proves this attempt was never sent.
+// Provider timeouts (including remote 504s) can still incur a charge.
+class UnsentDeadline extends Error {
+  readonly code = TEXT_AI_RUN_TIMEOUT
+  readonly status = 504
+}
+
 function deadlineExceeded(): Error {
   // Step 5 — a run timeout is its own code, TEXT_AI_RUN_TIMEOUT,
   // distinct from TEXT_AI_ROUTER_FAILED: background jobs treat it as
@@ -952,16 +1035,13 @@ function deadlineExceeded(): Error {
   // "all models exhausted". The message stays AI_DEADLINE_EXCEEDED so
   // existing message-based checks keep working; question-verifier.ts
   // accepts both codes.
-  const err: any = new Error('AI_DEADLINE_EXCEEDED')
-  err.code = TEXT_AI_RUN_TIMEOUT
-  err.status = 504
-  return err
+  return Object.assign(new Error('AI_DEADLINE_EXCEEDED'), { code: TEXT_AI_RUN_TIMEOUT, status: 504 })
 }
 
 function remainingTimeoutMs(deadlineMs?: number, defaultTimeoutMs = aiProviderTimeoutMs()): number {
   if (!Number.isFinite(deadlineMs || NaN)) return defaultTimeoutMs
   const remaining = Math.floor(Number(deadlineMs) - Date.now())
-  if (remaining <= 0) throw deadlineExceeded()
+  if (remaining <= 0) throw new UnsentDeadline('AI_DEADLINE_EXCEEDED')
   return Math.max(1, Math.min(defaultTimeoutMs, remaining))
 }
 
@@ -969,11 +1049,12 @@ function remainingTimeoutMs(deadlineMs?: number, defaultTimeoutMs = aiProviderTi
 // inside its socket lookup; we validate every returned address there and pass
 // the validated address directly to the socket. Ordinary fetch would resolve
 // DNS again after a preflight check (DNS rebinding / SSRF).
-async function fetchCustomTextAiWithPinnedDns(provider: string, url: string, init: RequestInit, timeoutMs: number, deadlineMs?: number): Promise<Response> {
+async function fetchCustomTextAiWithPinnedDns(provider: string, url: string, init: RequestInit, timeoutMs: number, deadlineMs?: number, beforeTransport?:()=>void): Promise<Response> {
   normalizeCustomTextAiUrl(url) // HTTPS, public DNS name, no userinfo or nonstandard port.
   if (init.body != null && typeof init.body !== 'string') throw new Error('CUSTOM_PROVIDER_INVALID_BODY')
   const effectiveTimeoutMs = remainingTimeoutMs(deadlineMs, timeoutMs)
   return new Promise<Response>((resolve, reject) => {
+    beforeTransport?.()
     const request = httpsRequest(url, {
       method: init.method || 'GET',
       headers: { 'accept-encoding': 'identity', ...Object.fromEntries(new Headers(init.headers).entries()) },
@@ -1038,7 +1119,8 @@ async function fetchCustomTextAiWithPinnedDns(provider: string, url: string, ini
   })
 }
 
-export async function __testFetchWithTimeout(provider: string, url: string, init: RequestInit = {}, timeoutMs = aiProviderTimeoutMs(), deadlineMs?: number): Promise<Response> {
+export async function __testFetchWithTimeout(provider: string, url: string, init: RequestInit = {}, timeoutMs = aiProviderTimeoutMs(), deadlineMs?: number, beforeTransport?:()=>void): Promise<Response> {
+  if (beforeTransport && isCustomTextAiProviderId(provider)) return fetchCustomTextAiWithPinnedDns(provider,url,init,timeoutMs,deadlineMs,beforeTransport)
   if (isCustomTextAiProviderId(provider)) return fetchCustomTextAiWithPinnedDns(provider, url, init, timeoutMs, deadlineMs)
   const effectiveTimeoutMs = remainingTimeoutMs(deadlineMs, timeoutMs)
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -1048,6 +1130,7 @@ export async function __testFetchWithTimeout(provider: string, url: string, init
     : fallbackController.signal
   if (signal === fallbackController.signal) timer = setTimeout(() => fallbackController.abort(), effectiveTimeoutMs)
   try {
+    if(beforeTransport){beforeTransport();return await fetch(url,{...init,redirect:'error',signal})}
     return await fetch(url, { ...init, signal })
   } catch (e: any) {
     if (e?.name === 'AbortError' || e?.name === 'TimeoutError' || signal.aborted) {
@@ -1069,6 +1152,18 @@ function isTimeoutLike(e: any): boolean {
   const status = Number(e?.status || e?.code || 0)
   return status === 504 || /timeout|timed out|abort|deadline|etimedout|ai_provider_timeout/i.test(msg)
 }
+
+function isEmptyOrOversizedLike(e: any): boolean {
+  const msg = String(e?.message || e || '').toLowerCase()
+  const status = Number(e?.status || e?.code || 0)
+  return status === 413
+    || /empty_response|empty response|payload too large|request too large|message too long|context[_ ]length|maximum context|too many tokens|input.*too long/.test(msg)
+    // Groq's actual oversized rejection: "Please reduce the length of
+    // the messages or completion." (also seen as messages/completion).
+    || /reduce (?:the )?length of (?:the )?(?:messages(?:\s*\/\s*completion)?|completion)/.test(msg)
+}
+
+export const __testEmptyOrOversizedLikeForTests = isEmptyOrOversizedLike
 
 function isDeadModelLike(e: any): boolean {
   const msg = String(e?.message || e || '').toLowerCase()
@@ -1141,12 +1236,26 @@ function rateLimitMessageMentionsSpecificModel(model: string, message: unknown):
   return !!((safeModel && msg.includes(safeModel)) || /per model|model:\s*[a-z0-9][a-z0-9_.\/:\-]*|for\s+(the\s+)?model\s+[a-z0-9][a-z0-9_.\/:\-]*|on\s+[a-z0-9][a-z0-9_.\/:\-]*[:/.\-][a-z0-9_.\/:\-]*/i.test(msg))
 }
 
-export function classifyRateLimitScope(model: string, message: unknown, status?: number): 'model' | 'key' {
+function explicitAccountAllowance(message: unknown, status?: number): boolean {
+  const text = String(message || '')
+  return Number(status || 429) === 429 &&
+    !/\bper[-\s]+model\b|\bmodel[-\s]+(?:specific|level|rate[-\s]*limit|quota)\b/i.test(text) &&
+    /\b\d+(?:\.\d+)?\s+(?:requests?|calls?|tokens?)\s+(?:per|every)\s+(?:\d+(?:\.\d+)?\s+)?(?:seconds?|minutes?|hours?|days?)\s+(?:for|per)\s+(?:(?:this|the|your)\s+)?account\b/i.test(text)
+}
+
+export function classifyRateLimitScope(model: string, message: unknown, status?: number, auto = false, strictAccountScope = false): 'model' | 'key' {
   const msg = String(message || '').toLowerCase()
   const mentionsSpecificModel = rateLimitMessageMentionsSpecificModel(model, msg)
   if (Number(status || 0) === 402 || /free-models-per-day|insufficient_quota|billing|credit|insufficient balance/i.test(msg)) return 'key'
+  if (strictAccountScope && explicitAccountAllowance(msg, status)) return 'key'
+  // Bounded CHAT only: explicit account-wide quota wording takes priority
+  // over an incidental model name, but an expressly per-model cap remains
+  // model-scoped. A bare mention of an account is not evidence of scope.
+  if (strictAccountScope &&
+    !/\bper[-\s]+model\b|\bmodel[-\s]+(?:specific|level|rate limit|quota)\b/i.test(msg) &&
+    /\b(?:rate[-\s]*limit|quota)\b[^.!?;]{0,80}\b(?:for|per)\s+(?:(?:this|the|your)\s+)?account\b|\baccount[-\s]+(?:wide|level|rate[-\s]*limit|quota|limit)\b/i.test(msg)) return 'key'
   if (mentionsSpecificModel) return 'model'
-  if (/organization|account limit|api[_ -]?key|\bkey\b/i.test(msg) || (/per day/i.test(msg) && /account/i.test(msg))) return 'key'
+  if (/organization|account limit|api[_ -]?key|\bkey\b/i.test(msg) || (auto && /account (?:rate |quota )?limit|account quota/i.test(msg)) || (/per day/i.test(msg) && /account/i.test(msg))) return 'key'
   if (/per minute|every\s+\d+(?:\.\d+)?\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes)|\brpm\b|\btpm\b/i.test(msg)) return 'model'
   return 'model'
 }
@@ -1161,8 +1270,8 @@ export function accountRateLimitStopMessage(args: { provider: string; model: str
   const status = Number(args.status || 0)
   if (status && status !== 429) return null
   const msg = String(args.message || '')
-  if (rateLimitMessageMentionsSpecificModel(args.model, msg)) return null
-  const accountScope = /for this account|per account|account[-\s]?(wide|level)?\s*(rate\s*)?limit|rate limit[^.]*\baccount\b|account quota/i.test(msg)
+  if (rateLimitMessageMentionsSpecificModel(args.model, msg) && !explicitAccountAllowance(msg, status)) return null
+  const accountScope = explicitAccountAllowance(msg, status) || /for this account|per account|account[-\s]?(wide|level)?\s*(rate\s*)?limit|rate limit[^.]*\baccount\b|account quota/i.test(msg)
   if (!accountScope && classifyRateLimitScope(args.model, msg, status || 429) !== 'key') return null
   if (!accountScope && !/rate.?limit|too many requests|quota/i.test(msg)) return null
   const retrySeconds = msg.match(/retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*s/i)
@@ -1172,7 +1281,41 @@ export function accountRateLimitStopMessage(args: { provider: string; model: str
   return `توقف الاختبار عند أول حدّ حساب: مزود ${args.provider} وصل حد الطلبات على مستوى الحساب${maxPerMinute ? ` (${maxPerMinute[1]} طلبات بالدقيقة)` : ''}${waitSeconds > 0 ? ` — انتظر ${waitSeconds} ثانية ثم أعد الاختبار` : ''}. لم تُجرَّب باقي النماذج حتى لا تُحرق حصة الدقيقة.`
 }
 
-function rateLimitCooldownMinutes(e: any, message: string, model?: string): number {
+// HTTP Retry-After is expressed in seconds or an HTTP-date, never in
+// milliseconds. Keep it separate from provider-native delay fields whose
+// legacy unit handling must remain unchanged.
+function headerRetryAfterCooldownMinutes(e: any): number | undefined {
+  const raw = String(e?.retryAfterHeader || '').trim()
+  if (!raw) return
+  // Validate the HTTP grammar here: the shared parser is intentionally
+  // permissive for other callers (e.g. Number('1e6') and Date.parse(ISO)).
+  // For dates, the canonical round-trip also rejects impossible calendar
+  // dates, incorrect weekdays and silently normalized clock values.
+  if (!/^\d+$/.test(raw)) {
+    if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(raw)) return
+    const date = new Date(raw)
+    if (!Number.isFinite(date.getTime()) || date.toUTCString() !== raw) return
+  }
+  const now = Date.now()
+  const delayMs = parseRetryAfterMs(raw, now)
+  if (delayMs == null || !Number.isFinite(delayMs) || delayMs <= 0) return
+  const minutes = Math.max(1, Math.ceil(delayMs / 60_000))
+  // Reject unrepresentable dates rather than crashing while persisting a
+  // cooldown. The provider's existing fallback still applies.
+  if (Number.isFinite(new Date(now + minutes * 60_000).getTime())) return minutes
+}
+
+function providerHeaderCooldownMinutes(e: any, includeMs = false): number | undefined {
+  const headerMinutes = headerRetryAfterCooldownMinutes(e)
+  const rawMs = includeMs ? String(e?.retryAfterMsHeader || '').trim() : ''
+  const milliseconds = /^\d+$/.test(rawMs) ? Number(rawMs) : NaN
+  const roundedMinutes = Number.isFinite(milliseconds) && milliseconds > 0 ? Math.max(1, Math.ceil(milliseconds / 60_000)) : undefined
+  const msHeaderMinutes = roundedMinutes !== undefined && Number.isFinite(new Date(Date.now() + roundedMinutes * 60_000).getTime()) ? roundedMinutes : undefined
+  if (headerMinutes !== undefined || msHeaderMinutes !== undefined) return Math.max(headerMinutes || 0, msHeaderMinutes || 0)
+}
+function rateLimitCooldownMinutes(e: any, message: string, model?: string, includeMs = false): number {
+  const headerMinutes = providerHeaderCooldownMinutes(e, includeMs)
+  if (headerMinutes !== undefined) return headerMinutes
   const retryDelay = Number(e?.retryDelay || e?.retry_after || e?.retryAfter || 0)
   if (Number.isFinite(retryDelay) && retryDelay > 0) return Math.max(1, Math.ceil(retryDelay / (retryDelay > 1000 ? 60_000 : 60)))
   const msg = String(message || '')
@@ -1182,6 +1325,23 @@ function rateLimitCooldownMinutes(e: any, message: string, model?: string): numb
   if (minutes) return Math.max(1, Math.ceil(Number(minutes[1])))
   if (model && rateLimitMessageMentionsSpecificModel(model, msg) && /per\s*day|perday|daily/i.test(msg)) return 60
   return 2
+}
+
+// Account-wide evidence is stronger than a model cooldown. Honor the
+// longest explicit provider delay; absent a reset, wait the full allowance
+// interval rather than assuming a short reset for a long-period account cap.
+function accountAllowanceCooldownMinutes(e: any, message: string): number {
+  const text = String(message || '')
+  const secondsPerUnit = (unit: string): number => /^d/i.test(unit) ? 86400 : /^h/i.test(unit) ? 3600 : /^m/i.test(unit) ? 60 : 1
+  const explicitBodyWait = [...text.matchAll(/\bretry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d)\b/gi)]
+    .map(match => Number(match[1]) * secondsPerUnit(match[2]))
+    .filter(seconds => Number.isFinite(seconds) && seconds > 0 && Number.isFinite(new Date(Date.now() + seconds * 1000).getTime()))
+  const header = providerHeaderCooldownMinutes(e, true)
+  const reportedWait = Math.max(0, header || 0, ...explicitBodyWait.map(seconds => Math.ceil(seconds / 60)))
+  if (reportedWait > 0) return reportedWait
+  const allowance = text.match(/\b\d+(?:\.\d+)?\s+(?:requests?|calls?|tokens?)\s+(?:per|every)\s+(?:(\d+(?:\.\d+)?)\s+)?(seconds?|minutes?|hours?|days?)\s+(?:for|per)\s+(?:(?:this|the|your)\s+)?account\b/i)
+  const period = allowance ? Math.ceil(Number(allowance[1] || 1) * secondsPerUnit(allowance[2]) / 60) : 0
+  return Math.max(rateLimitCooldownMinutes(e, text, undefined, true), Number.isFinite(period) && Number.isFinite(new Date(Date.now() + period * 60_000).getTime()) ? period : 0)
 }
 
 function shouldEscalateModelRateLimit(provider: string, key: string, model: string, message: string): boolean {
@@ -1272,22 +1432,41 @@ function rethrowDbConnectionIfPreserved(error: unknown, preserve: boolean) {
   if (preserve && dbConnectionErrorCode(error)) throw error
 }
 
-async function readSettings(keys: string[], preserveDbError = false): Promise<Record<string, string>> {
+// Only the new durable OpenRouter CHAT pricing observation uses this
+// strict read. Existing legacy discovery and routing retain their fallback
+// behavior when a setting is missing or cannot be decrypted.
+const OPENROUTER_PRICE_SETTINGS = new Set([
+  AI_AUTO_MODE_ENABLED_KEY, 'AI_PROVIDER_TIERS', 'AI_PAID_MODELS', 'AI_PAID_USAGE_MODE',
+  'OPENROUTER_BASE_URL', 'OPENROUTER_API_KEY', 'OPENROUTER_API_KEYS',
+])
+async function readSettings(keys: string[], preserveDbError = false, strictOpenRouterPriceRead = false): Promise<Record<string, string>> {
   try {
     const values = await settingStore().read(keys)
     const out: Record<string, string> = {}
-    for (const key of keys) out[key] = decryptSettingValue(key, String(values[key] || ''))
+    for (const key of keys) {
+      if (strictOpenRouterPriceRead && OPENROUTER_PRICE_SETTINGS.has(key) &&
+          (!Object.hasOwn(values, key) || typeof values[key] !== 'string')) throw Error('OPENROUTER_PRICE_SETTINGS_UNAVAILABLE')
+      const raw = String(values[key] || '')
+      const decoded = decryptSettingValue(key, raw)
+      // The canonical settings reader returns an empty value for unreadable
+      // encrypted/legacy plaintext credentials. That is appropriate for
+      // diagnostics but cannot prove the configured key set for a write.
+      if (strictOpenRouterPriceRead && (key === 'OPENROUTER_API_KEY' || key === 'OPENROUTER_API_KEYS') &&
+          raw.trim() && !parseKeys(decoded).length) throw Error('OPENROUTER_PRICE_CREDENTIAL_UNAVAILABLE')
+      out[key] = decoded
+    }
     return out
   } catch (error) {
+    if (strictOpenRouterPriceRead) throw error
     rethrowDbConnectionIfPreserved(error, preserveDbError)
-    return Object.fromEntries(keys.map((k) => [k, '']))
+    return {...Object.fromEntries(keys.map((k) => [k, ''])),...(keys.includes(AI_QUOTA_IDENTITY_SETTING)?{_quotaRegistryReadFailed:'1'}:{})}
   }
 }
 
-async function settings(preserveDbError = false) {
+async function settings(preserveDbError = false, strictOpenRouterPriceRead = false) {
   const rows = await readSettings([
     'AI_TEXT_PROVIDER', 'AI_ROUTER_POLICY', 'AI_ROUTER_POLICY_SOURCE', 'AI_POLICY_RANK_BY', 'AI_FAMILY_QUALITY_ORDER', 'AI_FAMILY_COST_ORDER', 'AI_PROVIDER_TIERS', 'AI_PAID_FIRST', 'AI_ROUTER_ALLOW_PUBLIC_GATEWAYS', 'AI_ACADEMIC_ALLOWLIST', 'AI_ACADEMIC_ALLOWLIST_STRICT', 'AI_VERIFIER_PREFERRED', 'AI_VERIFIER_STRICT', 'AI_STICKY_ON_SUCCESS', 'AI_ROUTER_COOLDOWN_MINUTES', 'AI_PROVIDER_FALLBACK_ORDER', 'AI_PROVIDER_FALLBACK_ORDER_ENABLED',
-    AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
+    AI_AUTO_MODE_ENABLED_KEY, AI_AUTO_MODE_CONFIG_KEY, AI_QUOTA_IDENTITY_SETTING, ...AUTO_PURPOSES.map((purpose) => autoRankingKey(purpose)), AI_AUTO_RANKING_ASR_KEY,
     'AI_PAID_USAGE_MODE', 'AI_PAID_MODELS', 'AI_PAID_DAILY_LIMIT_USD', 'AI_PAID_MONTHLY_LIMIT_USD', 'AI_PROVIDER_TIER_OPENAI_COMPAT', CUSTOM_AI_PROVIDERS_SETTING,
     'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_TEXT_MODEL',
     'OPENAI_API_KEY', 'OPENAI_API_KEYS', 'OPENAI_TEXT_MODEL', 'OPENAI_BASE_URL',
@@ -1306,7 +1485,7 @@ async function settings(preserveDbError = false) {
     'CLOUDFLARE_API_KEY', 'CLOUDFLARE_API_KEYS', 'CLOUDFLARE_TEXT_MODEL', 'CLOUDFLARE_BASE_URL',
     'APINEX_API_KEY', 'APINEX_API_KEYS', 'APINEX_TEXT_MODEL', 'APINEX_BASE_URL',
     'OXION_API_KEY', 'OXION_API_KEYS', 'OXION_TEXT_MODEL', 'OXION_BASE_URL',
-  ], preserveDbError)
+  ], preserveDbError, strictOpenRouterPriceRead)
   const customProviders = parseCustomTextAiProviders(rows[CUSTOM_AI_PROVIDERS_SETTING])
   const customKeyRows = await readSettings(customProviders.map((entry) => customTextAiKeySetting(entry.id)), preserveDbError)
   const customProviderKeys: Record<string, string[]> = Object.fromEntries(customProviders.map((entry) => [
@@ -1324,10 +1503,15 @@ async function settings(preserveDbError = false) {
   const manualProviderOrderEnabled = manualOrderEnabledRaw === '' ? true : booleanSetting(manualOrderEnabledRaw)
   const openaiCompatBaseUrl = normalizeOpenAiCompatibleBaseUrl(rows.OPENAI_COMPAT_BASE_URL || env('OPENAI_COMPAT_BASE_URL') || '')
   const openaiCompatDefaults = isNvidiaOpenAiCompatibleBaseUrl(openaiCompatBaseUrl) ? NVIDIA_OPENAI_COMPAT_TEXT_MODELS : OPENAI_COMPAT_TEXT_MODELS
-  return {
+  const result = {
     provider,
     customProviders,
     customProviderKeys,
+    quotaRegistryRaw: rows[AI_QUOTA_IDENTITY_SETTING] || '',
+    quotaRegistryReadFailed: rows._quotaRegistryReadFailed==='1',
+    quotaRegistryMalformed: quotaRegistryMalformed(rows[AI_QUOTA_IDENTITY_SETTING]||''),
+    quotaRegistryConfigured: parseQuotaRegistry(rows[AI_QUOTA_IDENTITY_SETTING] || ''),
+    quotaRegistry: quotaIdentitySecret() ? parseQuotaRegistry(rows[AI_QUOTA_IDENTITY_SETTING] || '') : {version:1 as const,groups:[] as QuotaGroup[]},
     policy,
     policySource: normalizePolicySource(rows.AI_ROUTER_POLICY_SOURCE || env('AI_ROUTER_POLICY_SOURCE') || 'legacy'),
     policyRankBy: normalizePolicyRankBy(rows.AI_POLICY_RANK_BY || env('AI_POLICY_RANK_BY') || 'provider'),
@@ -1406,6 +1590,8 @@ async function settings(preserveDbError = false) {
     // code — the ranking only wins at call time, when ON.
     autoMode: isAutoModeEnabled(rows[AI_AUTO_MODE_ENABLED_KEY] || env(AI_AUTO_MODE_ENABLED_KEY)),
     autoConfig: parseAutoModeConfig(rows[AI_AUTO_MODE_CONFIG_KEY] || env(AI_AUTO_MODE_CONFIG_KEY) || ''),
+    autoRankingDates: Object.fromEntries(AUTO_PURPOSES.map(purpose =>
+      [purpose, parseAutoRankingPayload(rows[autoRankingKey(purpose)]).computedAt])),
     autoRankings: Object.fromEntries(
       // Step 7h: a live/TTS model id can never enter text routing, even
       // if a stored ranking row lists one — it is dropped here, at the
@@ -1419,10 +1605,32 @@ async function settings(preserveDbError = false) {
     openaiCompatModel: normalizeModel(rows.OPENAI_COMPAT_TEXT_MODEL || env('OPENAI_COMPAT_TEXT_MODEL'), openaiCompatDefaults),
     openaiCompatBaseUrl,
   }
+  const paidIdentities = Object.values(result.autoRankings).flatMap(candidates => candidates.flatMap(candidate => {
+    const custom = result.customProviders.find(entry => entry.id === candidate.provider && entry.enabled)
+    const base = candidate.provider === 'OPENROUTER' ? result.openrouterBaseUrl : custom?.baseUrl || ''
+    const keys = candidate.provider === 'OPENROUTER' ? result.openrouterKeys : result.customProviderKeys[candidate.provider] || []
+    return keys.flatMap(key => reportedPaidKey(candidate.provider, base, key, candidate.model) || [])
+  }))
+  return { ...result, reportedPaid: await readReportedPaidKeys(paidIdentities, preserveDbError), catalogPaid: new Set<string>() }
 }
 
 type Settings = Awaited<ReturnType<typeof settings>>
 type ConcreteProvider = Exclude<TextAiProvider, 'AUTO'>
+
+function reportedPaidForCurrentKeys(s: Settings, provider: ConcreteProvider, model: string): boolean {
+  const keys = providerKeys(s, provider)
+  return !!keys.length && keys.every(key => {
+    const id = reportedPaidKey(provider, baseFor(s, provider), key, model)
+    return !!id && (s.reportedPaid.has(id) || reportedPaidMemory.has(id))
+  })
+}
+async function reportedPaidForKey(s: Settings, provider: ConcreteProvider, key: string, model: string, preserveDbError = false): Promise<boolean> {
+  const id = reportedPaidKey(provider, baseFor(s, provider), key, model)
+  return !!id && (s.reportedPaid.has(id) || (await readReportedPaidKeys([id], preserveDbError, true)).has(id))
+}
+class ReportedPaidModelSkipped extends Error {
+  constructor() { super('REPORTABLE_PAID_MODEL_SKIPPED') }
+}
 
 function limitProviderModels(provider: Exclude<TextAiProvider, 'AUTO'>, models: string[], maxProviderModels?: Partial<Record<Exclude<TextAiProvider, 'AUTO'>, number>>) {
   const limit = Math.max(0, Math.floor(Number(maxProviderModels?.[provider] || 0)))
@@ -1491,6 +1699,43 @@ export async function textAiAutoConfiguredProviders(): Promise<string[]> {
   const s = await settings()
   return [...ROUTER_STATE_PROVIDERS, ...s.customProviders.filter((entry) => entry.enabled).map((entry) => entry.id)]
     .filter((provider) => providerKeys(s, provider).length > 0)
+}
+
+// Admin receives opaque credential identifiers only, never key material.
+export async function textAiQuotaIdentitySnapshot() {
+  if (!quotaIdentitySecret()) throw Error('QUOTA_IDENTITY_SECRET_UNAVAILABLE')
+  const s = await settings(true)
+  const providers = [...ROUTER_STATE_PROVIDERS, ...s.customProviders.filter(p=>p.enabled).map(p=>p.id)]
+  const credentials = providers.flatMap(provider => providerKeys(s,provider).map((key,index)=>quotaCredential(provider,baseFor(s,provider),key,index+1)))
+  return { credentials, registry: s.quotaRegistry, revision: quotaRegistryRevision(s.quotaRegistryRaw) }
+}
+
+// Shared read-only scope assessment: no dispatch or counter increments.
+function observedAccountCooldownWait(s: Settings, provider: ConcreteProvider, identity: ReturnType<typeof quotaCredential> | undefined, persistentCooldowns: Record<string,string>): number {
+  const registry = s.quotaRegistry
+  const currentAccount = identity && activeQuotaGroups(registry, identity).find(g => g.scope === 'account')
+  return Math.max(0, ...providerKeys(s, provider).map((otherKey, i) => {
+    const cooldown = persistentKeyCooldown(persistentCooldowns, provider, i + 1, otherKey) || activeMemoryCooldown(provider, otherKey)
+    if (cooldown?.status !== 429 || cooldown.reason !== 'ACCOUNT_QUOTA_EXHAUSTED') return 0
+    const otherAccount = currentAccount && activeQuotaGroups(registry, quotaCredential(provider, baseFor(s, provider), otherKey, i + 1)).find(g => g.scope === 'account')
+    return currentAccount && otherAccount && currentAccount.id !== otherAccount.id ? 0 : cooldown.until
+  }))
+}
+function declaredPoolCooldownWait(s: Settings, identity: ReturnType<typeof quotaCredential>, model: string, cooldowns: Map<string,number>, requireSeparateAccount: boolean): number {
+  return Math.max(0, ...s.quotaRegistry.groups.filter(g=>(cooldowns.get(g.id)||0)>Date.now() && stoppedByQuotaPool(s.quotaRegistry,identity,[g],model,requireSeparateAccount)).map(g=>cooldowns.get(g.id)||0))
+}
+
+async function saveQuotaPoolCooldown(group: QuotaGroup, until: number, errorCode: string, provenance = 'declared-pool+typed-upstream') {
+  const store = settingStore(), key = quotaPoolCooldownKey(group)
+  // Monotonic CAS, so a concurrent shorter cooldown cannot erase longer evidence.
+  if (!store.compareAndSet) return
+  try {
+    for (let i=0;i<3;i++) {
+      const raw = (await store.read([key]))[key] || ''
+      if (parseQuotaPoolCooldown(raw, Date.now()) >= until) return
+      if (await store.compareAndSet(key,raw,JSON.stringify({until,errorCode,provenance}))) return
+    }
+  } catch { /* Current request still stops the proven pool. Do not retry provider. */ }
 }
 
 type ClearTextAiRouterStateInput = {
@@ -1853,14 +2098,6 @@ function capabilityFromModelRow(row: any): ModelCapability {
   } else vision = false
   // Step 4 — further flags, each from explicit provider metadata only.
   // No name heuristic feeds these: a name is never proof of a capability.
-  const pricing = row?.pricing ?? row?.price ?? row?.cost
-  const pricedFields = pricing && typeof pricing === 'object' && !Array.isArray(pricing)
-    ? [pricing.prompt ?? pricing.input ?? pricing.prompt_tokens ?? pricing.input_tokens,
-       pricing.completion ?? pricing.output ?? pricing.completion_tokens ?? pricing.output_tokens]
-    : []
-  const costTier: ModelCapability['costTier'] = pricedFields.length && pricedFields.every((v: unknown) => v !== undefined)
-    ? (pricedFields.every((v: unknown) => zeroish(v)) ? 'free' : 'paid')
-    : (modelId(row).endsWith(':free') || row?.is_free === true || row?.free === true ? 'free' : 'unknown')
   const maxOutputTokens = Number(row?.max_output_tokens ?? row?.max_completion_tokens ?? capsObj?.max_output_tokens ?? NaN)
   return {
     contextLength: Number.isFinite(contextLength) ? contextLength : undefined,
@@ -1877,7 +2114,8 @@ function capabilityFromModelRow(row: any): ModelCapability {
     tools: boolCap('tools') === true || boolCap('function_calling') === true || supportedParameters.some((p) => /^(tools|function_calling|tool_choice)$/i.test(p)) ? true : undefined,
     voice: boolCap('voice') === true ? true : undefined,
     maxOutputTokens: Number.isFinite(maxOutputTokens) ? maxOutputTokens : undefined,
-    costTier,
+    ...catalogCost(row),
+    healthFreeEvidence: healthFreeEvidenceFromCatalog(row),
     inferred,
   }
 }
@@ -1892,6 +2130,103 @@ function zeroish(value: unknown): boolean {
   return Number.isFinite(n) && n === 0
 }
 
+const explicitlyZero = (value: unknown) => typeof value === 'number'
+  ? Number.isFinite(value) && value === 0
+  : typeof value === 'string' && /^(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/i.test(value.trim())
+
+// AUTO requires explicit evidence. Legacy name heuristics below are
+// confined to catalog discovery and never authorize a completion.
+function catalogCost(row: any): Pick<ModelCapability, 'costTier' | 'costEvidence'> {
+  const pricing = row?.pricing ?? row?.price ?? row?.cost
+  const denied = row?.free === false || row?.is_free === false
+  const unverified = { costTier: 'unknown', costEvidence: 'unverified' } as const
+  if (denied) return { costTier: 'paid' }
+  if (pricing == null) {
+    return row?.free === true || row?.is_free === true
+      ? { costTier: 'free', costEvidence: 'free_flag' } : { costTier: 'unknown' }
+  }
+  if (typeof pricing !== 'object' || Array.isArray(pricing)) return unverified
+  const input = pricing.prompt ?? pricing.input ?? pricing.prompt_tokens ?? pricing.input_tokens
+  const output = pricing.completion ?? pricing.output ?? pricing.completion_tokens ?? pricing.output_tokens
+  // Require both token prices and account for request or modality fees.
+  const charges = [input, output, ...Object.entries(pricing).filter(([name]) => !/^(?:unit|currency|denominator|per_tokens|tokens_per_unit)$/i.test(name)).map(([,charge]) => charge)]
+  const positive = (v: unknown) => (typeof v === 'number' ||
+    (typeof v === 'string' && /^(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v.trim()))) &&
+    Number.isFinite(Number(v)) && Number(v) > 0
+  if (charges.some(positive)) return { costTier: 'paid' }
+  if (!charges.every(v => explicitlyZero(v) || positive(v))) return unverified
+  return { costTier: 'free', costEvidence: 'zero_price' }
+}
+
+// The official authenticated catalog also lists presets and latest aliases.
+// Their routing can change the serving model and its price, so they can
+// never supply proof for themselves or their target. Recognize only these
+// documented virtual identities; malformed/secret-like IDs still invalidate
+// the entire observation, as do duplicates and incomplete envelopes.
+function isOpenRouterVirtualCatalogRow(row: Record<string, unknown>, key: string): boolean {
+  const id = row.id
+  const nonsecret = (value: string) => value.length <= 181 && !value.includes(key) &&
+    !value.includes('://') && !/(?:^|[:/@~])(?:sk-|AIza|gsk_|ghp_|Bearer)/i.test(value)
+  if (typeof id !== 'string' || !nonsecret(id)) return false
+  if (/^@preset\/[a-z0-9][a-z0-9_-]*$/i.test(id)) return true
+  if (!/^~[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*-latest$/i.test(id)) return false
+  const target = row.alias_target
+  if (!target || typeof target !== 'object' || Array.isArray(target) || !Object.hasOwn(target, 'slug')) return false
+  const slug = (target as Record<string, unknown>).slug
+  return typeof slug === 'string' && validModelName(slug) && slug.includes('/') && nonsecret(slug)
+}
+
+// OpenRouter's documented unfiltered, unpaginated GET /api/v1/models
+// returns data, total_count and links.next:null. Validate unique canonical
+// raw IDs *before* any projection can deduplicate or omit a nontext sibling.
+function projectCompleteOpenRouterChatCost(payload: unknown, at: number, key: string): InventorySnapshot | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const envelope = payload as Record<string, unknown>
+  const data = envelope.data
+  const links = envelope.links
+  if (Object.keys(envelope).some(k => !['data', 'total_count', 'links'].includes(k)) ||
+      !Array.isArray(data) || !Number.isSafeInteger(envelope.total_count) || envelope.total_count !== data.length ||
+      !links || typeof links !== 'object' || Array.isArray(links) ||
+      Object.keys(links).length !== 1 || (links as Record<string, unknown>).next !== null) return null
+  const identities = new Set<string>()
+  const concrete: Record<string, unknown>[] = []
+  for (const item of data) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || !Object.hasOwn(item, 'id') ||
+        typeof item.id !== 'string' || item.id !== item.id.trim() ||
+        'model_name' in item || 'model' in item) return null
+    const id = item.id.toLowerCase()
+    if (identities.has(id)) return null
+    identities.add(id)
+    if (!validModelName(item.id)) {
+      if (!isOpenRouterVirtualCatalogRow(item, key)) return null
+      continue
+    }
+    concrete.push(item)
+  }
+  if (identities.size !== envelope.total_count || !concrete.length) return null
+  // Complete raw coverage is separate from local text-capability filtering.
+  // The inventory projector may legitimately omit a unique nontext model,
+  // but its unsafe-ID/partial marker is never accepted as complete proof.
+  const observed = projectInventory({ data: concrete }, at, 'OPENROUTER', [key], row => {
+    const pricing = row.pricing
+    if (!pricing || typeof pricing !== 'object' || Array.isArray(pricing) ||
+        !Object.hasOwn(pricing, 'prompt') || !Object.hasOwn(pricing, 'completion') ||
+        'price' in row || 'cost' in row) return { costTier: 'unknown' }
+    return catalogCost(row)
+  })
+  return observed && !observed.partial ? observed : null
+}
+
+// The health button uses the same strict pricing evidence as discovery.
+function healthFreeEvidenceFromCatalog(row: unknown): ModelCapability['healthFreeEvidence'] {
+  const cost = catalogCost(row)
+  return cost.costTier === 'free' && (cost.costEvidence === 'zero_price' || cost.costEvidence === 'free_flag') ? cost.costEvidence : undefined
+}
+
+export function __testHealthFreeEvidenceFromCatalogForTests(row: unknown) {
+  return healthFreeEvidenceFromCatalog(row)
+}
+
 function strictlyFreeCustomModel(row: any, id: string): boolean {
   if (!id) return false
   // Explicit pricing always outranks free labels and model-name suffixes.
@@ -1901,9 +2236,6 @@ function strictlyFreeCustomModel(row: any, id: string): boolean {
     if (typeof publishedPrice !== 'object' || Array.isArray(publishedPrice)) return false
     const input = publishedPrice.prompt ?? publishedPrice.input ?? publishedPrice.prompt_tokens ?? publishedPrice.input_tokens
     const output = publishedPrice.completion ?? publishedPrice.output ?? publishedPrice.completion_tokens ?? publishedPrice.output_tokens
-    const explicitlyZero = (value: unknown) => typeof value === 'number'
-      ? Number.isFinite(value) && value === 0
-      : typeof value === 'string' && /^(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/i.test(value.trim())
     return explicitlyZero(input) && explicitlyZero(output)
   }
   return id.endsWith(':free') || /(^|[-_/:])free($|[-_/:])/.test(id) || row?.is_free === true || row?.free === true
@@ -2078,7 +2410,7 @@ export function __testGenericDiscoveryProvidersForTests(): string[] {
 // the provider health check (textAiDiscoveredModelsForProvider) both read
 // from here, so a provider whose models carry no free marking is still
 // discoverable for diagnostics — the free filter only ever narrows routing.
-async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUrl: string, key?: string, timeoutMs?: number): Promise<{ rows: Array<{ raw: any; id: string }>; sourceCount: number; ok: boolean; status?: number }> {
+async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUrl: string, key?: string, timeoutMs?: number, observeInventory?: InventoryObserver): Promise<{ rows: Array<{ raw: any; id: string }>; sourceCount: number; ok: boolean; status?: number }> {
   const normalizedBaseUrl = provider === 'OPENAI_COMPAT'
     ? normalizeOpenAiCompatibleBaseUrl(baseUrl)
     : (baseUrl || '').replace(/\/$/, '')
@@ -2094,8 +2426,27 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
     // catalog. Callers must keep the last good catalog (transient rule);
     // only `ok: true` may feed retirement detection.
     if (!response.ok) return { rows: [], sourceCount: 0, ok: false, status: response.status }
-    const data = await response.json().catch(() => ({}))
+    const data = await response.json()
     const sourceRows = rowsFromModelPayload(data)
+    // A successful HTTP status is not proof of a valid catalog. Preserve the
+    // prior execution and retirement state on malformed/error responses.
+    // Explicit empty arrays are still valid observations.
+    const knownEnvelope = Array.isArray(data) || Array.isArray(data?.models) ||
+      Array.isArray(data?.data) || Array.isArray(data?.results)
+    const reportsError = Boolean(data?.error) || data?.success === false || data?.ok === false ||
+      (Array.isArray(data?.errors) ? data.errors.length > 0 : Boolean(data?.errors)) ||
+      /^(error|failed|failure)$/i.test(String(data?.status)) || Number(data?.status) >= 400
+    if (!knownEnvelope || reportsError || sourceRows.some(row => {
+      const id = row?.id || row?.model_name || row?.model || row?.name
+      return typeof id !== 'string' || !id.trim() || /[\x00-\x1f\x7f]/.test(id) || /\s/.test(id.trim())
+    })) return { rows: [], sourceCount: 0, ok: false }
+    // Vendor-specific IDs may be valid catalog rows yet unsupported by our
+    // existing executable-name filter. Do not hide supported siblings, but
+    // do not erase the last good pool if no nonempty row can be recognized.
+    if (sourceRows.length && !sourceRows.some(row => validModelName(normalizeFreeModelName(provider, modelId(row))))) {
+      return { rows: [], sourceCount: 0, ok: false }
+    }
+    observeInventory?.(data, response.redirected)
     return {
       sourceCount: sourceRows.length,
       ok: true,
@@ -2113,7 +2464,7 @@ async function fetchOpenAiCompatibleModelRows(provider: ConcreteProvider, baseUr
 
 type AutoCatalogObserver = (id: string, raw: Record<string, unknown>) => void
 
-async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
+async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseUrl: string, key?: string, allowPaid = false, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<{ models: string[]; discoveryOk: boolean; sourceCount: number; lastError?: string }> {
   const normalizedBaseUrl = provider === 'OPENAI_COMPAT'
     ? normalizeOpenAiCompatibleBaseUrl(baseUrl)
     : (baseUrl || '').replace(/\/$/, '')
@@ -2122,7 +2473,7 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
   const adapter = discoveryAdapterFor(provider)
   const timeoutMs = adapter?.timeoutMs
   try {
-    const { rows: sourceRows, sourceCount, ok, status } = await fetchOpenAiCompatibleModelRows(provider, baseUrl, key, timeoutMs)
+    const { rows: sourceRows, sourceCount, ok, status } = await fetchOpenAiCompatibleModelRows(provider, baseUrl, key, timeoutMs, observeInventory)
     // Transient failure: do NOT touch the cache — liveFreeModels keeps the
     // last good catalog and records discoveryOk:false + lastError.
     if (!ok) return { models: [], discoveryOk: false, sourceCount, lastError: `DISCOVERY_HTTP_${status || 'ERROR'}` }
@@ -2156,7 +2507,10 @@ async function fetchOpenAiCompatibleFreeModels(provider: ConcreteProvider, baseU
         : rows
     const models = orderedRows.map(({ id }) => id)
     const capabilities = Object.fromEntries(orderedRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels(provider, normalizedBaseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined })
+    const paidModels = [...new Set(sourceRows.filter(({raw}) => catalogCost(raw).costTier === 'paid').map(({id}) => id))]
+    const observed = { at: Date.now(), models, capabilities, paidModels, discoveryOk: true, sourceCount: nvidiaCompat ? sourceCount : undefined }
+    freeModelsCache.set(cacheKeyForFreeModels(provider, normalizedBaseUrl, key), observed)
+    capture?.({ ...observed, capabilities: Object.fromEntries(sourceRows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)])) })
     return { models, discoveryOk: true, sourceCount }
   } catch {
     return { models: [], discoveryOk: false, sourceCount: 0, lastError: 'DISCOVERY_ERROR' }
@@ -2183,7 +2537,7 @@ function isGroqTextChatModel(row: any): boolean {
   return true
 }
 
-async function fetchGroqTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchGroqTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('GROQ', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2192,6 +2546,7 @@ async function fetchGroqTextModels(baseUrl: string, key?: string): Promise<strin
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isGroqTextChatModel)
@@ -2199,7 +2554,9 @@ async function fetchGroqTextModels(baseUrl: string, key?: string): Promise<strin
       .filter(({ id }) => validModelName(id))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('GROQ', baseUrl, key), { at: Date.now(), models, capabilities })
+    const observed = { at: Date.now(), models, capabilities }
+    freeModelsCache.set(cacheKeyForFreeModels('GROQ', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] groq models discovered', { count: models.length })
     return models
   } catch {
@@ -2223,7 +2580,7 @@ export async function __testGroqTextModelsWithFallbackForTests(baseUrl: string, 
 // credit-based rather than price-zero.
 const MISTRAL_CHAT_MODEL_PATTERN = /^(mistral-(large|medium|small)|codestral|ministral|open-mistral|open-mixtral)/
 
-async function fetchMistralTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchMistralTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('MISTRAL', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2232,6 +2589,7 @@ async function fetchMistralTextModels(baseUrl: string, key?: string): Promise<st
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isTextLikeModel)
@@ -2240,7 +2598,9 @@ async function fetchMistralTextModels(baseUrl: string, key?: string): Promise<st
       .filter(({ id }) => validModelName(id))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('MISTRAL', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('MISTRAL', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] mistral models discovered', { count: models.length })
     return models
   } catch {
@@ -2271,7 +2631,7 @@ const APINEX_SUBSCRIPTION_ONLY_MODELS = new Set([
   'free/kimi-k2.8',
 ])
 
-async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver): Promise<string[]> {
+async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: AutoCatalogObserver, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('APINEX', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2280,19 +2640,23 @@ async function fetchApinexTextModels(baseUrl: string, key?: string, observe?: Au
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
-    const rows = rowsFromModelPayload(data)
+    observeInventory?.(data)
+    const sourceRows = rowsFromModelPayload(data)
       .filter((m) => m?.online !== false)
       .filter(isTextLikeModel)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id))
-      .filter(({ id }) => !APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase()))
+    const rows = sourceRows.filter(({ id }) => !APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase()))
       .filter(({ id, raw }) => {
         observe?.(id, raw)
         return id.toLowerCase().startsWith('free/')
       })
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('APINEX', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const paidModels = [...new Set(sourceRows.filter(({raw,id}) => catalogCost(raw).costTier === 'paid' || APINEX_SUBSCRIPTION_ONLY_MODELS.has(id.toLowerCase())).map(({id}) => id))]
+    const observed = { at: Date.now(), models, capabilities, paidModels, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('APINEX', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] apinex models discovered', { count: models.length })
     return models
   } catch {
@@ -2309,7 +2673,7 @@ export async function __testDiscoverApinexTextModelsForTests(baseUrl: string, ke
 // came only from the coded static lists. Each now reads its own live catalog
 // through the same cache as the gateways; the static list stays as the
 // fallback when discovery fails or returns nothing (modelFallbacks).
-async function fetchGeminiTextModels(key?: string): Promise<string[]> {
+async function fetchGeminiTextModels(key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!key) return []
   try {
     const response = await fetchWithTimeout('GEMINI', `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`, {
@@ -2317,13 +2681,16 @@ async function fetchGeminiTextModels(key?: string): Promise<string[]> {
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .filter((m) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'))
       .map((m) => ({ raw: m, id: modelId(m).replace(/^models\//, '') }))
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('GEMINI', '', key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('GEMINI', '', key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] gemini models discovered', { count: models.length })
     return models
   } catch {
@@ -2335,7 +2702,7 @@ export async function __testDiscoverGeminiTextModelsForTests(key?: string): Prom
   return fetchGeminiTextModels(key)
 }
 
-async function fetchAnthropicTextModels(key?: string): Promise<string[]> {
+async function fetchAnthropicTextModels(key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!key) return []
   try {
     const response = await fetchWithTimeout('ANTHROPIC', 'https://api.anthropic.com/v1/models?limit=100', {
@@ -2344,12 +2711,15 @@ async function fetchAnthropicTextModels(key?: string): Promise<string[]> {
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('ANTHROPIC', '', key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('ANTHROPIC', '', key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] anthropic models discovered', { count: models.length })
     return models
   } catch {
@@ -2365,7 +2735,7 @@ export async function __testDiscoverAnthropicTextModelsForTests(key?: string): P
 // realtime, search, legacy completions). Discovery keeps only first-party
 // chat families and drops fine-tunes and non-chat variants explicitly; the
 // shared text-like filter and the health ordering do the rest.
-async function fetchOpenAiTextModels(baseUrl: string, key?: string): Promise<string[]> {
+async function fetchOpenAiTextModels(baseUrl: string, key?: string, capture?: HealthCatalogCapture, observeInventory?: InventoryObserver): Promise<string[]> {
   if (!baseUrl) return []
   try {
     const response = await fetchWithTimeout('OPENAI', `${baseUrl.replace(/\/$/, '')}/models`, {
@@ -2374,6 +2744,7 @@ async function fetchOpenAiTextModels(baseUrl: string, key?: string): Promise<str
     }, aiDiscoveryTimeoutMs())
     if (!response.ok) return []
     const data = await response.json().catch(() => ({}))
+    observeInventory?.(data)
     const rows = rowsFromModelPayload(data)
       .map((m) => ({ raw: m, id: modelId(m) }))
       .filter(({ id }) => validModelName(id) && isTextLikeModel({ id }))
@@ -2381,7 +2752,9 @@ async function fetchOpenAiTextModels(baseUrl: string, key?: string): Promise<str
       .filter(({ id }) => !/^ft:/i.test(id) && !/audio|realtime|image|tts|transcribe|search|instruct/i.test(id))
     const models = rows.map(({ id }) => id)
     const capabilities = Object.fromEntries(rows.map(({ raw, id }) => [id, capabilityFromModelRow(raw)]))
-    freeModelsCache.set(cacheKeyForFreeModels('OPENAI', baseUrl, key), { at: Date.now(), models, capabilities, discoveryOk: true })
+    const observed = { at: Date.now(), models, capabilities, discoveryOk: true }
+    freeModelsCache.set(cacheKeyForFreeModels('OPENAI', baseUrl, key), observed)
+    capture?.(observed)
     console.info('[text-ai-router] openai models discovered', { count: models.length })
     return models
   } catch {
@@ -2429,13 +2802,14 @@ async function discoveryKey(provider: ConcreteProvider, s: Settings, preserveDbE
   return keys[0]
 }
 
-async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean }): Promise<string[]> {
+async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { forceRefresh?: boolean; observe?: AutoCatalogObserver; preserveDbError?: boolean; awaitInventory?: boolean; recordExistingChatCost?: boolean; healthDiscovery?: { key: string; capture: HealthCatalogCapture; onInventorySave?: (pending: Promise<boolean>) => void } }): Promise<string[]> {
   const baseUrl = baseFor(s, provider)
-  const key = await discoveryKey(provider, s, opts?.preserveDbError)
+  const key = opts?.healthDiscovery?.key ?? await discoveryKey(provider, s, opts?.preserveDbError)
+  const capture = opts?.healthDiscovery?.capture
   const cacheKey = cacheKeyForFreeModels(provider, baseUrl, key)
   const now = Date.now()
   const cached = freeModelsCache.get(cacheKey)
-  if (cached && now - cached.at < freeModelsMemoryCacheMs(provider)) return cached.models
+  if (cached && !opts?.forceRefresh && now - cached.at < freeModelsMemoryCacheMs(provider)) return cached.models
   // Previous persistent catalog (stale or absent): the transient-failure
   // rule and the retirement reconciler both read from it. It is captured
   // BEFORE the fetch so a failed fetch can restore it verbatim.
@@ -2448,6 +2822,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
         at: Number(parsed.at || 0) || now,
         models: Array.isArray(parsed.models) ? parsed.models.map(String).filter(validModelName) : [],
         capabilities: parsed.capabilities && typeof parsed.capabilities === 'object' ? parsed.capabilities as Record<string, ModelCapability> : undefined,
+        paidModels: Array.isArray(parsed.paidModels) ? parsed.paidModels.filter((id: unknown): id is string => typeof id === 'string' && validModelName(id)) : undefined,
         discoveryOk: parsed.discoveryOk === true,
         sourceCount: Number.isFinite(Number(parsed.sourceCount ?? parsed.discoveredCount)) ? Number(parsed.sourceCount ?? parsed.discoveredCount) : undefined,
         discoveredAt: Number.isFinite(Number(parsed.discoveredAt)) ? Number(parsed.discoveredAt) : undefined,
@@ -2469,6 +2844,22 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     // Otherwise the persistent model discovery cache is best-effort.
   }
 
+  const inventoryObservation: { snapshot?: InventorySnapshot | null } = {}
+  let authenticatedChatCost: InventorySnapshot | null = null
+  const observeInventory: InventoryObserver = (payload, redirected) => {
+    try {
+      // Only the existing administrator-requested official OpenRouter GET,
+      // with its exact single configured credential and no redirect.
+      if (opts?.recordExistingChatCost && provider === 'OPENROUTER' && s.autoMode &&
+          baseUrl === 'https://openrouter.ai/api/v1' && redirected === false && key &&
+          providerKeys(s, provider).length === 1 && providerKeys(s, provider)[0] === key) {
+        authenticatedChatCost = projectCompleteOpenRouterChatCost(payload, now, key)
+      }
+    } catch { /* no price proof from an invalid catalog */ }
+    // The existing diagnostic inventory is independent; keep its behavior
+    // even when the stricter CHAT observation refuses ambiguous evidence.
+    try { if (key) inventoryObservation.snapshot = projectInventory(payload, now, provider, providerKeys(s, provider), catalogCost) } catch { /* diagnostic only */ }
+  }
   let models: string[] = []
   // Did this refresh SUCCEED? Dedicated fetchers only write the in-memory
   // cache on HTTP success (they return [] without touching it on !ok /
@@ -2481,6 +2872,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     try {
       const response = await fetchWithTimeout(provider, `${root}/api/pricing/catalog`, { cache: 'no-store' }, aiDiscoveryTimeoutMs())
       const data: any = await response.json().catch(() => ({}))
+      if (response.ok) observeInventory(data)
       const rows = rowsFromModelPayload(data)
         .filter((m) => m?.online !== false)
         .filter(isTextLikeModel)
@@ -2496,17 +2888,17 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       models = []
     }
   } else if (provider === 'GEMINI') {
-    models = await fetchGeminiTextModels(key)
+    models = await fetchGeminiTextModels(key, capture, observeInventory)
   } else if (provider === 'ANTHROPIC') {
-    models = await fetchAnthropicTextModels(key)
+    models = await fetchAnthropicTextModels(key, capture, observeInventory)
   } else if (provider === 'OPENAI') {
-    models = await fetchOpenAiTextModels(baseUrl, key)
+    models = await fetchOpenAiTextModels(baseUrl, key, capture, observeInventory)
   } else if (provider === 'GROQ') {
-    models = await fetchGroqTextModels(baseUrl, key)
+    models = await fetchGroqTextModels(baseUrl, key, capture, observeInventory)
   } else if (provider === 'MISTRAL') {
-    models = await fetchMistralTextModels(baseUrl, key)
+    models = await fetchMistralTextModels(baseUrl, key, capture, observeInventory)
   } else if (provider === 'APINEX') {
-    models = await fetchApinexTextModels(baseUrl, key, opts?.observe)
+    models = await fetchApinexTextModels(baseUrl, key, opts?.observe, capture, observeInventory)
   } else if (isCustomTextAiProviderId(provider) || discoveryAdapterFor(provider)) {
     const adapter = discoveryAdapterFor(provider)
     if (adapter?.kind === 'static') {
@@ -2516,7 +2908,7 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
       freeModelsCache.set(cacheKey, { at: now, models, capabilities: {}, discoveryOk: true, sourceCount: 0 })
     } else {
       const allowPaid = isCustomTextAiProviderId(provider) && s.customProviders?.some((entry) => entry.id === provider && entry.allowPaid === true)
-      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe)
+      const result = await fetchOpenAiCompatibleFreeModels(provider, baseUrl, key, allowPaid, opts?.observe, capture, observeInventory)
       genericResult = result
       models = result.models
     }
@@ -2525,10 +2917,39 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
   models = [...new Set(models)]
   const cachedWithCapabilities = freeModelsCache.get(cacheKey)
   const capabilities = cachedWithCapabilities?.capabilities
+  const paidModels = cachedWithCapabilities?.paidModels
   const sourceCount = cachedWithCapabilities?.sourceCount
   const fetchSucceeded = genericResult !== null
     ? genericResult.discoveryOk === true
     : (cachedWithCapabilities !== undefined && cachedWithCapabilities.at >= now)
+  if (fetchSucceeded && authenticatedChatCost) {
+    // Pricing is not task readiness. Apply the one observed response only
+    // to existing CHAT rows; neither discover new candidates nor re-rank.
+    const observation: InventorySnapshot = authenticatedChatCost
+    const scope = pricingObservationScope(s, provider)
+    const modelCounts = new Map<string, number>()
+    for (const item of observation.models) modelCounts.set(item.model.toLowerCase(), (modelCounts.get(item.model.toLowerCase()) || 0) + 1)
+    const observedModels = observation.models.filter(item => item.available !== false &&
+      modelCounts.get(item.model.toLowerCase()) === 1 && item.price === 'free' && item.evidence === 'zero_price').map(item => item.model)
+    if (scope && observedModels.length) {
+      await (await import('./ai-auto-refresh')).persistExistingChatZeroPrice({
+        store: settingStore(), provider, scope, observedAt: observation.observedAt, models: observedModels,
+        currentModels: async () => {
+          const active = await settings(true, true)
+          const keys = providerKeys(active, provider)
+          if (!active.autoMode || baseFor(active, provider) !== baseUrl || keys.length !== 1 || keys[0] !== key ||
+              pricingObservationScope(active, provider) !== scope) return null
+          return new Set(observedModels.filter(model => autoCostTier({ provider, model, costTier: 'free', costEvidence: 'zero_price' },
+            active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) === 'free'))
+        },
+      }).catch(() => {}) // the legacy diagnostic refresh remains best-effort
+    }
+  }
+  if (inventoryObservation.snapshot && fetchSucceeded && key) {
+    const pending = persistInventory(settingStore(), inventorySettingKey(provider, baseUrl, key), inventoryObservation.snapshot)
+    if (opts?.healthDiscovery) opts.healthDiscovery.onInventorySave?.(pending)
+    else if (opts?.awaitInventory) await settleInventory([pending], Date.now() + 1000)
+  }
   const discoveredAt = previous?.discoveredAt ?? (models.length ? now : undefined)
   let discoveryOk: boolean | undefined
   let lastError: string | undefined
@@ -2539,12 +2960,12 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     // TRANSIENT-FAILURE RULE: keep the last good catalog, mark the refresh
     // failed, never empty the candidate pool, never mark anything retired.
     // Retirement requires 2 consecutive SUCCESSFUL refreshes (reconciler).
-    if (previous && previous.models.length) {
+    if (previous && (previous.models.length || previous.paidModels?.length)) {
       models = previous.models
       discoveryOk = false
       lastError = genericResult?.lastError || 'DISCOVERY_FAILED'
-      freeModelsCache.set(cacheKey, { at: now, models, capabilities: previous.capabilities, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })
-      settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities: previous.capabilities, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
+      freeModelsCache.set(cacheKey, { at: now, models, capabilities: previous.capabilities, paidModels: previous.paidModels, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })
+      settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities: previous.capabilities, paidModels: previous.paidModels, discoveryOk, sourceCount: previous.sourceCount, discoveredAt: previous.discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
       return models
     }
     discoveryOk = false
@@ -2561,9 +2982,9 @@ async function liveFreeModels(provider: ConcreteProvider, s: Settings, opts?: { 
     renamed = Object.keys(reconciled.renamed).length ? reconciled.renamed : undefined
     missedCounts = Object.keys(reconciled.missedCounts).length ? reconciled.missedCounts : undefined
   }
-  freeModelsCache.set(cacheKey, { at: now, models, capabilities, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })
+  freeModelsCache.set(cacheKey, { at: now, models, capabilities, paidModels, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })
   if (models.length || discoveryOk) {
-    settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
+    settingStore().write(persistentModelsCacheKey(cacheKey), JSON.stringify({ at: now, models, capabilities, paidModels, discoveryOk, sourceCount, discoveredAt, lastError, retired, renamed, missedCounts })).catch(() => {})
   }
   return models
 }
@@ -2584,12 +3005,12 @@ export interface DiscoveryRefreshResult {
   retired?: string[]
   renamed?: Record<string, string>
 }
-export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false): Promise<DiscoveryRefreshResult> {
+export async function refreshDiscoveryForProvider(providerValue: unknown, forAutoRanking = false, preserveDbError = false, awaitInventory = false, recordExistingChatCost = false): Promise<DiscoveryRefreshResult> {
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') throw new Error('INVALID_DISCOVERY_PROVIDER')
   const concrete = provider as ConcreteProvider
   if (isCustomTextAiProviderId(concrete)) {
-    const catalog = await refreshCustomTextAiFreeModels(concrete, preserveDbError)
+    const catalog = await refreshCustomTextAiFreeModels(concrete, preserveDbError, awaitInventory)
     return { provider: concrete, models: catalog.models, discoveryOk: catalog.discoveredCount > 0, sourceCount: catalog.discoveredCount }
   }
   const s = await settings(preserveDbError)
@@ -2606,17 +3027,13 @@ export async function refreshDiscoveryForProvider(providerValue: unknown, forAut
     if (raw.is_free === false || raw.free === false || raw.active === false || raw.enabled === false) return
     if (s.autoPaidModels.has(id.toLowerCase()) || s.providerTiers[concrete] === 'PAID' ||
         (concrete === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')) return
-    const prices = raw.pricing ?? raw.price ?? raw.cost
-    // No marker is needed for explicit zero prices or an administrator's
-    // FREE account. Missing prices alone never prove that a call is free.
-    if (prices != null && !strictlyFreeCustomModel(raw, id)) return
     const capability = capabilityFromModelRow(raw)
     if (capability.costTier === 'paid') return
-    const accountFree = s.providerTiers[concrete] === 'FREE' ||
-      (concrete === 'OPENAI_COMPAT' && s.autoCompatTier?.toUpperCase() === 'FREE')
-    if (accountFree || capability.costTier === 'free') extra.set(id, capability)
+    // Preserve unpriced text models in AUTO inventory. Price and health
+    // are resolved independently downstream. Manual lists stay unchanged.
+    extra.set(id, capability)
   } : undefined
-  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError })
+  const models = await liveFreeModels(concrete, s, { forceRefresh: true, observe, preserveDbError, awaitInventory, recordExistingChatCost })
   const entry = freeModelsCache.get(cacheKey)
   for (const model of models) extra.delete(model)
   return {
@@ -2711,6 +3128,33 @@ function freeModelDiscoveryEntry(provider: ConcreteProvider, s: Settings): FreeM
   return freeModelsCache.get(cacheKeyForFreeModels(provider, baseFor(s, provider), providerKeys(s, provider)[0])) || null
 }
 
+// Retain explicit positive catalog prices even when the free discovery
+// list omits that model. Read existing per-key cache only; no new network
+// discovery or price proof is required for an unknown model's trial.
+async function loadCatalogPaid(s: Settings, providers: readonly string[], preserveDbError = false) {
+  const entries = [...new Set(providers)].flatMap(value => {
+    const provider = value as ConcreteProvider
+    return providerKeys(s, provider).map(key => ({provider, cacheKey: cacheKeyForFreeModels(provider, baseFor(s, provider), key)}))
+  })
+  const add = (provider: string, entry: FreeModelsCacheEntry | undefined) => {
+    if (!entry) return
+    for (const model of Array.isArray(entry.paidModels) ? entry.paidModels : []) if (typeof model === 'string' && validModelName(model)) s.catalogPaid.add(provider + ':' + model.toLowerCase())
+    for (const [model, cap] of Object.entries(entry.capabilities && typeof entry.capabilities === 'object' ? entry.capabilities : {})) if (validModelName(model) && cap?.costTier === 'paid') s.catalogPaid.add(provider + ':' + model.toLowerCase())
+  }
+  const missing = entries.filter(({provider,cacheKey}) => {
+    const live = freeModelsCache.get(cacheKey)
+    if (live) add(provider, live)
+    return !live
+  })
+  if (!missing.length) return
+  try {
+    const rows = await settingStore().read(missing.map(x => persistentModelsCacheKey(x.cacheKey)))
+    for (const {provider,cacheKey} of missing) {
+      try { add(provider, JSON.parse(rows[persistentModelsCacheKey(cacheKey)] || 'null') || undefined) } catch { /* malformed catalog is not price proof */ }
+    }
+  } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError) }
+}
+
 function nvidiaDiscoverySucceeded(s: Settings): boolean {
   return freeModelDiscoveryEntry('OPENAI_COMPAT', s)?.discoveryOk === true
 }
@@ -2751,13 +3195,21 @@ function modelHealthKey(provider: string, model: string): string {
   return `AI_MODEL_HEALTH:${provider}:${model}`
 }
 
-type ModelHealth = { ok: boolean; latencyMs?: number; checkedAt?: string; status?: number; error?: string }
+type ModelHealth = { ok: boolean; latencyMs?: number; checkedAt?: string; status?: number; error?: string;
+  keyScope?: string; keyFingerprint?: string; freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
+
+type PublicModelHealth = Omit<ModelHealth, 'keyScope' | 'keyFingerprint'>
 
 function parseModelHealth(raw: unknown): ModelHealth | null {
   try {
     const parsed = JSON.parse(String(raw || '{}'))
     if (typeof parsed.ok !== 'boolean') return null
-    return { ok: parsed.ok, latencyMs: Number(parsed.latencyMs || 0) || undefined, checkedAt: String(parsed.checkedAt || ''), status: Number(parsed.status || 0) || undefined, error: String(parsed.error || '').slice(0, 240) }
+    return { ok: parsed.ok, latencyMs: Number(parsed.latencyMs || 0) || undefined, checkedAt: String(parsed.checkedAt || ''), status: Number(parsed.status || 0) || undefined, error: String(parsed.error || '').slice(0, 240),
+      keyScope: typeof parsed.keyScope === 'string' ? parsed.keyScope : undefined,
+      keyFingerprint: typeof parsed.keyFingerprint === 'string' ? parsed.keyFingerprint : undefined,
+      freeEvidence: parsed.freeEvidence === 'zero_price' || parsed.freeEvidence === 'free_flag' ? parsed.freeEvidence : undefined,
+      catalogCheckedAt: typeof parsed.catalogCheckedAt === 'string' ? parsed.catalogCheckedAt : undefined,
+      chatChallengePassed: typeof parsed.chatChallengePassed === 'boolean' ? parsed.chatChallengePassed : undefined }
   } catch {
     return null
   }
@@ -2766,7 +3218,7 @@ function parseModelHealth(raw: unknown): ModelHealth | null {
 function recentFailedHealth(health: ModelHealth | null): boolean {
   if (!health || health.ok) return false
   const checkedAt = Date.parse(String(health.checkedAt || ''))
-  if (!Number.isFinite(checkedAt) || Date.now() - checkedAt >= 30 * 60 * 1000) return false
+  if (!Number.isFinite(checkedAt) || checkedAt > Date.now() || Date.now() - checkedAt >= 30 * 60 * 1000) return false
   const status = Number(health.status || 0)
   const error = String(health.error || '').toLowerCase()
   if (/empty_response|timeout|deadline|provider_timeout|timed out/.test(error)) return false
@@ -2785,11 +3237,19 @@ export function __testApplyRecentFailedHealthSkip(models: string[], failedModels
   return filtered.length ? filtered : models
 }
 
-async function readModelHealth(provider: ConcreteProvider, models: string[]): Promise<Map<string, ModelHealth | null>> {
+function healthForCurrentKeys(health: ModelHealth | null, keys: string[]): ModelHealth | null {
+  if (!health) return null
+  if (health.keyScope && health.keyScope !== readinessKeyScope(keys)) return null
+  // A failed probe of one key is not evidence all other keys are unavailable.
+  if (!health.ok && health.keyFingerprint && keys.length > 1) return null
+  return health
+}
+
+async function readModelHealth(provider: ConcreteProvider, models: string[], activeKeys: string[]): Promise<Map<string, ModelHealth | null>> {
   try {
     const keys = models.map((model) => modelHealthKey(provider, model))
     const rows = await settingStore().read(keys)
-    return new Map(models.map((model) => [model, parseModelHealth(rows[modelHealthKey(provider, model)])]))
+    return new Map(models.map((model) => [model, healthForCurrentKeys(parseModelHealth(rows[modelHealthKey(provider, model)]), activeKeys)]))
   } catch {
     return new Map(models.map((model) => [model, null]))
   }
@@ -3202,7 +3662,7 @@ export function forgetCustomTextAiProviderRuntimeState(providerId: string): void
   recentAttempts = recentAttempts.filter((entry) => entry.provider !== providerId)
 }
 
-export async function refreshCustomTextAiFreeModels(providerId: string, preserveDbError = false): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
+export async function refreshCustomTextAiFreeModels(providerId: string, preserveDbError = false, awaitInventory = false): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
   if (!isCustomTextAiProviderId(providerId)) throw new Error('INVALID_CUSTOM_PROVIDER_ID')
   const s = await settings(preserveDbError)
   const config = s.customProviders.find((entry) => entry.id === providerId)
@@ -3214,10 +3674,10 @@ export async function refreshCustomTextAiFreeModels(providerId: string, preserve
   // The persistent row stays: it is the reconciliation baseline. Only the
   // in-memory entry is evicted; the force flag below skips the fresh
   // persistent early return so the fetch below is a real refresh.
-  return textAiFreeModelsForProvider(providerId, { forceRefresh: true, preserveDbError })
+  return textAiFreeModelsForProvider(providerId, { forceRefresh: true, preserveDbError, awaitInventory })
 }
 
-export async function textAiFreeModelsForProvider(providerValue: unknown, opts?: { forceRefresh?: boolean; preserveDbError?: boolean }): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
+export async function textAiFreeModelsForProvider(providerValue: unknown, opts?: { forceRefresh?: boolean; preserveDbError?: boolean; awaitInventory?: boolean }): Promise<{ provider: string; models: string[]; discoveredCount: number; staticCount: number; message: string }> {
   const s = await settings(opts?.preserveDbError)
   const provider = normalizeProvider(providerValue)
   if (provider === 'AUTO') {
@@ -3238,7 +3698,7 @@ export async function textAiFreeModelsForProvider(providerValue: unknown, opts?:
     return { provider: concrete, models: [], discoveredCount: 0, staticCount: 0, message: 'المزوّد غير مفعل أو غير موجود.' }
   }
   const staticDefaults = staticTextModelsForProvider(concrete, s)
-  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, { ...(opts?.forceRefresh ? { forceRefresh: true } : {}), preserveDbError: opts?.preserveDbError })
+  const discoveredRaw = discoveryAdapterFor(concrete)?.kind === 'static' ? [] : await liveFreeModels(concrete, s, { ...(opts?.forceRefresh ? { forceRefresh: true } : {}), preserveDbError: opts?.preserveDbError, awaitInventory: opts?.awaitInventory })
   const nvidiaCompat = concrete === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
   const nvidiaDiscovered = nvidiaCompat && nvidiaDiscoverySucceeded(s)
   const alborihiDiscovered = concrete === 'ALBORIHI' && freeModelDiscoveryEntry(concrete, s)?.discoveryOk === true && discoveredRaw.length > 0
@@ -3319,52 +3779,328 @@ export function __testHealthCheckMaxOutputTokensForTests(provider: Exclude<TextA
   return healthCheckMaxOutputTokens(provider, model)
 }
 
-export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[] } = {}): Promise<{ checked: number; results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }> }> {
+type HealthCheckResult = { provider: string; model: string; ok: boolean; latencyMs?: number; status?: number; retryAt?: string; error?: string;
+  skipped?: 'COST_NOT_PROVEN' | 'PAID_BLOCKED' | 'UNSUPPORTED_TEXT_MODEL' | 'NO_KEY' | 'ACTIVE_BLOCK' | 'KEY_CHANGED' | 'READINESS_UNAVAILABLE' | 'DEADLINE';
+  freeEvidence?: ModelCapability['healthFreeEvidence']; catalogCheckedAt?: string; chatChallengePassed?: boolean }
+
+// The hourly cron callers share this durable bookmark. Manual health
+// checks deliberately never read or mutate it. Names, not catalog indexes,
+// keep the cycle stable when models/providers are added or retired.
+const AI_HEALTH_SWEEP_CURSOR = 'AI_HEALTH_SWEEP_CURSOR'
+type HealthSweepBookmark = { provider?: string; models: Record<string, string> }
+
+function afterHealthBookmark<T extends string>(names: readonly T[], last?: string): T[] {
+  const sorted = [...new Set(names)].sort()
+  const next = last ? sorted.findIndex(name => name > last) : 0
+  const start = next < 0 ? 0 : next
+  return [...sorted.slice(start), ...sorted.slice(0, start)]
+}
+
+function parseHealthSweepBookmark(raw: string, providers: readonly ConcreteProvider[]): HealthSweepBookmark {
+  try {
+    const row = JSON.parse(raw || '{}')
+    const provider = typeof row?.provider === 'string' && /^[A-Z0-9_]{1,40}$/.test(row.provider) ? row.provider : undefined
+    const models = Object.fromEntries(providers.flatMap(candidate => {
+      const model = row?.models?.[candidate]
+      // Configured/static names can include provider syntax such as @cf/.
+      // The bookmark is only an ordering anchor, never a model to execute.
+      return typeof model === 'string' && model.length > 0 && model.length <= 200 && !/[\r\n]/.test(model) ? [[candidate, model]] : []
+    }))
+    return { provider, models }
+  } catch { return { models: {} } }
+}
+
+async function claimHealthSweepBookmark(providers: readonly ConcreteProvider[]) {
+  const store = settingStore()
+  if (!store.compareAndSet) return null
+  let expected = (await store.read([AI_HEALTH_SWEEP_CURSOR]))[AI_HEALTH_SWEEP_CURSOR] || ''
+  const state = parseHealthSweepBookmark(expected, providers)
+  // Refresh the revision even if the names have not moved (single-provider
+  // pool, empty catalog, or wrap-around). The same serialized bookmark can
+  // never reappear and let a stale worker win CAS after a newer worker.
+  const advance = async (provider?: ConcreteProvider, model?: string) => {
+    const next: HealthSweepBookmark = {
+      provider: provider ?? state.provider,
+      models: model && provider ? { ...state.models, [provider]: model } : state.models,
+    }
+    const value = JSON.stringify({ ...next, revision: randomUUID() })
+    if (!await store.compareAndSet!(AI_HEALTH_SWEEP_CURSOR, expected, value)) return false
+    expected = value
+    Object.assign(state, next)
+    return true
+  }
+  const current = async () => (await store.read([AI_HEALTH_SWEEP_CURSOR]))[AI_HEALTH_SWEEP_CURSOR] === expected
+  return await advance() ? { state, advance, current } : null
+}
+
+export async function textAiCheckAllModelHealth(opts: { maxMs?: number; provider?: string; model?: string; models?: string[]; scheduled?: boolean; inventoryDeadlineMs?: number } = {}): Promise<{ checked: number; results: HealthCheckResult[]; inventorySave: InventorySave }> {
+  const pendingInventory: Promise<boolean>[] = []
   const s = await settings()
-  const deadlineMs = Date.now() + Math.max(5_000, Math.min(120_000, opts.maxMs || 120_000))
-  const results: Array<{ provider: string; model: string; ok: boolean; latencyMs?: number; error?: string }> = []
+  const startMs = Date.now()
+  const results: HealthCheckResult[] = []
   const selectedProvider = opts.provider?.trim().toUpperCase()
   const selectedModel = opts.model?.trim()
   if (selectedModel && !selectedProvider) throw new Error('المزود مطلوب')
   if (selectedProvider && !selectedModel && !opts.models) throw new Error('النموذج مطلوب')
   if (selectedModel && (selectedModel.length > 200 || /[\r\n]/.test(selectedModel))) throw new Error('اسم النموذج غير صالح')
   if (opts.models && (!selectedProvider || opts.models.length > 1000 || opts.models.some((model) => !model || model.length > 200 || /[\r\n]/.test(model)))) throw new Error('قائمة النماذج غير صالحة')
-  const providers = providerOrder(s)
-  if (selectedProvider && !providers.includes(selectedProvider as ConcreteProvider)) throw new Error('المزود غير متاح')
+  const scheduled = opts.scheduled === true && !selectedProvider && !selectedModel && !opts.models
+  const maxMs = scheduled ? 40_000 : 120_000
+  const deadlineMs = startMs + Math.max(5_000, Math.min(maxMs, opts.maxMs || maxMs))
+  const finish = async () => ({checked: results.filter(row => !row.skipped).length, results, inventorySave: await settleInventory(pendingInventory, Math.min(deadlineMs, opts.inventoryDeadlineMs ?? deadlineMs))})
+  const allowedProviders = providerOrder(scheduled && s.policy === 'fallback_only' ? { ...s, policy: 'primary_first' } : s)
+  if (selectedProvider && !allowedProviders.includes(selectedProvider as ConcreteProvider)) throw new Error('المزود غير متاح')
+  // The same provider policy gates apply to scheduled inspection, except
+  // fallback_only keeps its one-provider budget while rotating the allowed
+  // configured providers instead of permanently testing the selected one.
+  const cursor = scheduled && allowedProviders.length ? await claimHealthSweepBookmark(allowedProviders) : null
+  if (scheduled && !cursor) return finish()
+  const providers = cursor
+    ? afterHealthBookmark(allowedProviders, cursor.state.provider).slice(0, s.policy === 'fallback_only' ? 1 : allowedProviders.length)
+    : allowedProviders
   for (const provider of providers) {
     if (selectedProvider && provider !== selectedProvider) continue
     if (Date.now() >= deadlineMs - 1000) break
-    const key = providerKeys(s, provider)[0]
-    if (!key) continue
-    for (const model of opts.models ? [...new Set(opts.models)] : selectedModel ? [selectedModel] : (await modelFallbacks(s, provider, 'GENERAL', false)).slice(0, 3)) {
+    // Advance before starting discovery. A slow/failed catalog must not
+    // pin the next sweep to the same provider and starve all its peers.
+    if (cursor && !await cursor.advance(provider)) break
+    const key = await discoveryKey(provider, s)
+    if (cursor && (!await cursor.current() || Date.now() >= deadlineMs - 1000)) break
+    // Pin the actual key for the fetch and the generation; the capture is
+    // private to this invocation and never populated by a cached/fallback row.
+    const discoveryStarted = Date.now()
+    const observation: { catalog?: FreeModelsCacheEntry } = {}
+    const inventory = key ? await liveFreeModels(provider, s, {
+      forceRefresh: true,
+      healthDiscovery: { key, capture: entry => { observation.catalog = entry }, onInventorySave: promise => pendingInventory.push(promise) },
+    }) : []
+    const catalog = observation.catalog
+    const selected = modelFor(s, provider)
+    const candidates = [...new Set([...(selected && !/(^|\/|-)auto$/i.test(selected) ? [selected] : []),
+      ...(inventory.length ? inventory : staticTextModelsForProvider(provider, s))])].filter(modelCapabilityAllowed)
+    const models = opts.models ? [...new Set(opts.models)] : selectedModel ? [selectedModel] :
+      cursor ? afterHealthBookmark(candidates, cursor.state.models[provider]).slice(0, 3) :
+        (await orderModelsByHealth(provider, sortModelsByFamily(s, provider, candidates, 'GENERAL'), 'GENERAL', false)).slice(0, 3)
+    for (const model of models) {
       if (Date.now() >= deadlineMs - 1000) break
+      // Count inspected names (including unknown/blocked rows) toward
+      // the existing cap. No extra generative request is introduced.
+      if (cursor && !await cursor.advance(provider, model)) return finish()
+      if (cursor && Date.now() >= deadlineMs - 1000) break
+      if (!modelCapabilityAllowed(model) || !filterVoiceModelsFromTextRanking([{ provider, model }]).length) {
+        results.push({provider,model,ok:false,skipped:'UNSUPPORTED_TEXT_MODEL',error:'ليس نموذج محادثة نصية'}); continue
+      }
+      if (!key) { results.push({ provider, model, ok: false, skipped: 'NO_KEY', error: 'لا يوجد مفتاح لهذا المزود' }); continue }
+      const freeEvidence = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs && catalog.models.includes(model)
+        ? catalog.capabilities?.[model]?.healthFreeEvidence : undefined
+
+      const keyScope = readinessKeyScope(providerKeys(s, provider))
+      const identity = { provider, model, keyScope }
+      const keyFingerprint = createHash('sha256').update(key).digest('hex')
+      const catalogCheckedAt = catalog ? new Date(catalog.at).toISOString() : undefined
+      // Re-read the active settings immediately before dispatch so a key
+      // rotation or paid policy change during discovery cannot reuse evidence.
+      let active = await settings(true)
+      let activeKeys = providerKeys(active, provider)
+      if (!keyScope || !activeKeys.includes(key) || readinessKeyScope(activeKeys) !== keyScope || baseFor(active, provider) !== baseFor(s, provider)) {
+        results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
+        continue
+      }
+      const observed = catalog && catalog.at >= discoveryStarted && catalog.at < deadlineMs
+        ? catalog.capabilities?.[model] : undefined
+      const pricingScope = pricingObservationScope(active, provider)
+      let durableCostAllowsProbe = true
+      if (active.autoMode && observed && pricingScope && modelCapabilityAllowed(model)) {
+        try {
+          // Only a model actually observed by this invocation can change
+          // durable ranking cost. This never writes task proof or adds an
+          // unranked candidate, and does not extend unrelated rank age.
+          const savedCost = await (await import('./ai-auto-refresh')).persistObservedRankingCost({
+            store: settingStore(), provider, model, observedAt: discoveryStarted, scope: pricingScope,
+            capability: freeEvidence && autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence },
+              active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) === 'free'
+              ? observed : { ...observed, costTier: observed.costTier === 'paid' ? 'paid' : 'unknown', costEvidence: 'unverified' },
+          })
+          // Unknown costs are explicitly allowed for trial, not re-labelled
+          // free. A newer paid observation still blocks on the fresh read.
+          durableCostAllowsProbe = observed.costTier !== 'paid' && (!freeEvidence || savedCost)
+        } catch { durableCostAllowsProbe = false }
+        // Recheck scope and the canonical CHAT price after CAS. No older
+        // local catalog may authorize a probe against newer negative data.
+        active = await settings(true)
+        activeKeys = providerKeys(active, provider)
+        if (!activeKeys.includes(key) || pricingObservationScope(active, provider) !== pricingScope) {
+          results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
+          continue
+        }
+        const currentPrice = active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)
+        if (currentPrice?.costObservedAt && (currentPrice.costObservedAt > discoveryStarted ||
+          autoCostTierAtDispatch(active, provider, model, currentPrice) === 'paid')) durableCostAllowsProbe = false
+      }
+      const currentPrice = active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)
+      if (!durableCostAllowsProbe || observed?.costTier === 'paid' || autoCostTierAtDispatch(active, provider, model, currentPrice) === 'paid' ||
+          (!active.autoMode && (!freeEvidence || autoCostTier({ provider, model, costTier: 'free', costEvidence: freeEvidence }, active.providerTiers[provider], active.autoPaidModels, active.autoCompatTier) !== 'free'))) {
+        results.push({ provider, model, ok: false, skipped: active.autoMode ? 'PAID_BLOCKED' : 'COST_NOT_PROVEN', error: active.autoMode ? 'النموذج مدفوع أو تغير تصنيفه أثناء الفحص؛ لم يُستدعَ' : 'لم يثبت الكتالوج مجانية النموذج لهذا المفتاح؛ لم يُجرَ فحص توليدي' })
+        continue
+      }
+      if (active.autoMode) {
+        try {
+          const current = (await loadVerdicts(settingStore(), [identity])).get(readinessKey(identity))
+          if (current && current.state !== 'READY') {
+            results.push({ provider, model, ok: false, skipped: 'ACTIVE_BLOCK', status: current.httpStatus || (current.state === 'QUOTA' ? 429 : current.state === 'PAYMENT_REQUIRED' ? 402 : undefined), retryAt: new Date(current.until).toISOString(), error: 'حظر تنفيذ نشط؛ لم يُستدعَ النموذج' })
+            continue
+          }
+        } catch {
+          results.push({ provider, model, ok: false, skipped: 'READINESS_UNAVAILABLE', error: 'تعذر التحقق من حكم الجاهزية' })
+          continue
+        }
+      }
+      // Discovery can fall back to a cooling key for catalog metadata, but
+      // a generative health check must respect the router's exact key/model
+      // blocks. Read these records directly, not the discovery cache: another
+      // worker may have blocked this credential while its catalog was fetched.
+      const keyIndex = activeKeys.indexOf(key) + 1
+      const subscriptionModel = active.autoMode && activeKeys.length > 1
+        ? `auto-subscription:${keyHashForRateLimit(key)}:${model}` : undefined
+      const stateKeys = [noBalanceKey(provider, keyIndex), persistentCooldownKey(provider, keyIndex),
+        persistentCooldownKey(provider, keyIndex, model), modelDeadKey(provider, model),
+        ...(subscriptionModel ? [persistentCooldownKey(provider, keyIndex, subscriptionModel)] : [])]
+      try {
+        const state = await settingStore().read(stateKeys)
+        if (stateKeys.some(name => typeof state[name] !== 'string')) throw new Error('AI_HEALTH_BLOCK_STATE_UNAVAILABLE')
+        if (isPersistentNoBalance(state, provider, keyIndex, key) ||
+          persistentKeyCooldown(state, provider, keyIndex, key) ||
+          persistentModelCooldown(state, provider, keyIndex, model, key) ||
+          isPersistentModelDead(state, provider, model) || activeMemoryCooldown(provider, key) ||
+          activeMemoryModelCooldown(provider, key, model) || (subscriptionModel &&
+            (persistentModelCooldown(state, provider, keyIndex, subscriptionModel, key) ||
+              activeMemoryModelCooldown(provider, key, subscriptionModel)))) {
+          results.push({ provider, model, ok: false, skipped: 'ACTIVE_BLOCK', error: 'حظر تنفيذ نشط؛ لم يُستدعَ النموذج' })
+          continue
+        }
+      } catch {
+        results.push({ provider, model, ok: false, skipped: 'READINESS_UNAVAILABLE', error: 'تعذر التحقق من حظر التنفيذ' })
+        continue
+      }
+      if (Date.now() >= deadlineMs - 1000) break
+      // A newer scheduled worker may have claimed the cursor during the
+      // existing DB/price checks. Do not begin another generation then.
+      if (cursor && (!await cursor.current() || Date.now() >= deadlineMs - 1000)) return finish()
+      // Re-read immediately before sending: a charge observed by another
+      // request during the readiness checks must stop this next attempt.
+      active = await settings(true)
+      activeKeys = providerKeys(active, provider)
+      if (!activeKeys.includes(key) || readinessKeyScope(activeKeys) !== keyScope || baseFor(active, provider) !== baseFor(s, provider)) {
+        results.push({ provider, model, ok: false, skipped: 'KEY_CHANGED', error: 'تغير المفتاح أو إعداد المزود أثناء الفحص' })
+        continue
+      }
+      if (autoCostTierAtDispatch(active, provider, model, active.autoRankings.CHAT.find(row => row.provider === provider && row.model === model)) === 'paid' || (!active.autoMode && !freeEvidence)) {
+        results.push({ provider, model, ok: false, skipped: active.autoMode ? 'PAID_BLOCKED' : 'COST_NOT_PROVEN', error: 'تغير تصنيف النموذج أثناء الفحص؛ لم يُستدعَ' })
+        continue
+      }
+      if (Date.now() >= deadlineMs - 1000) return finish()
+      if (active.autoMode) {
+        try {
+          const retryAt = await keyRateRetryAt(provider, key, true)
+          if (retryAt != null) { results.push({provider,model,ok:false,skipped:'ACTIVE_BLOCK',status:429,retryAt:new Date(retryAt).toISOString(),error:'بلغ المفتاح حده المؤقت'}); continue }
+        } catch { results.push({provider,model,ok:false,skipped:'READINESS_UNAVAILABLE',error:'تعذر قراءة حد المفتاح'}); continue }
+      }
       const started = Date.now()
       try {
         const healthTimeoutMs = (provider === 'GEMINI' && /(?:3\.8|pro)/i.test(model)) || (provider === 'CUSTOM_421999B38709' && healthCheckMaxOutputTokens(provider, model) === 1024) ? 30_000 : 15_000
-        await callProvider(provider, s, key, model, { system: 'أجب بكلمة واحدة.', history: [{ role: 'user', text: 'اكتب: ok' }], maxOutputTokens: healthCheckMaxOutputTokens(provider, model), timeoutMs: healthTimeoutMs, deadlineMs: Math.min(Date.now() + healthTimeoutMs, deadlineMs) })
-        const result = { provider, model, ok: true, latencyMs: Date.now() - started }
+        // Reuse the SAME single generative request, not a second health call.
+        // CHAT health is a single plain-text smoke check, not a structured exam.
+        const probe = (await import('./ai-auto-refresh')).taskProbe('CHAT')
+        const maxOutputTokens = healthCheckMaxOutputTokens(provider, model)
+        const answer = await callProvider(provider, active, key, model, {
+          system: active.autoMode ? 'Answer the prompt exactly as instructed, with nothing else.' : 'أجب بكلمة واحدة.',
+          history: [{ role: 'user', text: active.autoMode ? probe.prompt : 'اكتب: ok' }],
+          maxOutputTokens: active.autoMode ? Math.max(128, maxOutputTokens) : maxOutputTokens,
+          ...(active.autoMode && probe.kind === 'json' ? { json: true } : {}),
+          timeoutMs: healthTimeoutMs, deadlineMs: Math.min(Date.now() + healthTimeoutMs, deadlineMs),
+        })
+        const chatChallengePassed = active.autoMode ? evaluateProbeResponse(probe.kind, { ok: true, text: answer }, probe).pass : undefined
+        const result = { provider, model, ok: active.autoMode ? !!answer.trim() : /^ok[.!]?$/i.test(answer.trim()),
+          latencyMs: Date.now() - started, freeEvidence, catalogCheckedAt, chatChallengePassed }
         results.push(result)
-        await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString() }))
+        // Persistence failure must not be interpreted as a second failed
+        // model attempt, or create readiness without its actual-key evidence.
+        try {
+          await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString(), keyScope, keyFingerprint }))
+          // CAS rejects newer negative observations and active blocks and
+          // merges task evidence. A contract-invalid CHAT response invalidates
+          // only CHAT. Generic/manual or skipped checks do not change it.
+          if (chatChallengePassed !== undefined && result.ok) {
+            await saveVerdict(settingStore(), identity, {
+              ...verdict('READY', 'health', started, undefined, keyScope),
+              checks: { CHAT: chatChallengePassed ? started : 0 },
+            })
+          }
+        } catch { /* No second provider attempt or readiness claim. */ }
       } catch (e: any) {
+        if (e instanceof ReportedPaidRegistryUnavailable) {
+          results.push({provider,model,ok:false,skipped:'READINESS_UNAVAILABLE',error:'تعذر قراءة سجل الخصم المبلّغ عنه'}); continue
+        }
+        if (e instanceof ReportedPaidModelSkipped) {
+          results.push({ provider, model, ok: false, skipped: 'PAID_BLOCKED', error: 'سبق أن أبلغ المزود عن تكلفة فعلية لهذا المسار' })
+          continue
+        }
+        if (e instanceof UnsentDeadline) {
+          results.push({ provider, model, ok: false, skipped: 'DEADLINE', error: 'انتهت مهلة الفحص قبل الإرسال' })
+          return finish()
+        }
         const status = Number(e?.status || e?.code || 0) || undefined
         const raw = String(e?.message || e)
-        const error = redactSecrets(isCustomTextAiProviderId(provider) && key ? raw.split(key).join('[redacted]') : raw).slice(0, 240)
+        const error = redactSecrets(raw.split(key).join('[redacted]')).slice(0, 240)
         console.warn('[ai-health] check failed', { provider, model, status, error: error.slice(0, 120) })
-        const result = { provider, model, ok: false, latencyMs: Date.now() - started, status, error }
+        if (status === 429 && accountRateLimitStopMessage({provider,model,message:error,status})) {
+          const minutes = rateLimitCooldownMinutes(e,error,model)
+          markCooldown(provider,key,error,minutes,status)
+          await markPersistentCooldown(provider,activeKeys.indexOf(key)+1,undefined,error,status,minutes,key)
+        }
+        const result = { provider, model, ok: false, latencyMs: Date.now() - started, status, error, freeEvidence, catalogCheckedAt }
         results.push(result)
-        await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString() }))
+        try {
+          await settingStore().write(modelHealthKey(provider, model), JSON.stringify({ ...result, checkedAt: new Date().toISOString(), keyScope, keyFingerprint }))
+        } catch { /* A storage failure is not a provider response. */ }
+        // This health request used one key; it cannot block untested keys.
+        const failedState = active.autoMode && activeKeys.length === 1 ? failureState(status, error) : undefined
+        if (failedState) {
+          const retryAt = Number(e?.retryAt)
+          await saveVerdict(settingStore(), identity, verdict(failedState, 'health', started,
+            Number.isFinite(retryAt) && retryAt > started ? retryAt - started : undefined, keyScope, { status, detail: error }))
+        }
       }
     }
   }
-  return { checked: results.length, results }
+  return finish()
 }
 
-export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: string; model: string; status: string; health?: ModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>> {
+export async function textAiInventorySnapshot(providerValue: string): Promise<InventorySnapshot | null> {
+  try {
+    const provider = normalizeProvider(providerValue)
+    if (provider === 'AUTO' || provider !== providerValue) return null
+    const s = await settings()
+    if (isCustomTextAiProviderId(provider) && !s.customProviders.some(entry => entry.id === provider && entry.enabled)) return null
+    const keys = providerKeys(s, provider)
+    if (!keys.length) return null
+    // Read only snapshots bound to currently configured keys, without invoking
+    // discovery or mutating cooldown state. Display the newest single-key observation.
+    const names = [...new Set(keys.map(key => inventorySettingKey(provider, baseFor(s, provider), key)))]
+    const saved = await settingStore().read(names)
+    return names.map(name => parseInventory(saved[name] || '', keys))
+      .filter((snapshot): snapshot is InventorySnapshot => snapshot !== null && snapshot.observedAt <= Date.now())
+      .sort((a,b) => b.observedAt - a.observedAt)[0] || null
+  } catch { return null }
+}
+
+export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: string; model: string; status: string; health?: PublicModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>> {
   // Keep historical stats in storage, but don't list deleted custom providers
   // as live/healthy models in the administrator's model-health view.
   const registry = await settingStore().read([CUSTOM_AI_PROVIDERS_SETTING])
   const registeredCustomIds = new Set(parseCustomTextAiProviders(registry[CUSTOM_AI_PROVIDERS_SETTING]).map((entry) => entry.id))
   const rows = await settingStore().scan?.('AI_MODEL_') || {}
+  const active = await settings()
   const models = new Map<string, { provider: string; model: string; status?: string; health?: ModelHealth | null; stats?: ModelStats | null; purposeScores?: Record<string, number> }>()
   const ensure = (provider: string, model: string) => {
     const id = `${provider}:${model}`
@@ -3391,7 +4127,24 @@ export async function textAiModelHealthSnapshot(): Promise<Array<{ provider: str
   }
   return [...models.values()]
     .filter((row) => !isCustomTextAiProviderId(row.provider) || registeredCustomIds.has(row.provider))
-    .map((row) => ({ ...row, status: row.status || (recentFailedHealth(row.health || null) ? 'فشل الفحص' : 'شغّال') }))
+    .map((row) => {
+      const keys = providerKeys(active, row.provider as ConcreteProvider)
+      const health = row.health
+      const checkedAt = Date.parse(health?.checkedAt || '')
+      const current = !!health?.keyScope && health.keyScope === readinessKeyScope(keys) &&
+        !!health.keyFingerprint && keys.some(key => createHash('sha256').update(key).digest('hex') === health.keyFingerprint) &&
+        Number.isFinite(checkedAt) && checkedAt <= Date.now() && Date.now() - checkedAt < 24 * 60 * 60_000
+      // The key hashes are internal evidence. The admin API only receives
+      // the observation and its time, never either fingerprint.
+      const visibleHealth: PublicModelHealth | null = current && health ? {
+        ok: health.ok, latencyMs: health.latencyMs, checkedAt: health.checkedAt,
+        status: health.status, error: health.error, freeEvidence: health.freeEvidence,
+        catalogCheckedAt: health.catalogCheckedAt, chatChallengePassed: health.chatChallengePassed,
+      } : null
+      return { ...row, health: visibleHealth,
+        status: row.status || (health && !current ? 'فحص قديم أو بمفتاح سابق' :
+          visibleHealth ? recentFailedHealth(visibleHealth) ? 'فشل الفحص' : visibleHealth.ok ? 'استجاب مفتاح واحد' : 'لم يطابق الفحص' : 'غير مفحوص') }
+    })
 }
 
 export async function textAiDiagnostics(): Promise<TextAiDiagnostics> {
@@ -3683,8 +4436,8 @@ function toAnthropicMessages(opts: TextAiCallOpts): any[] {
   }]
 }
 
-async function parseResponse(response: Response): Promise<any> {
-  const text = await response.text().catch(() => '')
+async function parseResponse(response: Response, observe?: (status:number)=>void): Promise<any> {
+  const text = await response.text().then(body=>{observe?.(response.status);return body}).catch(() => '')
   try {
     return text ? JSON.parse(text) : {}
   } catch {
@@ -3713,10 +4466,17 @@ function throwHttp(provider: string, status: number, data: any, response?: Respo
   err.status = status
   const code = providerErrorCodeFromPayload(data)
   if (code) err.providerErrorCode = code
+  const detailCode = String(data?.error?.details?.error_code || '').trim().toLowerCase()
+  if (detailCode) err.providerDetailErrorCode = detailCode
+  if (responseHeader(response, 'x-should-retry').toLowerCase() === 'false') err.providerShouldRetry = false
   const requestId = requestIdFromPayload(data, response)
   if (requestId) err.requestId = requestId
   const retryAfter = responseHeader(response, 'retry-after')
-  if (retryAfter) err.retryAfter = retryAfter
+  if (retryAfter) err.retryAfterHeader = retryAfter
+  if (provider === 'OpenAI') {
+    const retryAfterMs = responseHeader(response, 'retry-after-ms')
+    if (retryAfterMs) err.retryAfterMsHeader = retryAfterMs
+  }
   throw err
 }
 
@@ -3735,6 +4495,8 @@ function providerErrorCode(e: any): string {
 }
 
 function retryAfterCooldownMinutes(e: any, fallbackMinutes = 15): number {
+  const headerMinutes = headerRetryAfterCooldownMinutes(e)
+  if (headerMinutes !== undefined) return headerMinutes
   const raw = String(e?.retryAfter || e?.retry_after || e?.retryDelay || '').trim()
   const seconds = Number(raw)
   if (Number.isFinite(seconds) && seconds > 0) return Math.max(1, Math.ceil(seconds / (seconds > 1000 ? 60_000 : 60)))
@@ -3876,7 +4638,7 @@ export async function reportGeminiLiveKeyFailure(keyIndex: number, error: unknow
   }
 }
 
-async function callGemini(key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callGemini(key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`
   const response = await fetchWithTimeout('Gemini', url, {
     method: 'POST',
@@ -3892,8 +4654,8 @@ async function callGemini(key: string, model: string, opts: TextAiCallOpts): Pro
           : {}),
       },
     }),
-  }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerAttemptTimeoutMs(opts), opts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp('Gemini', response.status, data, response)
   const text = (data?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || '').join('\n').trim()
   if (!text) throw new Error('GEMINI_EMPTY_RESPONSE')
@@ -3918,27 +4680,27 @@ export function __testOpenAiResponsesBodyForTests(model: string, opts: TextAiCal
   return openAiResponsesBody(model, opts)
 }
 
-async function callOpenAIResponses(s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callOpenAIResponses(s: Settings, key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const response = await fetchWithTimeout('OpenAI', `${s.openaiBaseUrl}/responses`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(openAiResponsesBody(model, opts)),
-  }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerAttemptTimeoutMs(opts), opts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp('OpenAI', response.status, data, response)
   const text = extractOpenAiText(data)
   if (!text) throw new Error('OPENAI_EMPTY_RESPONSE')
   return text
 }
 
-async function callAnthropic(key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callAnthropic(key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const messages = toAnthropicMessages(opts)
   const response = await fetchWithTimeout('Anthropic', 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, system: promptWithJsonInstruction(opts), messages, max_tokens: opts.maxOutputTokens ?? (opts.json ? 4096 : 2048) }),
-  }, providerAttemptTimeoutMs(opts), opts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerAttemptTimeoutMs(opts), opts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp('Anthropic', response.status, data, response)
   const text = (data?.content || []).map((p: any) => p?.text || '').join('\n').trim()
   if (!text) throw new Error('ANTHROPIC_EMPTY_RESPONSE')
@@ -3950,6 +4712,7 @@ async function callZaiVision(model: string, opts: TextAiCallOpts): Promise<strin
   if (!attachments.length) throw new Error('ZAI_VISION_REQUIRES_ATTACHMENT')
   const { getZAI } = await import('@/lib/ai')
   const zai = await getZAI()
+  if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
   const response = await zai.chat.completions.createVision({
     model,
     messages: [{ role: 'user', content: openAiVisionContent(opts, 'chat') }],
@@ -3969,7 +4732,7 @@ export function __testChatCompletionVisibleTextForTests(message: any): string {
   return content.map((part: any) => typeof part === 'string' ? part : (part?.type === 'text' && typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n').trim()
 }
 
-async function callChatCompletions(provider: string, baseUrl: string, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
+async function callChatCompletions(provider: string, baseUrl: string, key: string, model: string, opts: TextAiCallOpts, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
   const providerOpts = withNvidiaNoThinkDirective(provider, baseUrl, model, opts)
   if (isCustomTextAiProviderId(provider)) await assertPublicCustomTextAiUrl(baseUrl)
   const response = await fetchWithTimeout(provider, `${baseUrl}/chat/completions`, {
@@ -3981,9 +4744,10 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
       ...(provider === 'OPENROUTER' ? { 'HTTP-Referer': env('NEXT_PUBLIC_APP_URL') || 'https://academy.local', 'X-Title': 'AACT Academy' } : {}),
     },
     body: JSON.stringify(openAiChatCompletionsBody(provider, baseUrl, model, providerOpts)),
-  }, providerRequestTimeoutMs(provider, providerOpts), providerOpts.deadlineMs)
-  const data = await parseResponse(response)
+  }, providerRequestTimeoutMs(provider, providerOpts), providerOpts.deadlineMs,beforeTransport)
+  const data = await parseResponse(response,observe)
   if (!response.ok) throwHttp(provider, response.status, data, response)
+  await observeReportedPaid(provider, baseUrl, key, model, data, response)
   const choice = data?.choices?.[0] || {}
   const message = choice.message || {}
   const text = __testChatCompletionVisibleTextForTests(message)
@@ -4004,12 +4768,16 @@ async function callChatCompletions(provider: string, baseUrl: string, key: strin
   return text
 }
 
-async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts): Promise<string> {
-  if (provider === 'GEMINI') return callGemini(key, model, opts)
-  if (provider === 'OPENAI') return callOpenAIResponses(s, key, model, opts)
-  if (provider === 'ANTHROPIC') return callAnthropic(key, model, opts)
+async function callProvider(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paidReserved = false, observe?: (status:number)=>void, beforeTransport?:()=>void): Promise<string> {
+  if (!paidReserved && await reportedPaidForKey(s, provider, key, model, opts.preserveDbSettingsConnectionError)) throw new ReportedPaidModelSkipped()
+  // The reservation may have waited on a database lock. Check again
+  // before entering any adapter, including SDK paths without fetch.
+  if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
+  if (provider === 'GEMINI') return callGemini(key, model, opts, observe,beforeTransport)
+  if (provider === 'OPENAI') return callOpenAIResponses(s, key, model, opts, observe,beforeTransport)
+  if (provider === 'ANTHROPIC') return callAnthropic(key, model, opts, observe,beforeTransport)
   if (provider === 'ZAI' && hasVisionAttachments(opts)) return callZaiVision(model, opts)
-  return callChatCompletions(provider, baseFor(s, provider), key, model, opts)
+  return callChatCompletions(provider, baseFor(s, provider), key, model, opts, observe,beforeTransport)
 }
 
 function tryRepairJsonText(raw: string): { ok: true; text: string } | { ok: false; reason: string } {
@@ -4087,8 +4855,10 @@ export function __testNvidiaCompatSmartFilterSmokeForTests(): { models: string[]
   return { models, firstWindow, secondWindow, repairedJson: repaired.text }
 }
 
-async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
-  const first = await callWithBudget(provider, s, key, model, opts, paid)
+class ChatAttemptLimitError extends Error {}
+async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, consumeAttempt?: () => void, quotaDispatch?: QuotaDispatch): Promise<{ text: string; jsonOk?: boolean; retriedJson?: boolean } | null> {
+  if(!quotaDispatch) consumeAttempt?.()
+  const first = await callWithBudget(provider, s, key, model, opts, paid, quotaDispatch, consumeAttempt)
   if (first === null) return null
   if (!opts.json) return { text: first }
   if (opts.geminiResponseJsonSchema) {
@@ -4106,6 +4876,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
   const repaired = tryRepairJsonText(first)
   if (repaired.ok) return { text: repaired.text, jsonOk: true }
 
+  if(!quotaDispatch) consumeAttempt?.()
   const retry = await callWithBudget(provider, s, key, model, {
     ...opts,
     ...(provider === 'APINEX' && opts.taskType === 'BOOK_ENRICH' ? { apinexPromptOnlyJson: true } : {}),
@@ -4115,7 +4886,7 @@ async function callProviderWithJsonRepair(provider: ConcreteProvider, s: Setting
       { role: 'model', text: first.slice(0, 2000) },
       { role: 'user', text: 'أعد نفس المطلوب بصيغة JSON صالحة فقط، بدون أي نص خارج JSON.' },
     ],
-  }, paid)
+  }, paid, quotaDispatch, consumeAttempt)
   if (retry === null) return null
   const repairedRetry = tryRepairJsonText(retry)
   if (repairedRetry.ok) return { text: repairedRetry.text, jsonOk: true, retriedJson: true }
@@ -4131,6 +4902,8 @@ function candidateKeys(provider: ConcreteProvider, s: Settings): string[] {
 }
 
 function routerReasonBucket(attempt: TextAiAttemptDiagnostics): string {
+  if (attempt.failureKind === 'NO_BALANCE') return 'no_balance'
+  if (attempt.failureKind === 'QUOTA_EXHAUSTED') return 'rate_limit'
   const msg = String(attempt.error || '').toLowerCase()
   if (attempt.status === 404 && /no longer available|does not exist|not found/.test(msg)) return 'dead_model'
   if (attempt.status === 402 || /balance|recharge|top.?up|payment required/.test(msg)) return 'no_balance'
@@ -4504,17 +5277,30 @@ async function adjustPaidSpend(s: Settings, date: string, amount: number, preser
   }
 }
 
-async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean) {
-  if (!paid) return callProvider(provider, s, key, model, opts)
+async function callWithBudget(provider: ConcreteProvider, s: Settings, key: string, model: string, opts: TextAiCallOpts, paid: boolean, quotaDispatch?:QuotaDispatch,consumeAttempt?:()=>void) {
+  // JSON repair re-enters here without another iteration of the router.
+  if (opts.deadlineMs) remainingTimeoutMs(opts.deadlineMs, 1)
+  // Budget the adapter-effective system prompt and output ceiling, not
+  // just caller input (NVIDIA adds an instruction/minimum output; native
+  // OpenAI Responses also clamps output).
+  const quotaInput=()=>{
+    const actual = provider==='GEMINI'||provider==='ANTHROPIC'||provider==='OPENAI' ? opts : withNvidiaNoThinkDirective(provider,baseFor(s,provider),model,opts)
+    const output=provider==='OPENAI'?Math.max(16,Number(actual.maxOutputTokens??(actual.json?4096:2048))):provider==='GEMINI'||provider==='ANTHROPIC'?(actual.maxOutputTokens??(actual.json?4096:2048)):chatCompletionsMaxTokens(provider,baseFor(s,provider),actual)
+    return {...actual,system:promptWithJsonInstruction(actual),maxOutputTokens:output}
+  }
+  const dispatch = (paidReserved:boolean) => quotaDispatch ? quotaDispatch((observe,beforeTransport)=>callProvider(provider,s,key,model,opts,paidReserved,observe,beforeTransport),quotaInput(),opts.deadlineMs,consumeAttempt) : callProvider(provider,s,key,model,opts,paidReserved)
+  if (!paid) return dispatch(false)
   const date = utcDateKey()
   const amount = estimatedPaidCostUsd(opts)
   if (s.paidUsageMode === 'off' || !Number.isFinite(amount) || !(await adjustPaidSpend(s, date, amount, opts.preserveDbSettingsConnectionError === true))) return null
   try {
-    return await callProvider(provider, s, key, model, opts)
+    return await dispatch(true)
   } catch (error) {
     // Explicit rejections did not generate output. Keep the reservation on
     // ambiguous timeouts or lost responses, and on later validation errors.
-    if ([401, 402, 403, 429].includes(statusFromError(error) || 0)) await adjustPaidSpend(s, date, -amount)
+    if (error instanceof UnsentDeadline || error instanceof LocalQuotaAdmissionDenied || error instanceof ChatAttemptLimitError || [401, 402, 403, 429].includes(statusFromError(error) || 0)) {
+      await adjustPaidSpend(s, date, -amount)
+    }
     throw error
   }
 }
@@ -4673,22 +5459,75 @@ async function buildAutoNoModelError(args: {
   })
 }
 
+// Inventory may change between ranking and dispatch. Never interpret a
+// stale FREE label or an account spend ceiling as fresh price evidence.
+function pricingObservationScope(s: Settings, provider: ConcreteProvider): string | undefined {
+  const keys = [...new Set(providerKeys(s, provider))].sort()
+  return keys.length ? createHash('sha256').update(JSON.stringify([provider, baseFor(s, provider), keys])).digest('hex') : undefined
+}
+
+function autoCostTierAtDispatch(s: Settings, provider: ConcreteProvider, model: string, ranked?: Pick<AutoCandidate, 'costTier' | 'costEvidence' | 'costObservedAt' | 'costScope'>): 'free' | 'paid' | 'unknown' {
+  if (reportedPaidForCurrentKeys(s, provider, model) || s.catalogPaid.has(provider + ':' + model.toLowerCase()) ||
+      freeModelDiscoveryEntry(provider, s)?.paidModels?.some(id => id.toLowerCase() === model.toLowerCase()) ||
+      Object.values(s.autoRankings).some(rows => rows.some(row => row.provider === provider && row.model.toLowerCase() === model.toLowerCase() && row.costTier === 'paid'))) return 'paid'
+  const currentCatalog = modelCapabilitiesFor(provider, s, model)
+  const tier = (row?: Pick<AutoCandidate, 'costTier' | 'costEvidence'>) =>
+    autoCostTier({ provider, model, costTier: row?.costTier, costEvidence: row?.costEvidence },
+      s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
+  // A known paid model stays paid irrespective of a stale/missing scope.
+  // APInex's documented subscription-only names remain outside the free pool.
+  if (tier() === 'paid' || ranked?.costTier === 'paid' || currentCatalog?.costTier === 'paid' ||
+      ((provider === 'APINEX' || isCustomTextAiProviderId(provider)) && baseFor(s, provider) === APINEX_DEFAULT_BASE_URL && APINEX_SUBSCRIPTION_ONLY_MODELS.has(model.toLowerCase()))) return 'paid'
+  const invalidScope = ranked?.costScope && (!ranked.costObservedAt || ranked.costObservedAt > Date.now() || Date.now() - ranked.costObservedAt >= 24 * 60 * 60_000 || ranked.costScope !== pricingObservationScope(s, provider))
+  const entry = freeModelDiscoveryEntry(provider, s)
+  const catalog = !invalidScope && ranked?.costObservedAt && entry && entry.at < ranked.costObservedAt ? null : currentCatalog
+  return (!invalidScope && ranked && tier(ranked) === 'free') || (catalog && tier(catalog) === 'free') || tier() === 'free' ? 'free' : 'unknown'
+}
+
+function autoProbeCostTier(s: Settings, provider: ConcreteProvider, model: string) {
+  return autoCostTierAtDispatch(s, provider, model, s.autoRankings.CHAT.find(c => c.provider === provider && c.model === model))
+}
+
 export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   const attachments = normalizedAttachments(opts)
   const visionCall = attachments.length > 0
+  const requestBudget = !visionCall && (opts.purpose ?? 'CHAT') === 'CHAT' &&
+    (opts.taskLevel ?? 'GENERAL') === 'GENERAL' && !opts.skipAutoSelection
+    ? campusChatBudget() : undefined
+  if (requestBudget) {
+    // Declarations bind the request even when this stage never visits the provider.
+    for (const [provider, cap] of Object.entries(opts.maxProviderModels ?? {})) {
+      if (typeof cap === 'number' && Number.isFinite(cap) && cap > 0)
+        requestBudget.limits.set(provider, Math.min(requestBudget.limits.get(provider) ?? Infinity, Math.floor(cap)))
+    }
+    const deadlineMs = Math.min(requestBudget.deadlineMs,
+      Number.isFinite(opts.deadlineMs) ? Number(opts.deadlineMs) : Infinity)
+    if (Date.now() >= deadlineMs) throw deadlineExceeded()
+    opts = { ...opts, deadlineMs }
+  }
   const effectiveOpts = visionCall ? { ...opts, attachments, purpose: opts.purpose || 'VISION', deadlineMs: opts.deadlineMs || Date.now() + VISION_ATTEMPT_TIMEOUT_MS } : opts
   const preserveDbError = effectiveOpts.preserveDbSettingsConnectionError === true
   const baseSettings = await settings(preserveDbError)
   let taskSettings = baseSettings
   const taskPurpose = effectiveOpts.purpose || 'CHAT'
+  if (!visionCall && taskPurpose==='CHAT' && (effectiveOpts.taskLevel||'GENERAL')==='GENERAL' && Number.isFinite(effectiveOpts.deadlineMs) && !effectiveOpts.skipAutoSelection && (baseSettings.quotaRegistryReadFailed || baseSettings.autoMode && baseSettings.quotaRegistryMalformed)) {
+    // A settings read failure can hide the saved AUTO selection itself;
+    // do not silently fall back to a route which bypasses configured caps.
+    throw Object.assign(new Error('AI_QUOTA_REGISTRY_UNAVAILABLE'),{code:'AI_QUOTA_REGISTRY_UNAVAILABLE',retryAt:new Date(Date.now()+5000).toISOString()})
+  }
   // Decision 3 (Haris 2026-11-24): the bootstrap result is evidence for
   // the choke point below — a failed discovery, a lost lease and a
   // proven-empty pool are three different answers, and only the last
   // one records a "no model" event for Haris to choose on.
   let bootstrapOutcome: AutoNoModelBootstrapSummary | null = null
   let bootstrapConfiguredProviders: string[] = []
+  const computedAt = baseSettings.autoRankingDates[taskPurpose]
+  // Reuse the catalog lease for expired rankings. A deadline-bound live
+  // request never starts an additional sweep of a populated catalog.
+  const stale = computedAt && !effectiveOpts.deadlineMs &&
+    isAutoRankingStale({ computedAt }, baseSettings.autoConfig.refreshIntervalMinutes)
   if (baseSettings.autoMode && !effectiveOpts.skipAutoSelection &&
-    !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !item.excludedReason)) {
+    (stale || !(baseSettings.autoRankings[taskPurpose] || []).some((item) => !clearObsoleteCostReason(item.excludedReason)))) {
     try {
       const autoRefresh = await import('./ai-auto-refresh')
       const providers = [...new Set([
@@ -4719,6 +5558,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       bootstrapOutcome = null
     }
   }
+  if (taskSettings.autoMode) await loadCatalogPaid(taskSettings, [...(taskSettings.autoRankings[taskPurpose] || []).map(c => c.provider), ...((effectiveOpts.restrictToModels || []).map(c => c.provider))], preserveDbError)
   const resolvedPolicy = resolveRouterPolicy(effectiveOpts.purpose, taskSettings, effectiveOpts.routerPolicy)
   const s: Settings = resolvedPolicy === taskSettings.policy ? taskSettings : { ...taskSettings, policy: resolvedPolicy }
   const taskLevel = effectiveOpts.taskLevel || 'GENERAL'
@@ -4748,12 +5588,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     autoMode: s.autoMode && effectiveOpts.skipAutoSelection !== true,
     // AUTO probes use CHAT under the hood. Apply verifier eligibility
     // here, before the empty-pool check or any such probe can run.
-    ranking: (s.autoRankings[effectiveOpts.purpose || 'CHAT'] || [])
+    ranking: (s.autoRankings[taskPurpose] ?? [])
       .map(candidate => {
         if (!s.autoMode || effectiveOpts.skipAutoSelection) return candidate
         const provider = candidate.provider as ConcreteProvider
-        const costTier = autoCostTier(candidate, s.providerTiers[provider], s.autoPaidModels, s.autoCompatTier)
-        return { ...candidate, costTier, excludedReason: candidate.excludedReason ||
+        const costTier = autoCostTierAtDispatch(s, provider, candidate.model, candidate)
+        return { ...candidate, costTier, excludedReason: clearObsoleteCostReason(candidate.excludedReason) ||
           (costTier === 'paid' && s.paidUsageMode === 'off' ? 'PAID_BLOCKED' : undefined) }
       })
       .filter(candidate => !effectiveOpts.geminiResponseJsonSchema ||
@@ -4788,31 +5628,34 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const pool = autoResolution.autoCandidates
     const store = settingStore()
     const scopedPool = pool.map(c => ({ provider: c.provider, model: c.model, keyScope: providerScope(c.provider) }))
-    let records = await loadVerdicts(store, scopedPool)
-    let candidates = pool
+    const records = await loadVerdicts(store, scopedPool)
+    const withReadiness = () => pool.map(candidate => ({
+      ...candidate, readiness: providerScope(candidate.provider) ? readinessForTask(records.get(readinessKey(candidate)), taskPurpose) : undefined,
+    }))
+    let candidates: typeof pool = withReadiness()
     try {
       const refresh = await import('./ai-auto-refresh')
       const key = refresh.taskPreflightKey(taskPurpose)
-      const free = pool.filter(c => c.costTier === 'free' && !records.has(readinessKey({ provider: c.provider, model: c.model, keyScope: providerScope(c.provider) })))
-      if (bootstrapOutcome?.claimed && free.length && s.autoConfig.probeBudgetPerRun > 0 && !effectiveOpts.deadlineMs) {
-        await refresh.preflightAutoCandidatesForTask({
-          store, purpose: taskPurpose, candidates: free,
-          callModel: refresh.callFastAutoProbeModel, keyScopeForProvider: providerScope, timeoutMs: 2000,
-        })
-        records = await loadVerdicts(store, scopedPool)
-      }
       const lastKey = AUTO_LAST_SUCCESS_PREFIX + taskPurpose
       const observations = await store.read([key, lastKey])
       const saved = refresh.parseTaskPreflight(observations[key] || '')
       const age = saved ? Date.now() - saved.at : Infinity
       candidates = refresh.orderByTaskPreflight(
-        pool, age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null,
-        readLastSuccess(observations[lastKey]),
+        withReadiness(), age >= 0 && age < refresh.AI_AUTO_TASK_PREFLIGHT_VALID_MS ? saved : null,
+        readLastSuccess(observations[lastKey]), taskPurpose,
       )
-    } catch { /* Optional probe evidence never overrides known blocks. */ }
+    } catch (error) {
+      rethrowDbConnectionIfPreserved(error, preserveDbError)
+      // The scoped operational verdicts were read above. Missing optional
+      // ordering hints cannot block a known-free route. Paid stays fail-closed.
+      candidates = candidates.filter(c => isTrialCostTier(c.costTier) || (c.readiness && c.readiness.state !== 'READY'))
+    }
     candidates = candidates.filter(candidate => {
-      const record = records.get(readinessKey({ provider: candidate.provider, model: candidate.model, keyScope: providerScope(candidate.provider) }))
-      if (!record || record.state === 'READY') return true
+      const record = candidate.readiness
+      // Missing or expired purpose evidence is not an operational failure.
+      // Free candidates may attempt the real request; its validator still runs.
+      if (!record) return isTrialCostTier(candidate.costTier) && !!providerScope(candidate.provider)
+      if (record.state === 'READY') return isTrialCostTier(candidate.costTier) || candidate.availability !== 'failed'
       // A stale catalog entry without credentials has no usable retry time.
       const provider = candidate.provider as ConcreteProvider
       if (providerKeys(s, provider).length && (!visionCall ||
@@ -4820,8 +5663,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         waiting.push(record)
       }
       return false
-    }).map(candidate => ({ ...candidate, readiness: records.get(readinessKey({ provider: candidate.provider, model: candidate.model, keyScope: providerScope(candidate.provider) })) }))
-    if (!candidates.length && waiting.length) throw readinessWaitError(waiting)
+    })
+    if (!candidates.length) {
+      if (waiting.length) throw readinessWaitError(waiting)
+      throw Object.assign(new Error('AI_AUTO_READINESS_REQUIRED'), { code: 'AI_AUTO_READINESS_REQUIRED' })
+    }
     autoResolution.autoCandidates = candidates
     autoResolution.preferredModels = candidates.map(({ provider, model }) => ({ provider: provider as TextAiPreferredModel['provider'], model }))
     autoResolution.preferredProviders = [...new Set(candidates.map(({ provider }) => provider))]
@@ -4837,6 +5683,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     ? autoResolution.preferredModels
     : effectiveOpts.restrictToModels
   const probePinnedModels = effectiveOpts.skipAutoSelection ? (effectiveOpts.restrictToModels || []) : []
+  if (effectiveOpts.skipAutoSelection && (probePinnedModels.length !== 1 ||
+      !isTrialCostTier(autoProbeCostTier(s, probePinnedModels[0].provider, probePinnedModels[0].model)))) {
+    throw Object.assign(new Error('AI_PROBE_NOT_FREE'), { code: 'AI_PROBE_NOT_FREE' })
+  }
   const probePinnedProviders = probePinnedModels.length
     ? [...new Set(probePinnedModels.map((item) => item.provider))] as ConcreteProvider[] : null
   const publicGateways = new Set(['OPENROUTER', 'DEEPINFRA', 'TOGETHER', 'UNOROUTER', 'RELAYROUTER', 'TOPTOOLS', 'OPENAI_COMPAT'])
@@ -4873,6 +5723,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
   }
   const errors: string[] = []
   const attempts: TextAiAttemptDiagnostics[] = []
+  let preflightRetryAt: number | undefined
+  const notePreflightWait = (until: number | undefined, status?: number) => {
+    if (!effectiveOpts.reportPreflightProviderWait || !until || !Number.isFinite(until) || until <= Date.now()) return
+    if (status !== undefined && status !== 429 && (status < 500 || status > 599)) return
+    preflightRetryAt = preflightRetryAt === undefined ? until : Math.min(preflightRetryAt, until)
+  }
   const persistentCooldowns = await loadPersistentCooldowns()
   // Persist only the provider/model, never an API key. A new serverless
   // worker reconstructs the key from the current configured key pool.
@@ -4884,10 +5740,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const saved = JSON.parse(raw || 'null') as { provider?: string; model?: string; at?: number } | null
       const model = autoResolution.autoCandidates.find((candidate) =>
         candidate.provider === saved?.provider && candidate.model === saved?.model)
-      if (model) {
+      const savedAt = saved?.at
+      if (model && typeof savedAt === 'number' && savedAt > 0 && savedAt <= Date.now() && Date.now() - savedAt < 86_400_000) {
         const candidateProvider = model.provider as ConcreteProvider
         const key = providerKeys(s, candidateProvider)[0]
-        if (key) stickyModels.set(stickyScope, { provider: candidateProvider, model: model.model, key, at: Number(saved?.at) || Date.now() })
+        if (key) stickyModels.set(stickyScope, { provider: candidateProvider, model: model.model, key, at: savedAt })
       }
     } catch { /* no durable pin yet */ }
   }
@@ -4910,8 +5767,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     estimatedPaidCost,
   })
   if (stickyScope && stickyResolution.deleteSticky) stickyModels.delete(stickyScope)
-  const usableSticky = autoResolution.autoOverride && stickyResolution.sticky
-    && !autoResolution.autoCandidates.some((candidate) => candidate.provider === stickyResolution.sticky?.provider && candidate.model === stickyResolution.sticky?.model)
+  const stickyAt = stickyResolution.sticky?.at
+  const usableSticky = autoResolution.autoOverride && stickyResolution.sticky && (
+    !stickyAt || stickyAt > Date.now() || Date.now() - stickyAt >= 86_400_000 ||
+    !autoResolution.autoCandidates.some((candidate) => candidate.provider === stickyResolution.sticky?.provider &&
+      candidate.model === stickyResolution.sticky?.model && candidate.availability !== 'failed' &&
+      candidate.readiness?.state === 'READY' && candidate.readiness.at <= Date.now() && candidate.readiness.until > Date.now()))
     ? null : stickyResolution.sticky
   // A working model stays pinned within its task scope while it remains
   // qualified; a failed/removed/cooldown model gives way to the ranking.
@@ -4956,19 +5817,97 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     }
   }
 
-  const batches = autoResolution.autoOverride
-    ? autoBatches(providers, autoResolution.autoCandidates, s.paidUsageMode, taskLevel === 'ACADEMIC_CRITICAL', usableSticky)
-    : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
-  const spentSlots = new Map<ConcreteProvider, number>()
-  for (const batch of batches) {
+  // A bounded, ordinary CHAT request must reach another provider before
+  // spending its whole deadline on one slow route. Do not change manual,
+  // academic, vision, health, or known paid request timing.
+  const boundedAutoChat = autoResolution.autoOverride && taskPurpose === 'CHAT' && taskLevel === 'GENERAL' &&
+    Number.isFinite(effectiveOpts.deadlineMs)
+  const persistentPoolCooldowns = new Map<string, number>()
+  let poolCooldownReadFailed = false
+  if (autoResolution.autoOverride && s.quotaRegistry.groups.length) {
+    try {
+      const values = await settingStore().read(s.quotaRegistry.groups.map(quotaPoolCooldownKey))
+      for (const g of s.quotaRegistry.groups) {
+        const until = parseQuotaPoolCooldown(values[quotaPoolCooldownKey(g)] || '', Date.now())
+        if (until) persistentPoolCooldowns.set(g.id,until)
+      }
+    } catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); poolCooldownReadFailed = true }
+  }
+  const localQuotaStore = boundedAutoChat && !visionCall && s.quotaRegistry.groups.some(g=>g.limits) ? injectedQuotaStore||createPostgresQuotaLeaseStore(db) : undefined
+  let headroom:AutoBatchHeadroom|undefined
+  if(localQuotaStore && !poolCooldownReadFailed) {
+    // Actual local counter rows only; missing/stale evidence is neutral.
+    // Limit optional reading to a short fraction of the caller deadline.
+    const remaining=Number(effectiveOpts.deadlineMs)-Date.now()
+    if(remaining>800) {
+      let timer:ReturnType<typeof setTimeout>|undefined
+      try {
+        const at=Date.now(),claims=localQuotaClaims(s.quotaRegistry.groups,at,localQuotaTokenReservation(effectiveOpts))
+        const observations=await Promise.race([readLocalQuotaHeadroom(localQuotaStore,claims),new Promise<[]>(resolve=>{timer=setTimeout(()=>resolve([]),Math.min(700,Math.floor(remaining/5)))})])
+        if(observations.length) {
+          const scopePaths=(candidate:AutoCandidate)=>{
+            const provider=candidate.provider as ConcreteProvider
+            if(candidate.costTier==='paid'||candidate.excludedReason||isPersistentModelDead(persistentCooldowns,provider,candidate.model))return []
+            const keys=providerKeys(s,provider), base=baseFor(s,provider)
+            return keys.flatMap((key,i)=>{
+              const identity=quotaCredential(provider,base,key,i+1)
+              const groups=activeQuotaGroups(s.quotaRegistry,identity,candidate.model)
+              if(s.quotaRegistry.groups.some(g=>g.provider===provider&&g.limits&&(g.scope!=='model'||g.model===candidate.model)&&!groups.some(x=>x.scope===g.scope)))return []
+              if(s.quotaRegistry.groups.some(g=>(persistentPoolCooldowns.get(g.id)||0)>Date.now()&&stoppedByQuotaPool(s.quotaRegistry,identity,[g],candidate.model,true)))return []
+              if(isPersistentNoBalance(persistentCooldowns,provider,i+1,key)||persistentKeyCooldown(persistentCooldowns,provider,i+1,key)||persistentModelCooldown(persistentCooldowns,provider,i+1,candidate.model,key)||activeMemoryCooldown(provider,key)||activeMemoryModelCooldown(provider,key,candidate.model))return []
+              const subscription=`auto-subscription:${keyHashForRateLimit(key)}:${candidate.model}`
+              if(keys.length>1&&(persistentModelCooldown(persistentCooldowns,provider,i+1,subscription,key)||activeMemoryModelCooldown(provider,key,subscription)))return []
+              const paidId=reportedPaidKey(provider,base,key,candidate.model)
+              if(paidId&&(s.reportedPaid.has(paidId)||reportedPaidMemory.has(paidId)))return []
+              // No explicit configured cap is an unknown alternative, not
+              // positive evidence. The pure scorer treats [] neutrally.
+              return [groups.filter(g=>g.limits).map(g=>g.id)]
+            })
+          }
+          headroom={observations,nowMs:Date.now(),scopePaths}
+        }
+      }catch{/* An optional ordering hint never gates admission. */}finally{if(timer)clearTimeout(timer)}
+    }
+  }
+  const buildAutoBatches = (hint?:AutoBatchHeadroom)=>autoBatches(providers,autoResolution.autoCandidates,s.paidUsageMode,taskLevel==='ACADEMIC_CRITICAL',usableSticky,boundedAutoChat?1:3,hint,!!requestBudget && boundedAutoChat)
+  const batches = autoResolution.autoOverride ? (()=>{
+    if(!headroom)return buildAutoBatches()
+    try{return buildAutoBatches(headroom)}catch{return buildAutoBatches()}
+  })() : providers.map(provider => ({ provider, tier: undefined, models: undefined }))
+  const readyUntil = autoResolution.autoOverride
+    ? new Map(autoResolution.autoCandidates.filter(c => c.costTier === 'paid').map(c => [readinessKey(c), c.readiness?.until]))
+    : null
+  const shared = boundedAutoChat ? requestBudget : undefined
+  const spentSlots = shared?.spent ?? new Map<string, number>()
+  const stoppedProvidersThisRequest = shared?.stopped ?? new Set<string>()
+  const stoppedPoolsThisRequest: QuotaGroup[] = shared?.pools ?? []
+  // Count dispatch slots including the existing single JSON repair. A
+  // bounded CHAT request cannot burn the catalog in one rapid failure run.
+  // Other task-specific/manual policies stay unchanged.
+  const maxChatAttempts = CAMPUS_CHAT_ATTEMPTS
+  const counter = shared ?? { attempts: 0 }
+  const consumeChatAttempt = boundedAutoChat ? () => {
+    if (counter.attempts >= maxChatAttempts) throw new ChatAttemptLimitError('CHAT_ROUTE_ATTEMPT_LIMIT')
+    counter.attempts++
+  } : undefined
+  batchLoop: for (const [batchIndex, batch] of batches.entries()) {
     const { provider } = batch
+    // Rotation of the server identity secret invalidates declarations. Do
+    // not silently escape configured limits when no current credential can
+    // be matched to the provider's configured scopes.
+    if(boundedAutoChat && !visionCall && s.quotaRegistryConfigured.groups.some(g=>g.provider===provider&&g.limits)) {
+      const active=quotaIdentitySecret()&&providerKeys(s,provider).some((key,i)=>s.quotaRegistryConfigured.groups.some(g=>g.provider===provider&&g.credentialIds.includes(quotaCredential(provider,baseFor(s,provider),key,i+1).id)))
+      if(!active){noteSkip(provider,'-','QUOTA_IDENTITY_RELINK_REQUIRED');continue}
+    }
+    if (stoppedProvidersThisRequest.has(provider)) {
+      noteSkip(provider, '-', 'UPSTREAM_STOP_THIS_REQUEST')
+      continue
+    }
     const autoPaid = batch.tier === 'paid'
     // Known-paid calls are budget-gated in manual mode too: the admin's
     // chosen order stands, but a full daily/monthly cap (or paid OFF)
     // must mean zero provider calls, and spend is reserved before calling.
     const paidCall = autoPaid || (provider === 'OPENAI_COMPAT' && s.openaiCompatTier === 'PAID')
-    if (effectiveOpts.confirmedFreeOnly && (paidCall || s.providerTiers[provider] === 'PAID' ||
-        (autoResolution.autoOverride && batch.tier !== 'free'))) continue
     if (paidCall) {
       if (paidAvailable == null) paidAvailable = await paidBudgetAvailable(s, estimatedPaidCost, autoPaid, preserveDbError)
       if (!paidAvailable) {
@@ -4984,17 +5923,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const selectedModel = modelFor(s, provider)
       if (selectedModel && !academicModelAllowed(provider, selectedModel) && !providerPreferredModels.includes(selectedModel)) noteNoCandidate(provider, selectedModel, 'NOT_IN_ALLOWLIST')
     }
-    const fallbackModels = autoResolution.autoOverride || probePinnedProviders || (verifierCall && s.verifierStrict) ? [] : await modelFallbacks(s, provider, taskLevel, exploreModels, effectiveOpts.purpose)
+    const fallbackModels = autoResolution.autoOverride || probePinnedProviders || (verifierCall && s.verifierStrict) ? []
+      : await modelFallbacks(s, provider, taskLevel, exploreModels, effectiveOpts.purpose)
     const sameProviderAlborihiReview = allowAlborihiCrossFamilyVerifier && provider === 'ALBORIHI'
     const discoveredAlborihiModels = sameProviderAlborihiReview ? freeModelDiscoveryEntry('ALBORIHI', s) : null
     const candidateModels = applyModelRestriction(strictCandidateModelsForRequest(s, provider, [...new Set([...providerPreferredModels, ...fallbackModels])], taskLevel, verifierCall, autoResolution.autoOverride), provider, effectiveRestrictToModels)
-      .filter(model => {
-        if (!effectiveOpts.confirmedFreeOnly) return true
-        const tier = modelCapabilitiesFor(provider, s, model)?.costTier
-        if (tier === 'paid' || s.autoPaidModels.has(model.toLowerCase())) return false
-        if (autoResolution.autoOverride) return batch.tier === 'free' && batch.models?.includes(model)
-        return tier === 'free' || s.providerTiers[provider] === 'FREE'
-      })
       .filter((model) => !discoveredAlborihiModels?.discoveryOk || discoveredAlborihiModels.models.some((id) => id.toLowerCase() === model.toLowerCase()))
     const eligibleFamily = (model: string) => {
       if (!sameProviderAlborihiReview) return modelFamilyAllowed(model, excludedFamilies)
@@ -5011,7 +5944,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const orderedModels = stickyFirst && usableSticky && usableSticky.provider === provider && baseModels.includes(usableSticky.model)
       ? [usableSticky.model, ...baseModels.filter((model) => model !== usableSticky.model)]
       : baseModels
-    const health = await readModelHealth(provider, orderedModels)
+    const health = await readModelHealth(provider, orderedModels, providerKeys(s, provider))
     for (const model of orderedModels) {
       if (recentFailedHealth(health.get(model) || null)) {
         noteNoCandidate(provider, model, 'HEALTH_SKIP')
@@ -5029,7 +5962,11 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       const nvidia = provider === 'OPENAI_COMPAT' && isNvidiaOpenAiCompatibleBaseUrl(s.openaiCompatBaseUrl)
       const limit = effectiveOpts.maxProviderModels?.[provider] ?? (nvidia ? NVIDIA_OPENAI_COMPAT_MODEL_LIMIT : 0)
       const used = spentSlots.get(provider) || 0
-      if (limit > 0) models = models.slice(0, Math.max(0, limit - used))
+      const cap = Math.min(shared?.limits.get(provider) ?? Infinity, limit > 0 ? limit : Infinity)
+      if (Number.isFinite(cap)) {
+        shared?.limits.set(provider, cap)
+        models = models.slice(0, Math.max(0, cap - used))
+      }
     }
     if (isVerifierCall(effectiveOpts) && candidateModels.length > 0 && models.length === 0) onlySameFamilyModelsExcluded = true
     if (!models.length) noteSkip(provider, '-', candidateModels.length ? 'ALL_MODELS_SKIPPED' : 'NO_MODELS')
@@ -5058,6 +5995,52 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
       for (const key of candidateKeys(provider, s)) {
         const currentKey = stickyKeyQueue ? (stickyKeyQueue.shift() || key) : key
         const keyIndex = Math.max(1, providerKeys(s, provider).indexOf(currentKey) + 1)
+        const identity = autoResolution.autoOverride && s.quotaRegistry.groups.length ? quotaCredential(provider,baseFor(s,provider),currentKey,keyIndex) : undefined
+        if (identity) {
+          // A known pool's active cooldown also prevents assuming UNKNOWN
+          // siblings are independent during that window. Never persist an
+          // invented membership for unknown credentials.
+          if (poolCooldownReadFailed && s.quotaRegistry.groups.some(g=>g.provider===provider)) {
+            noteSkip(provider,model,'QUOTA_POOL_STATE_UNAVAILABLE')
+            continue
+          }
+          const durableWait = declaredPoolCooldownWait(s, identity, model, persistentPoolCooldowns, boundedAutoChat)
+          if (durableWait > Date.now()) {
+            localLimit = true
+            noteSkip(provider,model,'COOLDOWN_DECLARED_POOL')
+            notePreflightWait(durableWait,429)
+            rememberCooldown({until:durableWait,status:429,reason:'QUOTA_EXHAUSTED'})
+            skippedCooldownUntil = skippedCooldownUntil == null ? durableWait : Math.min(skippedCooldownUntil,durableWait)
+            continue
+          }
+          // If an administrator explicitly sets a local cap, unmanaged
+          // siblings cannot escape it by claiming independence. Require a
+          // declaration at every applicable capped scope, without inventing
+          // a membership or cap for the unbound credential. The default
+          // with no configured local limits remains B1/B2 behavior.
+          const groupsForKey=activeQuotaGroups(s.quotaRegistry,identity,model)
+          if(localQuotaStore&&s.quotaRegistry.groups.some(g=>g.provider===provider&&g.limits&&(g.scope!=='model'||g.model===model)&&!groupsForKey.some(x=>x.scope===g.scope))) {
+            noteSkip(provider,model,'QUOTA_IDENTITY_RELINK_REQUIRED');continue
+          }
+          if (stoppedByQuotaPool(s.quotaRegistry,identity,stoppedPoolsThisRequest,model,boundedAutoChat)) {
+            localLimit = true
+            noteSkip(provider,model,'UPSTREAM_DECLARED_POOL_STOP_THIS_REQUEST')
+            continue
+          }
+        }
+        if (boundedAutoChat) {
+          // A provider's explicit account limit is not permission to try
+          // unknown sibling credentials. Require proven separate account.
+          const accountWait = observedAccountCooldownWait(s, provider, identity, persistentCooldowns)
+          if (accountWait > Date.now()) {
+            localLimit = true
+            noteSkip(provider, model, 'COOLDOWN_ACCOUNT')
+            notePreflightWait(accountWait, 429)
+            rememberCooldown({until:accountWait,status:429,reason:'QUOTA_EXHAUSTED'})
+            skippedCooldownUntil = skippedCooldownUntil == null ? accountWait : Math.min(skippedCooldownUntil, accountWait)
+            continue
+          }
+        }
         const persistedKeyCooldown = persistentKeyCooldown(persistentCooldowns, provider, keyIndex, currentKey)
         const autoKeyModel = (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) && providerKeys(s, provider).length > 1
           ? `auto-subscription:${keyHashForRateLimit(currentKey)}:${model}` : undefined
@@ -5073,6 +6056,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryKeyCooldown || persistedKeyCooldown) {
           const cooldown = persistedKeyCooldown || memoryKeyCooldown
+          notePreflightWait(cooldown?.until, cooldown?.status)
           rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(key)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
@@ -5081,14 +6065,31 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
         }
         if (memoryModelCooldown || persistedModelCooldown) {
           const cooldown = persistedModelCooldown || memoryModelCooldown
+          notePreflightWait(cooldown?.until, cooldown?.status)
           rememberCooldown(cooldown)
           if (cooldown) skippedCooldownUntil = skippedCooldownUntil == null ? cooldown.until : Math.min(skippedCooldownUntil, cooldown.until)
           noteNoCandidate(provider, model, `COOLDOWN(model)(${new Date((cooldown?.until || Date.now())).toISOString()})`)
           noteSkip(provider, model, 'COOLDOWN_MODEL')
           continue
         }
+        let knownReportedPaid: boolean
+        try { knownReportedPaid = await reportedPaidForKey(s, provider, currentKey, model, preserveDbError) }
+        catch (error) { rethrowDbConnectionIfPreserved(error, preserveDbError); noteSkip(provider, model, 'REPORTED_PAID_REGISTRY_UNAVAILABLE'); continue }
+        const paidForKey = paidCall || (knownReportedPaid && !autoResolution.autoOverride && !effectiveOpts.skipAutoSelection && s.paidUsageMode !== 'off')
+        if (knownReportedPaid && !paidForKey) {
+          noteNoCandidate(provider, model, 'PAID_BLOCKED')
+          noteSkip(provider, model, 'PAID_BLOCKED')
+          continue
+        }
+        if (boundedAutoChat && counter.attempts >= maxChatAttempts) {
+          noteSkip(provider, model, 'CHAT_ROUTE_ATTEMPT_LIMIT')
+          errors.push('CHAT_ROUTE_ATTEMPT_LIMIT')
+          nonWaitFailure = true
+          break batchLoop
+        }
         const retryAt = await keyRateRetryAt(provider, currentKey, preserveDbError)
         if (retryAt != null) {
+          notePreflightWait(retryAt, 429)
           // This key has no slot until the next UTC window. Still try its
           // siblings before reporting a wait for the whole task.
           if (autoResolution.autoOverride) {
@@ -5100,13 +6101,31 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           continue
         }
         if (Number.isFinite(effectiveOpts.deadlineMs || NaN) && Date.now() >= Number(effectiveOpts.deadlineMs)) throw deadlineExceeded()
+        // The initial batch may have consumed the remaining lifetime of
+        // this reserve. Recheck locally before using a slot or reserving spend.
+        if (autoPaid && readyUntil && (readyUntil.get(readinessKey({ provider, model })) ?? 0) <= Date.now()) {
+          noteNoCandidate(provider, model, 'READINESS_EXPIRED')
+          continue modelLoop
+        }
         if (autoResolution.autoOverride && !countedSlot) {
           spentSlots.set(provider, (spentSlots.get(provider) || 0) + 1)
           countedSlot = true
         }
         const started = Date.now()
+        const remaining = Number(effectiveOpts.deadlineMs) - started
+        const otherProvider = boundedAutoChat && !paidForKey && batches.slice(batchIndex + 1).some(next => next.provider !== provider && next.tier !== 'paid' && !stoppedProvidersThisRequest.has(next.provider))
+        // One route (including any JSON repair) gets at most 10s and half
+        // the remaining time while another nonpaid trial route exists.
+        // Keep the caller's overall deadline and full configured timeout
+        // if the application is already on its last provider.
+        const sliceMs = otherProvider && remaining > 200 ? Math.min(10_000, Math.floor(remaining / 2), providerAttemptTimeoutMs(effectiveOpts)) : 0
+        const sliceUntil = sliceMs > 0 && sliceMs < remaining ? started + sliceMs : undefined
+        const attemptOpts = sliceUntil ? { ...effectiveOpts, deadlineMs: sliceUntil } : effectiveOpts
         try {
-          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, effectiveOpts, paidCall)
+          // Only the deadline-bounded text CHAT lane opts into new local
+          // caps. Unconfigured groups and other routes retain existing policy.
+          const quotaDispatch = boundedAutoChat && !visionCall && identity && s.quotaRegistry.groups.some(g=>g.provider===provider && g.limits) ? createDeclaredQuotaDispatch({registry:s.quotaRegistry,provider,base:baseFor(s,provider),key:currentKey,keyIndex,model,store:localQuotaStore!,knownUnsent:error=>error instanceof UnsentDeadline||error instanceof ReportedPaidModelSkipped||error instanceof ReportedPaidRegistryUnavailable}) : undefined
+          const providerResult = await callProviderWithJsonRepair(provider, s, currentKey, model, attemptOpts, paidForKey, consumeChatAttempt,quotaDispatch)
           if (!providerResult) {
             paidAvailable = false
             noteNoCandidate(provider, model, 'NO_BALANCE')
@@ -5134,7 +6153,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
             outputText: text,
           })
           if (autoResolution.autoOverride) {
-            await saveVerdict(settingStore(), { provider, model, keyScope: providerScope(provider) }, verdict('READY', 'task'))
+            const success = verdict('READY', 'task', started)
+            if ((taskPurpose === 'CHAT' && text.trim()) || providerResult.jsonOk || effectiveOpts.validate && (taskPurpose === 'VISION' || taskPurpose === 'LONG_CONTEXT')) success.checks = { [taskPurpose]: success.at }
+            await saveVerdict(settingStore(), { provider, model, keyScope: providerScope(provider) }, success)
             const reason = attempts.length > 1 ? 'fallback' :
               usableSticky?.provider === provider && usableSticky.model === model ? 'sticky' : 'eligible'
             try {
@@ -5147,6 +6168,62 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           logRouterSummary(attempts, true)
           return text
         } catch (e: any) {
+          if (e instanceof ChatAttemptLimitError) {
+            noteSkip(provider, model, 'CHAT_ROUTE_ATTEMPT_LIMIT')
+            errors.push('CHAT_ROUTE_ATTEMPT_LIMIT')
+            nonWaitFailure = true
+            break batchLoop
+          }
+          if (e instanceof ReportedPaidRegistryUnavailable) {
+            noteSkip(provider,model,'REPORTED_PAID_REGISTRY_UNAVAILABLE'); continue
+          }
+          if (e instanceof ReportedPaidModelSkipped) {
+            noteNoCandidate(provider, model, 'PAID_BLOCKED')
+            noteSkip(provider, model, 'PAID_BLOCKED')
+            continue
+          }
+          if (sliceUntil && Date.now() < Number(effectiveOpts.deadlineMs) &&
+              (e instanceof UnsentDeadline || e?.code === 'AI_PROVIDER_TIMEOUT' ||
+                // Response-body aborts are normalized to empty responses by
+                // the adapters. Only treat one at the local slice boundary
+                // as a local budget failure, not an immediate empty reply.
+                (Date.now() >= sliceUntil - 5 && /_EMPTY_RESPONSE\b/.test(String(e?.message || ''))))) {
+            // This is our short local time allocation, not evidence that
+            // the provider or model is unavailable. Skip only this model
+            // in this request; leave its durable health/cooldown untouched.
+            const at = new Date().toISOString()
+            const attempt = { provider, model, keyIndex, ok: false, ms: Date.now() - started, error: 'CHAT_ROUTE_SLICE_EXHAUSTED', at }
+            attempts.push(attempt)
+            recordAttempt(attempt)
+            errors.push(`${provider}/${model}: CHAT_ROUTE_SLICE_EXHAUSTED`)
+            nonWaitFailure = true
+            skipModelsThisRequest.add(`${provider}:${model}`)
+            break
+          }
+          // The last eligible, non-paid AUTO CHAT route may have received only
+          // the remainder of the caller's deadline, even without sliceUntil.
+          // A local abort at that shorter boundary is not a provider outage.
+          // Preserve its durable readiness and propagate the real run timeout.
+          if (boundedAutoChat && !paidForKey && remaining > 0 &&
+              remaining < providerRequestTimeoutMs(provider, effectiveOpts) &&
+              Date.now() >= Number(effectiveOpts.deadlineMs) - 5 &&
+              (e?.code === 'AI_PROVIDER_TIMEOUT' || /_EMPTY_RESPONSE\b/.test(String(e?.message || '')))) {
+            const attempt = { provider, model, keyIndex, ok: false, ms: Date.now() - started, error: TEXT_AI_RUN_TIMEOUT, at: new Date().toISOString() }
+            attempts.push(attempt)
+            recordAttempt(attempt)
+            throw deadlineExceeded()
+          }
+          if (e instanceof LocalQuotaAdmissionDenied) {
+            localLimit = true
+            if (e.group && !stoppedPoolsThisRequest.some(g=>g.id===e.group!.id)) stoppedPoolsThisRequest.push(e.group)
+            if (!e.group && e.reason!=='limit') stoppedProvidersThisRequest.add(provider)
+            notePreflightWait(e.retryAt,429)
+            rememberCooldown({until:e.retryAt,status:429,reason:'QUOTA_EXHAUSTED'})
+            skippedCooldownUntil=skippedCooldownUntil==null?e.retryAt:Math.min(skippedCooldownUntil,e.retryAt)
+            noteSkip(provider,model,e.message)
+            continue
+          }
+          if (e instanceof UnsentDeadline) throw deadlineExceeded()
           if (e instanceof PaidReservationInterrupted) throw e.dbError
           const at = new Date().toISOString()
           const ms = Date.now() - started
@@ -5157,8 +6234,21 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           const requestId = rawRequestId
             ? __testRedactCustomTextAiErrorForTests(provider, currentKey, rawRequestId).slice(0, 120)
             : undefined
+          let autoFailure = classifyAutoFailure(e, status, autoResolution.autoOverride ? { provider,
+            nativeOpenAi: provider === 'OPENAI' && /^https:\/\/api\.openai\.com(?:\/|$)/i.test(s.openaiBaseUrl),
+            quotaScope: isQuotaLike(e) ? classifyRateLimitScope(model, msg, status, true, boundedAutoChat) : undefined,
+            strictRequestStop: boundedAutoChat,
+          } : undefined)
+          const accountAllowance = boundedAutoChat && status === 429 && autoFailure.failureKind === 'QUOTA_EXHAUSTED' &&
+            (autoFailure.cooldownScope === 'KEY' || autoFailure.errorCode === 'UPSTREAM_STOP_RETRY') &&
+            explicitAccountAllowance(msg, status)
+          if (accountAllowance) autoFailure = { ...autoFailure, cooldownScope: 'KEY', errorCode: 'ACCOUNT_QUOTA_EXHAUSTED', stopProviderForRequest: true }
+          const accountPool = accountAllowance && identity ? activeQuotaGroups(s.quotaRegistry, identity).find(g => g.scope === 'account') : undefined
+          const quotaPool = accountPool || (autoResolution.autoOverride && identity && (e?.providerShouldRetry !== false || boundedAutoChat) && autoFailure.stopProviderForRequest ? scopedQuotaFailure(autoFailure.errorCode,identity,baseFor(s,provider),s.quotaRegistry) : undefined)
+          const classifiedQuota = autoResolution.autoOverride && (autoFailure.stopProviderForRequest || autoFailure.failureKind === 'QUOTA_EXHAUSTED')
           lastResult = { provider, model, ok: false, error: msg, at }
-          const attempt = { provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at }
+          const attempt = { provider, model, keyIndex, ok: false, ms, status, error: msg, ...(requestId ? { requestId } : {}), at,
+            ...(classifiedQuota ? { failureKind: autoFailure.failureKind, cooldownScope: quotaPool ? 'DECLARED_POOL' as const : autoFailure.cooldownScope, errorCode: autoFailure.errorCode } : {}) }
           attempts.push(attempt)
           recordAttempt(attempt)
           errors.push(`${provider}/${model}/key#${keyIndex}: ${msg}`)
@@ -5169,7 +6259,9 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
               try { await settingStore().write(autoStickyKey, '') } catch { /* best effort */ }
             }
           }
-          if (!effectiveOpts.skipAutoSelection) await recordModelStats(provider, model, { ok: false, reason: routerReasonBucket(attempt), ms, jsonOk: effectiveOpts.json ? false : undefined, evidenceOk: e?.code === 'VALIDATION_REJECTED' ? false : undefined }, effectiveOpts.purpose, autoResolution.autoOverride)
+          // Billing/stop metadata says nothing about the quality or
+          // readiness of this model. Do not demote innocent sibling models.
+          if (!effectiveOpts.skipAutoSelection && !autoFailure.stopProviderForRequest) await recordModelStats(provider, model, { ok: false, reason: routerReasonBucket(attempt), ms, jsonOk: effectiveOpts.json ? false : undefined, evidenceOk: e?.code === 'VALIDATION_REJECTED' ? false : undefined }, effectiveOpts.purpose, autoResolution.autoOverride)
           // Step 5 — OUTPUT_QUALITY: a validate() / OCR-gate rejection
           // or empty output skips THIS model for this purpose only. The
           // key is untouched (garbage output is not evidence about the
@@ -5177,7 +6269,6 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           // The OUTPUT_QUALITY bucket must win over the timeout classifier
           // below (a rejection message may mention "timeout" without the
           // failure being a timeout), so this runs before it.
-          const autoFailure = classifyAutoFailure(e, status)
           // Paid credit exhaustion does not imply a free sibling needs credit.
           const autoState = autoResolution.autoOverride || effectiveOpts.skipAutoSelection
             ? (status !== 401 && isExplicitKeyBalanceExhaustion(msg) ? 'PAYMENT_REQUIRED' : failureState(status, msg))
@@ -5194,27 +6285,84 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 purpose: effectiveOpts.purpose || 'CHAT',
                 taskType: effectiveOpts.taskType || null,
                 failureKind: autoFailure.failureKind,
-                cooldownScope: autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
-                detail: { status: status || null, errorCode: autoFailure.errorCode },
+                cooldownScope: quotaPool ? 'DECLARED_POOL' : autoFailure.stopProviderForRequest ? autoFailure.cooldownScope : autoState === 'PAYMENT_REQUIRED' ? 'MODEL' : autoFailure.cooldownScope,
+                detail: { status: status || null, errorCode: autoFailure.errorCode, ...(quotaPool?{scope:quotaPool.scope,provenance:accountAllowance?'declared-pool+explicit-account':'declared-pool+typed-upstream'}:{}) },
               } }).catch(() => {})
             } catch { /* optional telemetry must never block failover */ }
           }
+          if (autoResolution.autoOverride && autoFailure.stopProviderForRequest) {
+            // Respect billing/explicit stop. Scope KEY only when the
+            // upstream's typed error proves it. Otherwise do not write a
+            // durable invented key/account/model readiness verdict.
+            if (autoFailure.cooldownScope === 'KEY') {
+              const minutes = autoFailure.failureKind === 'QUOTA_EXHAUSTED'
+                ? (accountAllowance ? accountAllowanceCooldownMinutes(e, msg) : rateLimitCooldownMinutes(e, msg, model, true)) : providerHeaderCooldownMinutes(e, true) ?? 24 * 60
+              markCooldown(provider, currentKey, autoFailure.errorCode, minutes, status)
+              await markPersistentCooldown(provider, keyIndex, undefined, autoFailure.errorCode, status, minutes, currentKey)
+              if (boundedAutoChat && autoFailure.failureKind==='QUOTA_EXHAUSTED') {
+                const until=Date.now()+minutes*60_000
+                notePreflightWait(until,status)
+                rememberCooldown({until,status,reason:'QUOTA_EXHAUSTED'})
+                waiting.push(...failures)
+                skippedCooldownUntil=skippedCooldownUntil==null?until:Math.min(skippedCooldownUntil,until)
+              }
+            }
+            const pool = quotaPool
+            if (pool) {
+              // Known explicit native project/org cap + deliberate admin group.
+              // Unmapped siblings cannot act as independent pools in this request.
+              const minutes = accountAllowance ? accountAllowanceCooldownMinutes(e,msg) : providerHeaderCooldownMinutes(e,true) ?? 24*60
+              const until = Date.now() + minutes*60_000
+              persistentPoolCooldowns.set(pool.id,until)
+              if (!stoppedPoolsThisRequest.some(g=>g.id===pool.id)) stoppedPoolsThisRequest.push(pool)
+              await saveQuotaPoolCooldown(pool,until,autoFailure.errorCode,accountAllowance?'declared-pool+explicit-account':'declared-pool+typed-upstream')
+              noteSkip(provider,model,'UPSTREAM_DECLARED_POOL_STOP_THIS_REQUEST')
+              // Local scope wait never poisons the provider/model readiness.
+              localLimit = true
+              notePreflightWait(until,status)
+              rememberCooldown({until,status,reason:'QUOTA_EXHAUSTED'})
+              skippedCooldownUntil = skippedCooldownUntil == null ? until : Math.min(skippedCooldownUntil,until)
+              // Keep the known pool evidence, but an explicit negative retry
+              // instruction also stops this provider for this request.
+              if (boundedAutoChat && (accountAllowance || e?.providerShouldRetry === false)) {
+                stoppedProvidersThisRequest.add(provider)
+                waiting.push(...failures)
+                continue batchLoop
+              }
+              // Only a separately declared identity at this same scope can try.
+              continue
+            }
+            stoppedProvidersThisRequest.add(provider)
+            noteSkip(provider, model, autoFailure.errorCode)
+            if (!(boundedAutoChat && autoFailure.failureKind==='QUOTA_EXHAUSTED' && autoFailure.cooldownScope==='KEY')) nonWaitFailure = true
+            continue batchLoop
+          }
           if (autoFailure.failureKind === 'OUTPUT_QUALITY') {
+            skipModelsThisRequest.add(`${provider}:${model}`)
+            break
+          }
+          if (effectiveOpts.skipModelOnEmptyOrOversized && isEmptyOrOversizedLike(e)) {
             skipModelsThisRequest.add(`${provider}:${model}`)
             break
           }
           if (autoResolution.autoOverride || effectiveOpts.skipAutoSelection) {
             const state = autoState
             if (state) {
-              const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model) * 60_000 : undefined
+              const retry = state === 'QUOTA' ? rateLimitCooldownMinutes(e, msg, model, autoResolution.autoOverride) * 60_000 : undefined
               failures.push(verdict(state, 'task', Date.now(), retry, undefined, { status, detail: msg }))
             }
             // A provider can return 403 for an upgrade. Never cool the whole
             // key for a model subscription; allow a sibling immediately.
             if (state === 'PAYMENT_REQUIRED') {
-              if (autoKeyModel) {
-                markModelCooldown(provider, currentKey, autoKeyModel, state, 360, status)
-                await markPersistentCooldown(provider, keyIndex, autoKeyModel, state, status, 360, currentKey)
+              // The same model+credential restriction applies in both
+              // selection modes. Keep genuine account-balance handling as
+              // before, and never broaden a subscription refusal to siblings.
+              const modelRestriction = status === 402 &&
+                (isModelSubscriptionRestriction(msg, status) || !isExplicitKeyBalanceExhaustion(msg))
+              const blockedModel = modelRestriction ? model : autoKeyModel
+              if (blockedModel) {
+                markModelCooldown(provider, currentKey, blockedModel, state, 360, status)
+                await markPersistentCooldown(provider, keyIndex, blockedModel, state, status, 360, currentKey)
               }
               continue
             }
@@ -5263,9 +6411,12 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           if (status === 402 || isNoBalanceLike(e)) {
             // HTTP 402 alone does not prove that the entire key is out of credit.
             // A model-specific payment/subscription restriction must not block its siblings.
-            if (status === 402 && !isExplicitKeyBalanceExhaustion(msg)) {
-              skipModelsThisRequest.add(`${provider}:${model}`)
-              break
+            if (status === 402 && (isModelSubscriptionRestriction(msg, status) || !isExplicitKeyBalanceExhaustion(msg))) {
+              // Persist the same model+credential cooldown consulted by
+              // both modes, while allowing another credential for this model.
+              markModelCooldown(provider, currentKey, model, 'PAYMENT_REQUIRED', 360, status)
+              await markPersistentCooldown(provider, keyIndex, model, 'PAYMENT_REQUIRED', status, 360, currentKey)
+              continue
             }
             markCooldown(provider, currentKey, msg, 24 * 60, status)
             await markPersistentNoBalance(provider, keyIndex, msg, status, currentKey)
@@ -5288,8 +6439,8 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
           }
           if (isQuotaLike(e)) {
             recordProviderRateLimitAndMaybeCooldown(provider, effectiveOpts, msg, status)
-            const scope = classifyRateLimitScope(model, msg, status)
-            const minutes = rateLimitCooldownMinutes(e, msg, model)
+            const scope = autoResolution.autoOverride && autoFailure.failureKind === 'QUOTA_EXHAUSTED' ? (autoFailure.cooldownScope === 'KEY' ? 'key' : 'model') : classifyRateLimitScope(model, msg, status)
+            const minutes = rateLimitCooldownMinutes(e, msg, model, autoResolution.autoOverride)
             if (scope === 'key') {
               markCooldown(provider, currentKey, msg, minutes, status)
               await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes, currentKey)
@@ -5301,6 +6452,7 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
                 await markPersistentCooldown(provider, keyIndex, undefined, msg, status, minutes, currentKey)
               }
             }
+            if (autoResolution.autoOverride) continue
           }
           if (isAuthLike(e)) {
             markCooldown(provider, currentKey, msg, 60, status)
@@ -5344,6 +6496,10 @@ export async function textAiComplete(opts: TextAiCallOpts): Promise<string> {
     const err: any = academicProviderUnavailable(attempts)
     if (skippedCooldownUntil) err.retryAt = new Date(skippedCooldownUntil).toISOString()
     throw err
+  }
+  if (preflightRetryAt !== undefined && attempts.length === 0 && preflightRetryAt > Date.now()) {
+    throw Object.assign(new Error('TEXT_AI_PREFLIGHT_PROVIDER_WAIT'), { code: 'TEXT_AI_PREFLIGHT_PROVIDER_WAIT',
+      retryAt: new Date(preflightRetryAt).toISOString() })
   }
   const failureMessage = errors.join(' | ') || 'TEXT_AI_ROUTER_FAILED'
   throw new Error(skipNotes.length ? `${failureMessage} || تخطّى: ${skipNotes.join('، ')}` : failureMessage)
@@ -5421,6 +6577,13 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
           recordAttempt({ provider, model, keyIndex, ok: true, ms, at })
           return { ok: true, provider, model, reply, ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
         } catch (e: any) {
+          if (e instanceof ReportedPaidRegistryUnavailable) {
+            errors.push(`${provider}/${model}: REPORTED_PAID_REGISTRY_UNAVAILABLE`); continue
+          }
+          if (e instanceof ReportedPaidModelSkipped) {
+            errors.push(`${provider}/${model}: PAID_BLOCKED`)
+            continue
+          }
           const at = new Date().toISOString()
           const ms = Date.now() - started
           const msg = __testRedactCustomTextAiErrorForTests(provider, key, String(e?.message || e)).slice(0, 260)
@@ -5454,6 +6617,127 @@ export async function textAiTestConnection(): Promise<{ ok: boolean; provider?: 
   }
   const otherErrors = accountStop ? errors.filter((entry) => !entry.startsWith(`${accountStop.provider}/`)).slice(0, 2) : errors.slice(0, 4)
   return { ok: false, error: [accountStop?.message, ...otherErrors].filter(Boolean).join(' | ') || 'تعذر اختبار أي مزود نصوص متاح. راجع المفاتيح أو النماذج أو حالة cooldown.', ...(nvidiaDiscovery ? { nvidiaDiscovery } : {}) }
+}
+
+// Read-only current key-set scope for health scoring. Never expose credentials.
+export async function textAiMonitoringKeyState(provider: string): Promise<{ scope?: string; singleKey: boolean }> {
+  try {
+    const s = await settings()
+    const keys = providerKeys(s, provider as ConcreteProvider)
+    return { scope: readinessKeyScope(keys), singleKey: keys.length === 1 }
+  } catch {
+    return { singleKey: false }
+  }
+}
+
+// Admin GET snapshot only: share the router's cost/key/health evidence,
+// never run discovery, increment key usage, reserve spend, or probe a model.
+export async function textAiAutoMonitoringPolicy(candidates: AutoCandidate[]) {
+  const s = await settings()
+  const store = settingStore()
+  const providers = [...new Set(candidates.map(c => c.provider))] as ConcreteProvider[]
+  await loadCatalogPaid(s, providers)
+  const modelKeys = [...new Set(candidates.map(c => modelHealthKey(c.provider, c.model)))]
+  const limitKeys = providers.map(provider => `AI_KEY_LIMIT:${provider}`)
+  const [healthRows, limitRows, persistedCooldowns, dead, noBalance, budgetAvailable] = await Promise.all([
+    store.read(modelKeys), store.read(limitKeys),
+    store.scan?.('AI_COOLDOWN:') || {}, store.scan?.('AI_MODEL_DEAD:') || {}, store.scan?.('AI_NO_BALANCE:') || {},
+    paidBudgetAvailable(s, estimatedPaidCostUsd({ history: [], system: '', maxOutputTokens: 1 }), true),
+  ])
+  const persistent = { ...persistedCooldowns, ...dead, ...noBalance } as Record<string, string>
+  const poolCooldowns = new Map<string, number>()
+  let poolCooldownReadFailed = false
+  if (s.autoMode && s.quotaRegistry.groups.length) {
+    try {
+      const values = await store.read(s.quotaRegistry.groups.map(quotaPoolCooldownKey))
+      for (const g of s.quotaRegistry.groups) {
+        const until = parseQuotaPoolCooldown(values[quotaPoolCooldownKey(g)] || '', Date.now())
+        if (until) poolCooldowns.set(g.id, until)
+      }
+    } catch { poolCooldownReadFailed = true }
+  }
+  const rateWait = new Map<string, number>()
+  // The real counter helper increments BEFORE a call; never invoke it
+  // here. Only read existing windows to assess the next local slot.
+  if (hasDatabaseUrl()) {
+    const checks: Array<{ provider: string; keyHash: string; window: 'rpm' | 'rpd'; windowStart: Date; max: number }> = []
+    for (const provider of providers) {
+      let limits: { rpm?: number; rpd?: number }
+      try { limits = JSON.parse(limitRows[`AI_KEY_LIMIT:${provider}`] || '{}') || {} } catch { continue }
+      for (const window of ['rpm', 'rpd'] as const) {
+        const max = Number(limits[window])
+        if (!Number.isFinite(max) || max <= 0) continue
+        const windowStart = rateWindowStart(window)
+        for (const key of providerKeys(s, provider)) checks.push({ provider, keyHash: keyHashForRateLimit(key), window, windowStart, max })
+      }
+    }
+    if (checks.length) {
+      const rows = await db.keyRateWindow.findMany({
+        where: { OR: checks.map(({ keyHash, window, windowStart }) => ({ keyHash, window, windowStart })) },
+        select: { keyHash: true, window: true, windowStart: true, count: true },
+      })
+      const counts = new Map(rows.map(row => [`${row.keyHash}:${row.window}:${row.windowStart.getTime()}`, row.count]))
+      for (const check of checks) {
+        if ((counts.get(`${check.keyHash}:${check.window}:${check.windowStart.getTime()}`) || 0) >= check.max) {
+          const key = `${check.provider}:${check.keyHash}`
+          rateWait.set(key, Math.max(rateWait.get(key) || 0, check.windowStart.getTime() + (check.window === 'rpm' ? 60_000 : 86_400_000)))
+        }
+      }
+    }
+  }
+  const routerState = [
+    ...Object.entries(persistent).map(([key, value]) => persistentRouterStateItem(key, value)).filter((item): item is TextAiRouterStateItem => Boolean(item)),
+    ...memoryRouterStateItems(s),
+  ].sort((a, b) => a.provider.localeCompare(b.provider) || a.type.localeCompare(b.type) || String(a.keyIndex ?? '').localeCompare(String(b.keyIndex ?? '')) || String(a.model || '').localeCompare(String(b.model || '')))
+    // Scoped subscription cooldown identifiers contain a key fingerprint;
+    // only the public model identifier belongs in the dashboard.
+    .map(item => ({ ...item, model: item.model?.replace(/^auto-subscription:[^:]+:/, '') || null }))
+  return {
+    auto: s.autoMode, paidMode: s.paidUsageMode, budgetAvailable, routerState,
+    inspect(candidate: AutoCandidate, purpose: TextAiPurpose): { costTier: ReturnType<typeof autoCostTierAtDispatch>; keyScope?: string; excludedReason?: string; retryAt?: number } {
+      const provider = candidate.provider as ConcreteProvider
+      const model = candidate.model
+      const keys = providerKeys(s, provider)
+      const keyScope = readinessKeyScope(keys)
+      const costTier = autoCostTierAtDispatch(s, provider, model, candidate)
+      const evidence = { costTier, keyScope }
+      if (!keys.length) return { ...evidence, excludedReason: 'NO_KEY' }
+      // Same gateway restriction as the router's GENERAL request path.
+      if (!s.allowPublicGateways && ['DEEPINFRA', 'TOGETHER', 'RELAYROUTER', 'OPENAI_COMPAT'].includes(provider)) return { ...evidence, excludedReason: 'GATEWAY_BLOCKED' }
+      if (!filterVoiceModelsFromTextRanking([candidate]).length) return { ...evidence, excludedReason: 'UNSUPPORTED_TEXT_MODEL' }
+      if (purpose === 'VISION' && !modelSupportsVisionAttachment(provider, model, modelCapabilitiesFor(provider, s, model), [{ mimeType: 'image/png', base64: '' }])) return { ...evidence, excludedReason: 'CAPABILITY_MISSING:vision/ocr' }
+      const health = healthForCurrentKeys(parseModelHealth(healthRows[modelHealthKey(provider, model)]), keys)
+      if (recentFailedHealth(health)) return { ...evidence, excludedReason: 'HEALTH_SKIP' }
+      if (isPersistentModelDead(persistent, provider, model)) return { ...evidence, excludedReason: 'MODEL_DEAD' }
+      // CHAT card describes ordinary bounded dialogue; mirror its current
+      // shared-account and declared-pool cooldown gates, not model guesses.
+      const boundedChat = s.autoMode && purpose === 'CHAT'
+      if (boundedChat && poolCooldownReadFailed && s.quotaRegistry.groups.some(g => g.provider === provider)) return { ...evidence, excludedReason: 'QUOTA_POOL_STATE_UNAVAILABLE' }
+      const cooldownEnds = candidateKeys(provider, s).map(key => {
+        const index = Math.max(1, keys.indexOf(key) + 1)
+        const autoKeyModel = keys.length > 1 ? `auto-subscription:${keyHashForRateLimit(key)}:${model}` : undefined
+        const identity = boundedChat && s.quotaRegistry.groups.length ? quotaCredential(provider, baseFor(s,provider), key, index) : undefined
+        return Math.max(
+          boundedChat ? observedAccountCooldownWait(s, provider, identity, persistent) : 0,
+          identity ? declaredPoolCooldownWait(s, identity, model, poolCooldowns, true) : 0,
+          cooldownForKey(persistent[noBalanceKey(provider, index)], key)?.until || 0,
+          persistentKeyCooldown(persistent, provider, index, key)?.until || 0,
+          persistentModelCooldown(persistent, provider, index, model, key)?.until || 0,
+          autoKeyModel ? persistentModelCooldown(persistent, provider, index, autoKeyModel, key)?.until || 0 : 0,
+          activeMemoryCooldown(provider, key)?.until || 0,
+          activeMemoryModelCooldown(provider, key, model)?.until || 0,
+          autoKeyModel ? activeMemoryModelCooldown(provider, key, autoKeyModel)?.until || 0 : 0,
+          rateWait.get(`${provider}:${keyHashForRateLimit(key)}`) || 0,
+        )
+      })
+      // A single cooled key does not prohibit the same model on its other
+      // configured keys. This is key-set readiness, not per-key proof.
+      if (cooldownEnds.length && cooldownEnds.every(until => until > Date.now())) return {
+        ...evidence, excludedReason: 'QUOTA_COOLDOWN', retryAt: Math.min(...cooldownEnds),
+      }
+      return evidence
+    },
+  }
 }
 
 export async function textAiProviderKeyScope(provider: string): Promise<string | undefined> {

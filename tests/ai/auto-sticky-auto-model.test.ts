@@ -1,4 +1,5 @@
 /// <reference types="bun-types" />
+import { readyFixture } from './auto-ready-fixture'
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 
 // Step 9 — sticky-'auto' regression guard (plan §(g) risk 3, bot failure
@@ -85,7 +86,11 @@ function configureUnoRouterAuto() {
 }
 
 function setRanking(purpose: string, candidates: Array<{ provider: string; model: string }>) {
-  values.set(`AI_AUTO_RANKING:${purpose}`, JSON.stringify({ candidates }))
+  const keys: Record<string, string> = { UNOROUTER: 'unorouter-test-key' }
+  for (const { provider, model } of candidates) {
+    values.set('AI_AUTO_READINESS:' + provider + ':' + model, readyFixture(keys[provider]))
+  }
+  values.set(`AI_AUTO_RANKING:${purpose}`, JSON.stringify({ candidates: candidates.map(c => ({ ...c, costTier: 'free', costEvidence: 'zero_price' })) }))
 }
 
 beforeEach(() => {

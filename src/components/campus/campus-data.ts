@@ -38,8 +38,7 @@ export interface CampusRoom {
 export interface DialogueTopic {
   id: string;
   question: string;
-  /** Preview answer: what the connected desk will read and do, never a live claim. */
-  answer: string;
+  // No canned answer: the desk builds every reply from live context cards.
 }
 
 export interface CampusStaff {
@@ -183,8 +182,6 @@ export const FURNITURE_COLLIDERS: Collider[] = [
   ] as const).map(([id,x,z])=>({id,x,z,w:0.42,d:0.42})),
 ];
 
-const preview = (text: string) => `مسار معاينة — ${text}`;
-
 export const CAMPUS_STAFF: CampusStaff[] = [
   {
     id: "reception",
@@ -199,9 +196,9 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#c68863",
     greeting: "أهلًا بك في مقر الأكاديمية. إذا أنشأت حسابًا جديدًا، تفقّد بريدك وافتح رابط التأكيد قبل الدخول. كيف أساعدك اليوم؟",
     topics: [
-      { id: "where", question: "أين أذهب لسؤالي؟", answer: preview("اختر غرض زيارتك أو اكتب موضوعًا قصيرًا وسأدلّك على المكتب المناسب.") },
-      { id: "tour", question: "ما أقسام المقر؟", answer: preview("في الأرضي تجد التسجيل والدفع وشؤون الدراسة والإدارة والدعم. استخدم المصعد لزيارة المشرف والمحاضِرة في الطابق الأول.") },
-      { id: "visitor", question: "أنا زائر، ماذا يظهر لي؟", answer: preview("يمكنك تصفّح البرامج وتقديم طلب. تحتاج إلى حسابك لفتح خدماتك الشخصية.") },
+      { id: "where", question: "أين أذهب لسؤالي؟" },
+      { id: "tour", question: "ما أقسام المقر؟" },
+      { id: "visitor", question: "أنا زائر، ماذا يظهر لي؟" },
     ],
   },
   {
@@ -217,9 +214,9 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#a96f4c",
     greeting: "للحساب الجديد تفقّد بريدك وافتح رابط تأكيد الحساب قبل الدخول. مجالي البرامج وشروطها ووثائقها ونمط الدراسة وكل خطوة في التسجيل.",
     topics: [
-      { id: "register", question: "كيف أسجل في برنامج؟", answer: preview("تصفّح البرامج واختر ما يناسبك، ثم افتح طلب الالتحاق. اختر البرنامج ونمط الدراسة المتاح وأرفق الوثائق المطلوبة. بعد الإرسال احتفظ برقم الطلب للمتابعة.") },
-      { id: "mode", question: "ما الفرق بين أنماط الدراسة؟", answer: preview("في الدراسة الذاتية تتابع موادك بمساعدة المشرف الذكي. مع المحاضر البشري ترتبط الدراسة بجدول الدفعة. راجع الخيارات والمواعيد المعروضة لبرنامجك قبل التقديم.") },
-      { id: "status", question: "ما حالة طلب الالتحاق الخاص بي؟", answer: preview("افتح تتبّع الطلب وأدخل البيانات المطلوبة هناك لمعرفة حالته وما يلزمك لإكماله.") },
+      { id: "register", question: "كيف أسجل في برنامج؟" },
+      { id: "mode", question: "ما الفرق بين أنماط الدراسة؟" },
+      { id: "status", question: "ما حالة طلب الالتحاق الخاص بي؟" },
     ],
   },
   {
@@ -235,9 +232,9 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#d9a07a",
     greeting: "تفقّد بريدك لكود المنحة وتحقّق منه في الفاتورة. رسوم حجز المقعد منفصلة عن الدراسة. المنحة الكاملة للبندين تغطيهما معًا. اسألني عن طرق الدفع والأقساط والمنح والإعفاءات ومراجعة الفواتير.",
     topics: [
-      { id: "pay", question: "كيف أدفع، وبكل التفاصيل؟", answer: preview("افتح فواتيرك واختر الفاتورة الخاصة ببرنامجك. راجع المبلغ وتعليمات السداد قبل الدفع، ثم تابع الحالة من نفس الصفحة. إن كنت في مرحلة التقديم فابدأ بتتبّع الطلب.") },
-      { id: "scholarship", question: "هل توجد منح أو إعفاءات؟", answer: preview("راجع خيارات المنح في طلب الالتحاق. إذا لم تجد منحة تناسب حالتك، استفسر من الأكاديمية قبل التقديم.") },
-      { id: "installments", question: "هل يمكنني التقسيط أو الاسترداد؟", answer: preview("راجع تفاصيل فاتورتك أولًا. للاستفسار عن التقسيط أو الاسترداد تواصل مع الإدارة واذكر رقم الطلب في القناة الرسمية.") },
+      { id: "pay", question: "كيف أدفع، وبكل التفاصيل؟" },
+      { id: "scholarship", question: "هل توجد منح أو إعفاءات؟" },
+      { id: "installments", question: "هل يمكنني التقسيط أو الاسترداد؟" },
     ],
   },
   {
@@ -253,9 +250,9 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#c68863",
     greeting: "أنا المشرفة الأكاديمية. مجالي دراستك نفسها: الوحدات والواجبات والمواعيد والتقدم.",
     topics: [
-      { id: "progress", question: "أين وصلت في دراستي؟", answer: preview("اختر برنامجك وراجع الجدول لمعرفة الوحدات والمواعيد، ثم افتح لوحة البرنامج لمتابعة إنجازك.") },
-      { id: "semester-two", question: "كيف أنتقل إلى الفصل الثاني؟", answer: preview("راجع نتيجة الفصل الأول في برنامجك. إذا كانت غير مرفوعة أو غير معتمدة فاسأل المشرف عن حالة النتيجة وسبب إغلاق الفصل التالي.") },
-      { id: "thesis", question: "ماذا عن المحاضرات والرسالة والشهادة؟", answer: preview("اختر البرنامج في لوحتك وراجع الأقسام المتاحة حسب مرحلتك. للمحاضرات يمكنك أيضًا زيارة مكتب المحاضِرة بالأعلى.") },
+      { id: "progress", question: "أين وصلت في دراستي؟" },
+      { id: "semester-two", question: "كيف أنتقل إلى الفصل الثاني؟" },
+      { id: "thesis", question: "ماذا عن المحاضرات والرسالة والشهادة؟" },
     ],
   },
   {
@@ -271,9 +268,9 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#b97f57",
     greeting: "اسألني كيف تقدّم الامتحان أو تعيده، وكيف ترفع نتيجة الفصل للإدارة من هنا بعد التسليم.",
     topics: [
-      { id: "appeal", question: "كيف أقدم التماسًا؟", answer: preview("افتح البرنامج وحدّد الفصل أو الامتحان المعني. راجع خيار الالتماس إذا ظهر لك، أو اسأل المشرف عن سبب عدم ظهوره.") },
-      { id: "attempts", question: "كم محاولة بقيت لي؟", answer: preview("راجع تفاصيل الامتحان في برنامجك قبل بدء محاولة جديدة.") },
-      { id: "renew", question: "انتهت مدة فصلي، ماذا أفعل؟", answer: preview("راجع حالة الفصل وخيارات التجديد في لوحة الطالب. إن تعذّر المتابعة تواصل مع الإدارة.") },
+      { id: "appeal", question: "كيف أقدم التماسًا؟" },
+      { id: "attempts", question: "كم محاولة بقيت لي؟" },
+      { id: "renew", question: "انتهت مدة فصلي، ماذا أفعل؟" },
     ],
   },
   {
@@ -289,8 +286,8 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#a96f4c",
     greeting: "أنا مسؤولة الإدارة. أدلّك على طريقة رفع استفسارك للأكاديمية.",
     topics: [
-      { id: "escalate", question: "مشكلتي لم تُحل عند المكتب", answer: preview("اذكر المكتب الذي راجعته وما حاولت فعله ورسالة الخطأ عند التواصل مع الإدارة.") },
-      { id: "unknown", question: "ماذا لو لم يعرف المكتب الجواب؟", answer: preview("إذا لم تجد إجابة، أرسل استفسارك للأكاديمية عبر صفحة التواصل.") },
+      { id: "escalate", question: "مشكلتي لم تُحل عند المكتب" },
+      { id: "unknown", question: "ماذا لو لم يعرف المكتب الجواب؟" },
     ],
   },
   {
@@ -306,8 +303,8 @@ export const CAMPUS_STAFF: CampusStaff[] = [
     skin: "#d9a07a",
     greeting: "أنا مسؤولة الدعم الفني. رمز التفعيل للحساب الجديد يصلك ضمن رابط التأكيد بالبريد. تفقّد أيضًا الرسائل غير المرغوبة.",
     topics: [
-      { id: "login", question: "لا أستطيع الدخول إلى حسابي", answer: preview("افتح صفحة الدخول واستخدم استعادة كلمة المرور عند الحاجة. لا تشارك رمز التحقق أو كلمة المرور.") },
-      { id: "bug", question: "زر أو صفحة لا تعمل", answer: preview("جرّب تحديث الصفحة. إذا استمر العطل، اذكر اسم الصفحة والجهاز ورسالة الخطأ عند التواصل مع الدعم.") },
+      { id: "login", question: "لا أستطيع الدخول إلى حسابي" },
+      { id: "bug", question: "زر أو صفحة لا تعمل" },
     ],
   },
 ];
@@ -537,8 +534,8 @@ export const faculty: CampusStaff[] = [
     role: "مكتب مشرف البرنامج", specialty: "تعيين المشرف والمراسلة واللقاءات ومتابعة تقييمات الإشراف",
     greeting: "أهلًا بك. اختر برنامجك في صفحة الإشراف لتعرف من يتابعك وترسل سؤالك إذا كان لديك مشرف بشري.",
     topics: [
-      { id: "contact", question: "كيف أسأل مشرفي؟", answer: preview("اختر البرنامج المقصود وافتح مراسلة المشرف البشري. اذكر الوحدة والسؤال وحدّد النقطة التي توقفت عندها. إذا كان إشرافك ذكيًا فقط فلن تظهر المراسلة البشرية.") },
-      { id: "progress", question: "أين أجد مواعيدي؟", answer: preview("اختر برنامجك وراجع الجدول لمعرفة الوحدات والمواعيد، ثم افتح لوحة البرنامج لمتابعة إنجازك.") },
+      { id: "contact", question: "كيف أسأل مشرفي؟" },
+      { id: "progress", question: "أين أجد مواعيدي؟" },
     ],
   },
   {
@@ -547,8 +544,8 @@ export const faculty: CampusStaff[] = [
     role: "مكتب المحاضِرة", specialty: "مواعيد الدفعة وحضور المحاضرات وشرح الدروس والمفاهيم",
     greeting: "أهلًا بك. هل تبحث عن محاضرة أم تريد طرح سؤال عن المادة؟",
     topics: [
-      { id: "lecture", question: "كيف أحضر محاضرتي؟", answer: preview("اختر برنامجك وافتح المحاضرات إذا كانت متاحة له. راجع الموعد وتعليمات الدخول في تفاصيل اللقاء.") },
-      { id: "lesson", question: "عندي سؤال عن الدرس", answer: preview("حدّد اسم المحاضرة والجزء الذي لم يتضح لك. يمكنك متابعة السؤال مع مشرف البرنامج عند توفر المراسلة البشرية.") },
+      { id: "lecture", question: "كيف أحضر محاضرتي؟" },
+      { id: "lesson", question: "عندي سؤال عن الدرس" },
     ],
   },
   {
@@ -563,8 +560,8 @@ export const faculty: CampusStaff[] = [
     suit: "#315e5c", accent: "#e2c685", skin: "#b48a6c",
     greeting: "أهلًا بك. هل تريد متابعة بحثك أو الاطّلاع على شهاداتك؟",
     topics: [
-      { id: "research", question: "كيف أتابع رسالتي؟", answer: preview("اختر برنامجك في لوحة الطالب وراجع قسم الرسالة لمعرفة حالة التقديم أو المناقشة عند إتاحته.") },
-      { id: "certificates", question: "أين أجد شهاداتي؟", answer: preview("افتح شهاداتك من لوحة الطالب. إذا لم تظهر شهادة تتوقعها فتواصل مع الإدارة للتحقق من حالة إصدارها.") },
+      { id: "research", question: "كيف أتابع رسالتي؟" },
+      { id: "certificates", question: "أين أجد شهاداتي؟" },
     ],
   },
 ];
@@ -573,13 +570,33 @@ export const libraryArrival = { x: 14.1, z: 3.1 };
 export function insideLibrary(pos: Vec2) {
   return pos.x > 12.9 && pos.x < 16 && pos.z > .5 && pos.z < 5.7;
 }
+// Dr. Mohammad's office sits directly off the south side of the Floor 1 corridor,
+// between the central lift (x=-1.6..1.6) and the east library (x=12.9..16.0).
+// The standalone director-office-scene group is mounted at (6.8, 0, 8.3) rotated π
+// so its local +Z doorway (width 1.28m) aligns with world z=6.0 facing the corridor.
+export const DIRECTOR_OFFICE_WORLD = {
+  x: 6.8, z: 8.3, doorZ: 6.0, doorWidth: 1.28, width: 5.8, depth: 4.6,
+} as const;
+export const directorDoorArrival: Vec2 = { x: 6.8, z: 4.7 };
+export const directorInteriorArrival: Vec2 = { x: 7.35, z: 7.45 };
+export function insideDirectorOffice(pos: Vec2) {
+  return pos.x > 3.9 && pos.x < 9.7 && pos.z > 6.05 && pos.z < 10.6;
+}
+export function atDirectorDoor(pos: Vec2) {
+  return Math.abs(pos.x - DIRECTOR_OFFICE_WORLD.x) < 1.9 && pos.z >= 3.6 && pos.z <= 6.05;
+}
 export const upperWalls: Collider[] = [
   { id: "library-north", x: 14.4, z: .5, w: 3.2, d: .2 },
   { id: "library-south", x: 14.4, z: 5.7, w: 3.2, d: .2 },
   { id: "library-jamb-a", x: 12.9, z: 1.25, w: .2, d: 1.5 },
   { id: "library-jamb-b", x: 12.9, z: 4.95, w: .2, d: 1.5 },
   { id: "north", x: 0, z: -7, w: 32, d: .2 },
-  { id: "south", x: 0, z: 6, w: 32, d: .2 },
+  // South wall split around the 1.28m Director Office doorway (x = 6.16..7.44).
+  { id: "south-west", x: -4.92, z: 6, w: 22.16, d: .2 },
+  { id: "south-east", x: 11.72, z: 6, w: 8.56, d: .2 },
+  { id: "director-west", x: 3.9, z: 8.3, w: .2, d: 4.6 },
+  { id: "director-east", x: 9.7, z: 8.3, w: .2, d: 4.6 },
+  { id: "director-south", x: 6.8, z: 10.6, w: 5.8, d: .2 },
   ...[-16, 16].map(x => ({ id: "side"+x, x, z: -.5, w: .2, d: 13 })),
   ...[-8, 0, 8].map(x => ({ id: "divider"+x, x, z: -3.5, w: .2, d: 7 })),
   ...[-14.5, -8, 0, 8, 14.5].map(x => ({ id: "hall"+x, x, z: 0, w: Math.abs(x) > 8 ? 3 : 6, d: .2 })),
@@ -588,6 +605,14 @@ export const upperDesks = faculty.map(p => ({ id: p.id, x: p.position.x, z: -4.3
 export const upperSolid = [...upperWalls, ...upperDesks,
   { id: "library-shelves", x: 15.54, z: 3.1, w: .52, d: 4.85 },
   { id: "library-table", x: 14, z: 4.98, w: 1.95, d: 1 },
+  // Director Office furniture colliders transformed via wx = 6.8 - lx, wz = 8.3 - lz.
+  { id: "director-desk", x: 6.8, z: 8.94, w: 1.85, d: .8 },
+  { id: "director-visitor-chair", x: 6.32, z: 7.49, w: .74, d: .72 },
+  { id: "director-chair", x: 6.8, z: 9.83, w: .74, d: .72 },
+  { id: "director-plant", x: 4.81, z: 8.22, w: .5, d: .5 },
+  { id: "director-bookcase-w", x: 4.73, z: 10.31, w: 1.24, d: .45 },
+  { id: "director-bookcase-e", x: 8.87, z: 10.31, w: 1.24, d: .45 },
+  { id: "director-figure", x: 7.88, z: 9.75, w: .5, d: .5 },
   ...faculty.map(p => ({ id: p.id+"-person", ...p.position, w: .5, d: .5 }))];
 export function facultyNear(pos: Vec2) {
   return faculty.find(p => Math.hypot(p.position.x-pos.x, p.position.z-pos.z) <= TALK_RADIUS &&
@@ -639,7 +664,7 @@ let upperGrid: ReturnType<typeof gridFor> | undefined;
 // Activity floor: eight rooms facing one shared, accessible central aisle.
 export const halls = [
   ["lecture-hall","قاعة المحاضرات","بث مباشر، سبورة وشرائح ورفع اليد"],
-  ["practice","قاعة التدريب","اختبار تجريبي ومراجعة بلا درجات رسمية"],
+  ["practice","قاعة التدريب","مراجعة وتمارين وأنشطة البرنامج الرسمية"],
   ["research-centre","مركز الأبحاث","البحوث والمناقشة وخطة الرسالة"],
   ["meetings","مكتب الاجتماعات","لقاء خاص مع المشرف أو الإدارة"],
   ["career","الإرشاد المهني","مؤهلي واهتماماتي واختيار تخصص"],
@@ -670,10 +695,16 @@ export function hallAt(p:Vec2) {
   return halls.find(h=>h.id==="study-hall"?p.x< -16.2:h.id==="lounge"?p.x>16:Math.abs(p.x-h.position.x)<4 && p.z*Math.sign(h.position.z)>2.3);
 }
 export const libraryStop = {id:"library",role:"المكتبة العامة",specialty:"كتب ومحاضرات ورقية وشروح وأبحاث واشتراكات",position:libraryArrival};
-export const stops: Stop[] = [...directory,libraryStop,...halls];
-export type Stop = CampusStaff | typeof libraryStop;
+export const directorOfficeStop = {
+  id: "director-office",
+  role: "مكتب الدكتور محمد — مدير الأكاديمية",
+  specialty: "مراجعة القرارات الموثّقة والمواعيد الخاصة بمكتب مدير الأكاديمية",
+  position: directorInteriorArrival,
+};
+export const stops: Stop[] = [...directory,libraryStop,directorOfficeStop,...halls];
+export type Stop = CampusStaff | typeof libraryStop | typeof directorOfficeStop;
 export function floorOf(id:string) {
-  return halls.some(h=>h.id===id)?2:id==="library" || faculty.some(f=>f.id===id)?1:0;
+  return halls.some(h=>h.id===id)?2:id==="library" || id==="director-office" || faculty.some(f=>f.id===id)?1:0;
 }
 // Position on the wall, outward rotation, and the clear space in front of each door.
 export const liftLandings = [
@@ -690,7 +721,7 @@ export function campusRoute(start: Vec2, up: boolean, id: string, wing=false): V
   const floor = wing ? 2 : up ? 1 : 0;
   const target = floorOf(id);
   const goal = floor === target ? ("room" in stop ? deskStop(stop) : stop.position) :
-    wing || target === 2 ? liftStop(floor) : stairLanding(up);
+    wing || target === 2 || id === "director-office" ? liftStop(floor) : stairLanding(up);
   const solids = wing ? hallSolid : up ? upperSolid : CAMPUS_COLLIDERS;
   const clear = (a: Vec2, b: Vec2) =>
     solids.every(c => segmentEntry(a, b, c, PLAYER_RADIUS - 1e-6) === null);

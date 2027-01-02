@@ -1,7 +1,7 @@
 'use client'
 
 import { useAppStore, api, clearToken } from '@/lib/store'
-import { peekPendingMeetingInvite } from '@/lib/pending-meeting-invite'
+import { peekPendingMeetingInvite, pendingMeetingInvitePath } from '@/lib/pending-meeting-invite'
 import { peekPendingReturnView, clearPendingReturnView } from '@/lib/pending-return-view'
 import { AcademyLogo } from '@/components/aact/Shell'
 import { useEffect, useState, type FormEvent } from 'react'
@@ -68,7 +68,7 @@ export function AuthView({ initialTab = 'login' }: { initialTab?: 'login' | 'reg
       // لوحته (صفحة الدعوة تستلم تأكيده تلقائيًا هناك).
       if (pendingInvite) {
         // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- صفحة الدعوة مسار Next مستقل خارج هذا التطبيق الأحادي
-        window.location.assign(`/meetings/${encodeURIComponent(pendingInvite)}`)
+        window.location.assign(pendingMeetingInvitePath(pendingInvite))
         return
       }
       // عودة إلى نموذج بانتظار الإكمال (وكالة/التحاق): يعود المستخدم إلى

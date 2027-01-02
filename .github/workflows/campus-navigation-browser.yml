@@ -1,0 +1,64 @@
+name: Campus navigation browser acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campus-navigation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: campus_navigation
+          POSTGRES_USER: navigation
+          POSTGRES_PASSWORD: navigation_fixture_only
+        ports: ['55485:5432']
+        options: --health-cmd "pg_isready -U navigation -d campus_navigation" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://navigation:navigation_fixture_only@127.0.0.1:55485/campus_navigation
+      DIRECT_URL: postgresql://navigation:navigation_fixture_only@127.0.0.1:55485/campus_navigation
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3195
+      NEXT_TELEMETRY_DISABLED: "1"
+      AI_AUTO_MODE_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma db push --skip-generate
+      - run: bunx playwright install --with-deps chromium webkit
+      - name: Real visitor navigation and software WebGL on disposable local services
+        shell: bash
+        run: |
+          set -euo pipefail
+          export AUTH_SECRET="$(openssl rand -hex 32)"
+          export NODE_OPTIONS=--max-old-space-size=2700
+          node_modules/.bin/next dev --webpack -H 127.0.0.1 -p 3195 > "$RUNNER_TEMP/campus-navigation-next.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --fail --retry 15 --retry-connrefused --retry-delay 2 "$NEXT_PUBLIC_APP_URL/campus" -o /dev/null
+          bunx playwright test --config=playwright.campus-navigation.config.ts 2>&1 | tee "$RUNNER_TEMP/campus-navigation-browser.txt"
+          grep -Eq '^[[:space:]]*5 passed([[:space:]]|$)' "$RUNNER_TEMP/campus-navigation-browser.txt"
+          if grep -Eq '[1-9][0-9]* (skipped|failed)' "$RUNNER_TEMP/campus-navigation-browser.txt"; then exit 1; fi
+      - name: Preserve synthetic visitor evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: campus-navigation-${{ github.run_id }}
+          path: |
+            test-results/
+            ${{ runner.temp }}/campus-navigation-browser.txt
+            ${{ runner.temp }}/campus-navigation-next.log
+          retention-days: 7
+          if-no-files-found: warn

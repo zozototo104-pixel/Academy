@@ -24,6 +24,7 @@
 //   excludeModelFamilies are NEVER overridden — ranking candidates that
 //   match an exclusion are dropped with a reason, never attempted.
 import type { Readiness } from './ai-auto-readiness'
+import { orderByQuotaHeadroom, type QuotaHeadroomObservation, type QuotaHeadroomScopePaths } from './ai-quota-headroom'
 import type { ModelCapability, TextAiPreferredModel, TextAiPurpose } from './text-ai'
 
 export const AI_AUTO_MODE_ENABLED_KEY = 'AI_AUTO_MODE_ENABLED'
@@ -51,6 +52,12 @@ export interface AutoCandidate {
   score?: number
   // Catalog metadata only. Admin policy is applied again at request time.
   costTier?: 'free' | 'paid' | 'unknown'
+  // Legacy rankings could infer 'free' from a model name alone.
+  costEvidence?: ModelCapability['costEvidence']
+  // Internal pricing observation from a specifically scoped catalog read.
+  // It is not task readiness and is not returned by the admin dashboard.
+  costObservedAt?: number
+  costScope?: string
   // Transient, derived from the current purpose's verified observations.
   availability?: 'worked' | 'passed' | 'failed'
   readiness?: Readiness
@@ -87,9 +94,21 @@ export function autoCostTier(candidate: AutoCandidate, providerTier: string | un
   const tier = providerTier?.toLowerCase()
   const compat = candidate.provider === 'OPENAI_COMPAT' ? compatTier?.toLowerCase() : undefined
   if (tier === 'paid' || compat === 'paid' || candidate.costTier === 'paid' || paidModels.has(candidate.model.toLowerCase())) return 'paid'
-  return tier === 'free' || compat === 'free' || candidate.costTier === 'free' ? 'free' : 'unknown'
+  if (candidate.costEvidence === 'unverified') return 'unknown'
+  const catalogFree = candidate.costTier === 'free' &&
+    (candidate.costEvidence === 'zero_price' || candidate.costEvidence === 'free_flag')
+  return tier === 'free' || compat === 'free' || catalogFree ? 'free' : 'unknown'
 }
 
+// Missing cost metadata is not a model failure. The owner permits trial
+// use of unclassified routes; actual known-paid policy is unchanged.
+export function isTrialCostTier(tier: AutoTier | undefined): boolean { return tier !== 'paid' }
+export function clearObsoleteCostReason(reason?: string): string | undefined {
+  return reason === 'COST_UNKNOWN' || reason === 'COST_NOT_PROVEN' ? undefined : reason
+}
+
+// The monitoring view also sorts catalog-only rows. Execution filters
+// candidate availability independently from reported/known cost.
 export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[] {
   if (mode === 'off') return ['free', 'unknown']
   return mode === 'critical_first' && critical ? ['paid', 'free', 'unknown'] : ['free', 'unknown', 'paid']
@@ -97,13 +116,30 @@ export function autoTierOrder(mode: AutoPaidMode, critical: boolean): AutoTier[]
 
 export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned = false) {
   // Actual availability never authorizes a paid call or changes a cost label.
-  if (candidate.costTier === 'paid') return order[0] === 'paid' ? -1 : 6
-  if (candidate.availability === 'failed') return 5
-  if (pinned) return 0
-  if (candidate.availability === 'worked') return 1
-  if (candidate.availability === 'passed') return 2
-  if (candidate.readiness?.state === 'READY') return 3
-  return 4
+  if (candidate.costTier === 'paid' && order[0] === 'paid') return -1
+  const tier = candidate.costTier || 'unknown'
+  const now = Date.now()
+  // The router and monitoring both supply purpose/key-scoped readiness.
+  // A catalog label alone must not starve a route that actually replied.
+  const ready = candidate.readiness?.state === 'READY' &&
+    candidate.readiness.at <= now && candidate.readiness.until > now
+  const evidenceRank = candidate.availability === 'failed' ? 5
+    : ready && pinned ? 0
+    : ready && candidate.availability === 'worked' ? 1
+    : ready && candidate.availability === 'passed' ? 2
+    : ready ? 3 : 4
+  // Keep normal known-paid last and critical-first unchanged. Within
+  // trial-eligible routes use evidence first, price only to break ties.
+  if (tier === 'paid') return 60 + evidenceRank
+  return evidenceRank * 10 + Math.max(0, order.indexOf(tier))
+}
+
+// Optional request-local ordering hint. Only the bounded ordinary Auto CHAT
+// call site supplies it. It is never an eligibility or payment decision.
+export type AutoBatchHeadroom = {
+  observations: readonly QuotaHeadroomObservation[]
+  nowMs: number
+  scopePaths: (candidate: AutoCandidate) => QuotaHeadroomScopePaths
 }
 
 // Across all providers, compare working routes before catalog labels.
@@ -111,35 +147,82 @@ export function autoPriority(candidate: AutoCandidate, order: AutoTier[], pinned
 export function autoBatches<P extends string>(
   providers: P[], candidates: AutoCandidate[], mode: AutoPaidMode, critical: boolean,
   sticky?: { provider: string; model: string; at?: number } | null,
+  firstPassModels = 3,
+  headroom?: AutoBatchHeadroom,
+  campusFreeFirst = false,
 ) {
   const batches: { provider: P; tier: AutoTier; models: string[] }[] = []
   const order = autoTierOrder(mode, critical)
   const allowed = new Set<string>(providers)
   const groups = new Map<number, Map<P, AutoCandidate[]>>()
   const now = Date.now()
+  // B1 rotates all provider reserves. Moving a mixed free/unknown provider
+  // based on its leading model could promote an unknown later in rotation.
+  // Hold such providers fixed; paid rows live in their own segment.
+  const trialTiers = new Map<P, Set<AutoTier>>()
   for (const c of candidates) {
-    if (c.readiness && c.readiness.state !== 'READY') continue
-    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(c.costTier || 'unknown')) continue
+    const tier = c.costTier || 'unknown'
+    if (c.readiness && c.readiness.state !== 'READY' && c.readiness.until > now) continue
+    // Free reserves do not need a prior synthetic pass. Paid dispatch
+    // retains its existing evidence and budget requirements.
+    if (c.costTier === 'paid' && (c.availability === 'failed' || c.readiness?.state !== 'READY' ||
+        !(c.readiness.at <= now && c.readiness.until > now))) continue
+    if (!allowed.has(c.provider) || c.excludedReason || !order.includes(tier)) continue
     const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
-      (sticky.at == null || (sticky.at <= now && now - sticky.at < 86_400_000))
+      !!sticky.at && sticky.at <= now && now - sticky.at < 86_400_000
     const rank = autoPriority(c, order, pinned)
-    if (!groups.has(rank)) groups.set(rank, new Map())
-    const group = groups.get(rank)!
+    // A bounded CHAT first pass rotates providers within the same evidence
+    // class, including known-free and unknown-cost trials. Otherwise a
+    // single provider's free reserves can still starve another proven route.
+    const groupRank = firstPassModels === 1 && tier !== 'paid' ? Math.floor(rank / 10) * 10 : rank
+    if (!groups.has(groupRank)) groups.set(groupRank, new Map())
+    const group = groups.get(groupRank)!
     const provider = c.provider as P
+    if (headroom && tier !== 'paid') {
+      const tiers = trialTiers.get(provider) ?? new Set<AutoTier>()
+      tiers.add(tier)
+      trialTiers.set(provider, tiers)
+    }
     if (!group.has(provider)) group.set(provider, [])
     const models = group.get(provider)!
     if (pinned) models.unshift(c)
     else models.push(c)
   }
   for (const [, group] of [...groups].sort(([a], [b]) => a - b)) {
-    // Up to three models per provider before trying the next provider.
-    for (const reserve of [false, true]) {
-      for (const [provider, models] of group) {
-        const pass = reserve ? models.slice(3) : models.slice(0, 3)
-        let batch: (typeof batches)[number] | undefined
-        for (const candidate of pass) {
+    // Deadline-bound CHAT can give distinct providers the first pass.
+    // Other callers retain their existing three-model first pass.
+    const rankWithinClass = (c: AutoCandidate) => autoPriority(c, order)
+    const orderedRows = [...group].map(([provider, models]) => [provider,
+      firstPassModels === 1 ? [...models].sort((a, b) => rankWithinClass(a) - rankWithinClass(b)) : models] as const)
+    if (firstPassModels === 1) orderedRows.sort((a, b) => rankWithinClass(a[1][0]) - rankWithinClass(b[1][0]))
+    const providerRows = headroom && firstPassModels === 1 && !critical
+      ? orderByQuotaHeadroom(orderedRows, headroom.observations, {
+        autoOverride: true, purpose: 'CHAT', taskLevel: 'GENERAL', bounded: true, nowMs: headroom.nowMs,
+        classify: ([provider, models]) => {
+          const c = models[0]
+          const pinned = sticky?.provider === c.provider && sticky.model === c.model &&
+            !!sticky.at && sticky.at <= now && now - sticky.at < 86_400_000
+          return {
+            tier: c.costTier || 'unknown', priorityClass: rankWithinClass(c), score: c.score,
+            excludedReason: c.excludedReason, locked: pinned || (trialTiers.get(provider)?.size || 0) > 1,
+            scopePaths: headroom.scopePaths(c),
+          }
+        },
+      }) : orderedRows
+    // Rotate every reserve round, not just the first. Keep existing
+    // evidence/cost classes and per-round width (one for bounded CHAT,
+    // three for legacy/academic AUTO); adjacent same-provider runs can
+    // be coalesced only when there is no eligible alternative in this class.
+    const width = (models: AutoCandidate[]) => models[0]?.costTier === 'paid' ? 3 : Math.max(1, firstPassModels)
+    const rounds = Math.max(0, ...providerRows.map(([, models]) => Math.ceil(models.length / width(models))))
+    const groupStart = batches.length
+    for (let round = 0; round < rounds; round++) {
+      for (const [provider, models] of providerRows) {
+        const count = width(models)
+        for (const candidate of models.slice(round * count, (round + 1) * count)) {
           const tier = candidate.costTier || 'unknown'
-          if (!batch || batch.tier !== tier) {
+          let batch = batches.length > groupStart ? batches[batches.length - 1] : undefined
+          if (!batch || batch.provider !== provider || batch.tier !== tier) {
             batch = { provider, tier, models: [] }
             batches.push(batch)
           }
@@ -147,6 +230,37 @@ export function autoBatches<P extends string>(
         }
       }
     }
+  }
+  if (firstPassModels === 1) {
+    // The first route still follows evidence/cost priority. On failure,
+    // another already-eligible trial provider gets a chance before one
+    // provider's reserves (even if the alternative has no recent proof).
+    // Never move a paid batch into the trial segment, or bypass eligibility.
+    const queues = new Map<P, { tier: AutoTier; model: string }[]>()
+    const paid = batches.filter(b => b.tier === 'paid')
+    for (const b of batches) {
+      if (b.tier === 'paid') continue
+      const queue = queues.get(b.provider) ?? []
+      queue.push(...b.models.map(model => ({ tier: b.tier, model })))
+      queues.set(b.provider, queue)
+    }
+    const rotated: typeof batches = []
+    const max = Math.max(0, ...[...queues.values()].map(queue => queue.length))
+    for (let i = 0; i < max; i++) for (const [provider, queue] of queues) {
+      const item = queue[i]
+      if (!item) continue
+      const last = rotated[rotated.length - 1]
+      if (last?.provider === provider && last.tier === item.tier) last.models.push(item.model)
+      else rotated.push({ provider, tier: item.tier, models: [item.model] })
+    }
+    // Stable partition after the final provider rotation: evidence and
+    // headroom order peers, never promote an unknown trial above free.
+    if (campusFreeFirst && !critical) return [
+      ...rotated.filter(b => b.tier === 'free'),
+      ...rotated.filter(b => b.tier === 'unknown'),
+      ...paid,
+    ]
+    return order[0] === 'paid' ? [...paid, ...rotated] : [...rotated, ...paid]
   }
   return batches
 }
@@ -246,6 +360,10 @@ export function parseAutoRanking(raw: unknown): AutoCandidate[] {
       model: String(row.model),
     }
     if (row.costTier === 'paid' || row.costTier === 'free') candidate.costTier = row.costTier
+    if (row.costEvidence === 'zero_price' || row.costEvidence === 'free_flag' || row.costEvidence === 'unverified') candidate.costEvidence = row.costEvidence
+    if (typeof row.costObservedAt === 'number' && Number.isFinite(row.costObservedAt) && row.costObservedAt > 0) candidate.costObservedAt = row.costObservedAt
+    if (typeof row.costScope === 'string' && /^[a-f0-9]{64}$/.test(row.costScope)) candidate.costScope = row.costScope
+    if (row.costScope !== undefined && (!candidate.costScope || !candidate.costObservedAt)) candidate.costEvidence = 'unverified'
     const score = Number((row as unknown as Record<string, unknown>).score)
     if (Number.isFinite(score)) candidate.score = score
     // Score breakdown, when the stored row carries one: six 0..1 numbers.
@@ -399,8 +517,9 @@ export function resolveAutoCandidates(input: ResolveAutoCandidatesInput): Resolv
     // A persisted ranking entry the scorer excluded (quota, capability,
     // paid, context) is never re-admitted by the router, whatever the
     // stored order says — the reason is recorded, not retried.
-    if (candidate.excludedReason) {
-      excludedReasons.push(`${candidate.provider}:${candidate.model} ${candidate.excludedReason}`)
+    const reason = clearObsoleteCostReason(candidate.excludedReason)
+    if (reason) {
+      excludedReasons.push(`${candidate.provider}:${candidate.model} ${reason}`)
       return false
     }
     if (excludedProviders.has(candidate.provider.toUpperCase())) {
@@ -417,7 +536,7 @@ export function resolveAutoCandidates(input: ResolveAutoCandidatesInput): Resolv
       return false
     }
     return true
-  })
+  }).map(candidate => ({ ...candidate, costTier: candidate.costTier || 'unknown', excludedReason: clearObsoleteCostReason(candidate.excludedReason) }))
   if (!qualified.length) return {
     preferredProviders: [], preferredModels: [], restrictToModels: [],
     autoOverride: true, autoCandidates: [],
@@ -937,6 +1056,7 @@ export interface ScoreComponents {
 
 export interface ScoredModel {
   costTier?: AutoTier
+  costEvidence?: ModelCapability['costEvidence']
   provider: string
   model: string
   score: number
@@ -1067,7 +1187,10 @@ export function scoreModelForTask(input: ScoreModelInput): ScoredModel {
   const score = Math.round((quality * weights.quality + recentRate * weights.recentSuccess
     + adherence * weights.adherence + latency * weights.latency
     + quota * weights.quota + cost * weights.cost) * 1000) / 1000
-  const base: ScoredModel = { provider, model, score, components, balance: 'unknown', costTier: input.capability?.costTier }
+  const base: ScoredModel = {
+    provider, model, score, components, balance: 'unknown',
+    costTier: input.capability?.costTier, costEvidence: input.capability?.costEvidence,
+  }
   // Exclusions, in the order an admin reads them: safety first
   // (verifier exclusion), then capability, context, quota, paid, health.
   if ((input.excludeProviders || []).map((p) => String(p).toUpperCase()).includes(provider)) {
@@ -1136,6 +1259,7 @@ export function buildAutoRankingPayload(args: {
       model: m.model,
       score: m.score,
       components: m.components,
+      ...(m.costEvidence ? { costEvidence: m.costEvidence } : {}),
       ...(m.costTier && m.costTier !== 'unknown' ? { costTier: m.costTier } : {}),
       ...(m.excludedReason ? { excludedReason: m.excludedReason } : {}),
     })),
@@ -1367,7 +1491,7 @@ export type AutoFailureKind =
   | 'QUOTA_EXHAUSTED' | 'DEAD_KEY' | 'PROVIDER_DOWN' | 'UNSUPPORTED_CAPABILITY'
   | 'TIMEOUT' | 'OUTPUT_QUALITY' | 'AUTH' | 'NO_BALANCE' | 'SCHEMA'
 
-export type AutoCooldownScope = 'MODEL' | 'KEY' | 'PROVIDER' | 'NONE'
+export type AutoCooldownScope = 'MODEL' | 'KEY' | 'PROVIDER' | 'DECLARED_POOL' | 'NONE'
 
 export interface AutoFailureClassification {
   failureKind: AutoFailureKind
@@ -1376,6 +1500,10 @@ export interface AutoFailureClassification {
   // True when only this model should be skipped for this purpose (no
   // key/provider cooldown is warranted).
   skipModelOnly: boolean
+  // A billing/explicit stop response is not always a durable model/key
+  // verdict. Until account/project identity is known, stop this provider
+  // only in the current request rather than guessing a shared quota pool.
+  stopProviderForRequest?: true
 }
 
 const NETWORK_ERROR_RE = /fetch failed|network|econnrefused|econnreset|enotfound|eai_again|socket hang up|dns|econnaborted/i
@@ -1389,8 +1517,8 @@ export function isProviderDownLike(error: unknown, status?: number): boolean {
   return NETWORK_ERROR_RE.test(msg)
 }
 
-export function classifyAutoFailure(error: unknown, status?: number): AutoFailureClassification {
-  const raw = error as { message?: unknown; code?: unknown; status?: unknown } | null
+export function classifyAutoFailure(error: unknown, status?: number, context?: { provider?: string; nativeOpenAi?: boolean; quotaScope?: 'model' | 'key'; strictRequestStop?: boolean }): AutoFailureClassification {
+  const raw = error as { message?: unknown; code?: unknown; status?: unknown; providerErrorCode?: unknown; providerDetailErrorCode?: unknown; providerShouldRetry?: unknown } | null
   const msg = String(raw?.message || error || '')
   const lower = msg.toLowerCase()
   const code = String(raw?.code || '').toUpperCase()
@@ -1407,9 +1535,53 @@ export function classifyAutoFailure(error: unknown, status?: number): AutoFailur
   if (/ocr_returned_no_text|empty_batch_after_structural_validation/.test(lower) && code === 'VALIDATION_REJECTED') {
     return { failureKind: 'OUTPUT_QUALITY', cooldownScope: 'MODEL', errorCode: 'OUTPUT_QUALITY', skipModelOnly: true }
   }
+  // Native provider billing responses are not ordinary transient 429s.
+  // Explicit API-key spend caps have key scope; project/org/billing errors
+  // cannot be durably assigned without a verified shared pool identity.
+  // Never rotate unknown related credentials to evade an upstream cap.
+  if (httpStatus === 429 && context?.provider) {
+    const upstream = String(raw?.providerErrorCode || '').toLowerCase()
+    const detail = String(raw?.providerDetailErrorCode || '').toLowerCase()
+    // Compatible gateways can forward this code too. Only the verified
+    // native endpoint earns durable KEY scope; other identities are unknown.
+    if (upstream === 'api_key_spend_limit_exceeded') return {
+      failureKind: 'NO_BALANCE', cooldownScope: context.provider === 'OPENAI' && context.nativeOpenAi === true ? 'KEY' : 'NONE', errorCode: 'API_KEY_SPEND_LIMIT_EXCEEDED', skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (['project_spend_limit_exceeded','organization_spend_limit_exceeded','organization_usage_limit_exceeded','credit_balance_exhausted','billing_not_active','insufficient_quota'].includes(upstream)) return {
+      failureKind: 'NO_BALANCE', cooldownScope: 'NONE', errorCode: upstream.toUpperCase(), skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (/\binsufficient_quota\b/i.test(msg)) return {
+      failureKind: 'NO_BALANCE', cooldownScope: 'NONE', errorCode: 'INSUFFICIENT_QUOTA', skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (context.provider === 'ANTHROPIC' && (detail === 'enforced_spend_limit_reached' || upstream === 'enforced_spend_limit_reached')) return {
+      failureKind: 'NO_BALANCE', cooldownScope: 'NONE', errorCode: 'ENFORCED_SPEND_LIMIT_REACHED', skipModelOnly: false, stopProviderForRequest: true,
+    }
+    if (raw?.providerShouldRetry === false) return {
+      failureKind: 'QUOTA_EXHAUSTED', cooldownScope: 'NONE', errorCode: 'UPSTREAM_STOP_RETRY', skipModelOnly: false, stopProviderForRequest: true,
+    }
+  }
+  // The bounded CHAT path must honor an explicit negative retry instruction
+  // even when the status is not 429. It says nothing about durable health.
+  if (context?.strictRequestStop && raw?.providerShouldRetry === false) {
+    const failure = classifyAutoFailure(error,status,{...context,strictRequestStop:false})
+    return { failureKind: failure.failureKind, cooldownScope: 'NONE', errorCode: 'UPSTREAM_STOP_RETRY', skipModelOnly: false, stopProviderForRequest: true }
+  }
+  // An explicit account balance failure can also mention "insufficient
+  // balance", which the old generic quota branch sees before HTTP 402.
+  // The top-up suggestion on a model subscription is not account evidence.
+  if (context?.strictRequestStop && (httpStatus===402 || /no balance|no credits remaining|insufficient (credits|balance)|payment required/i.test(lower)) &&
+      /(?:account|api[_ -]?key|\bkey\b).*(?:balance|credits?|funds)|(?:balance|credits?|funds).*(?:account|api[_ -]?key|\bkey\b)/i.test(lower) &&
+      !/model.*(?:only with a subscription|requires? (?:a )?subscription|not available|not accessible)|subscription.*(?:model|to use it)|model.*(?:paid plan|payment required)/i.test(lower)) return {
+    failureKind: 'NO_BALANCE', cooldownScope: 'KEY', errorCode: 'NO_BALANCE', skipModelOnly: false, stopProviderForRequest: true,
+  }
   if (httpStatus === 429 || /quota|rate.?limit|resource exhausted|too many requests|insufficient_quota/i.test(lower)) {
-    const keyScope = /account|api[_ -]?key|\bkey\b|per day/i.test(lower) && !/per model|model:/i.test(lower)
-    return { failureKind: 'QUOTA_EXHAUSTED', cooldownScope: keyScope ? 'KEY' : 'MODEL', errorCode: 'QUOTA_EXHAUSTED', skipModelOnly: false }
+    const keyScope = context?.quotaScope !== undefined ? context.quotaScope === 'key'
+      : /account|api[_ -]?key|\bkey\b|per day/i.test(lower) && !/per model|model:/i.test(lower)
+    // An untyped key/account cap does not establish that sibling
+    // credentials have a separate upstream allowance. Keep evidence about
+    // the just-failed credential only and stop rotating this provider.
+    return { failureKind: 'QUOTA_EXHAUSTED', cooldownScope: keyScope ? 'KEY' : 'MODEL', errorCode: 'QUOTA_EXHAUSTED', skipModelOnly: false,
+      ...(context?.strictRequestStop && keyScope ? { stopProviderForRequest: true as const } : {}) }
   }
   if (httpStatus === 402 || /no balance|no_balance|insufficient (credits|balance)|payment required/.test(lower)) {
     const keyScope = /(account|key).*(balance|credits)|balance.*(account|key)|recharge|top.?up/i.test(lower)

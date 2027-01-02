@@ -53,7 +53,7 @@ const publishedAssignment = {
   },
 }
 const txMock: any = {
-  admissionApplication: { findUnique: async () => thesisAdmission, count: async () => 1 },
+  admissionApplication: { findUnique: async ({ select }: any = {}) => select?.notes ? admissionApp : thesisAdmission, count: async () => 1, update: async () => ({}) },
   // Assignment save re-reads the enrollment under its lock and requires
   // the same student/program still ACTIVE (waiting-recovery race guard).
   enrollment: { findUnique: async () => activeEnrollment },
@@ -68,7 +68,7 @@ const txMock: any = {
   $queryRaw: async () => [{ id: 'locked' }],
   admissionDocument: {
     create: async ({ data }: any) => ({ id: 'doc-new', ...data }),
-    findMany: async () => state.supersededDocKeys.map((storageKey) => ({ storageKey })),
+    findMany: async ({ where }: any) => where.docType ? state.supersededDocKeys.map((storageKey) => ({ storageKey })) : [{ docType: 'ID_CARD' }],
     deleteMany: async () => ({ count: state.supersededDocKeys.length }),
   },
   thesisFileVersion: { create: async ({ data }: any) => { state.archived = data } },

@@ -1,7 +1,11 @@
+import { savePdfPosition } from '@/lib/pdf-bookmark'
+import { readerKey } from '@/lib/book-edition'
+import { readingMark } from '@/lib/reading-mark'
+import { readWork, saveWork, workScope } from '@/lib/private-study-work'
 import { NextRequest, NextResponse } from 'next/server'
 import { excerpts } from '@/lib/campus-reader'
-import { accessUser,hash,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
-import { materialKey, modeOf, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
+import { accessUser,allowed, edition, sourceSelect, value } from '@/lib/campus-access'
+import { fingerprint, materialKey, modeOf, rights, textEdition, guideFields, unitFields } from '@/lib/campus-materials'
 import { db } from '@/lib/db'
 import { active, books, units, guides, sections } from '@/lib/campus-publications'
 import { historicLocalBookKey } from '@/lib/legacy-local-book'
@@ -60,7 +64,7 @@ export async function GET(request: NextRequest) {
     const user=await accessUser()
     return NextResponse.json({programs,items:pageItems.flatMap(b=>{
       const flag=permissions.get(materialKey(kind,b.id))
-      return flag?[{...b,...rights(flag,paid),readerKey:user?hash('reader:'+user.id+':'+b.id+':'+flag):undefined}]:[]
+      return flag?[{...b,...rights(flag,paid),readerKey:user?readerKey(user.id,b.id,flag):undefined}]:[]
     }),more:items.length>18},{headers})
   } catch { return failure() }
 }
@@ -86,7 +90,29 @@ export async function POST(request: NextRequest) {
     if (!flag || !(download?access.downloadable:data.get('action')==='read'&&access.readable)) return locked()
     const reader=data.get('reader')==='1'
     const user=reader?await accessUser():null
-    const scope=user?hash('reader:'+user.id+':'+id+':'+flag):''
+    const scope=user?readerKey(user.id,id,flag):''
+    const stillPermitted=async()=>{
+      if(await value(materialKey(kind,id))!==flag)return false
+      const currentRights=rights(flag,await allowed('library'))
+      if(!(download?currentRights.downloadable:currentRights.readable))return false
+      if(reader&&(await accessUser())?.id!==user?.id)return false
+      if(await fingerprint(kind,id)!==flag.split(':').pop())return false
+      // A withdrawal during a potentially slow fingerprint read also counts.
+      return await value(materialKey(kind,id))===flag
+    }
+    const writingBook=kind==='book' && user && reader && !download && data.get('bookmark') && data.get('bookmark')!=='get'
+    if(!writingBook && user && reader && !download && data.get('bookmark')){
+      if(await fingerprint(kind,id)!==flag.split(':').pop())return locked()
+      const key=workScope(user.id,'library',kind+':'+id,scope)
+      if(data.get('bookmark')==='get'){
+        const mark=await readWork(user.id,key)
+        return await stillPermitted()?NextResponse.json(mark,{headers}):failure()
+      }
+      const body=JSON.parse(String(data.get('bookmark')))
+      if(!await stillPermitted())return failure()
+      return await saveWork(user.id,key,body,value=>readingMark(value)!==null)
+    }
+    if(data.get('bookmark')&&!writingBook)return locked()
     const readerHeaders=reader?{'X-Reader-Key':scope}:{'X-Reader-Key':''}
     const fileHeaders = (name: string, type: string, allowInline: boolean) => ({
       ...headers, ...readerHeaders, 'Content-Type': type, 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'self'",
@@ -103,9 +129,23 @@ export async function POST(request: NextRequest) {
       const legacy = !book.storageKey && (historicLocalBookKey(book.fileUrl) || historicLocalBookKey(book.link))
       const key = book.storageKey || legacy || null
       if (key && (key.startsWith('/') || key.includes('..') || key.includes('\\'))) return unavailable()
-      let file = await getFileStreamFromStorageOrBase64({ provider: legacy ? 'local' : book.storageProvider,
+      const openFile=async()=>{
+        let file = await getFileStreamFromStorageOrBase64({ provider: legacy ? 'local' : book.storageProvider,
         key, url: book.fileUrl, data: book.data, mimeType: book.mimeType })
-      if (!file && book.data) file = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
+        if (!file && book.data) file = await getFileStreamFromStorageOrBase64({ data: book.data, mimeType: book.mimeType })
+        return file
+      }
+      if(writingBook && user){
+        if(!await stillPermitted())return failure()
+        return await savePdfPosition(user.id,workScope(user.id,'library','book:'+id,scope),
+          JSON.parse(String(data.get('bookmark'))),edition(book),async()=>{
+            const file=await openFile()
+            if(!await stillPermitted().catch(()=>false)){await file?.stream.cancel();return null}
+            return file
+          })
+      }
+      const file=await openFile()
+      if(!await stillPermitted().catch(()=>false)){await file?.stream.cancel();return failure()}
       if (!file) {
         if (book.link && /^https:\/\//i.test(book.link)) return NextResponse.redirect(book.link, { status: 303, headers })
         return unavailable()
@@ -131,6 +171,7 @@ export async function POST(request: NextRequest) {
         const parser=new PDFParse(options)
         try{
           const report=await parser.getText({partial:Array.from({length:10},(_,i)=>page+i)})
+          if(!await stillPermitted())return failure()
           return NextResponse.json({hits:excerpts(report.pages.map(p=>({text:p.text,page:p.num})),q)},{headers})
         }finally{await parser.destroy()}
       }
@@ -142,6 +183,7 @@ export async function POST(request: NextRequest) {
       if (expected!==textEdition(unit)) return locked()
       const lines = [unit.title, unit.summary, ...sections(unit.objectives), ...sections(unit.content)].filter(Boolean)
       if (lines.length < 2) return unavailable()
+      if(!await stillPermitted())return failure()
       return new NextResponse(lines.join('\n\n'), { headers: fileHeaders(unit.title + '.txt', 'text/plain; charset=utf-8', true) })
     }
     if (kind === 'guide') {
@@ -150,6 +192,7 @@ export async function POST(request: NextRequest) {
       if (expected!==textEdition(guide)) return locked()
       const lines = [guide.title, guide.overview, ...sections(guide.objectives), ...sections(guide.keyTerms),
         ...sections(guide.sections), ...sections(guide.activities), ...sections(guide.discussionQuestions)]
+      if(!await stillPermitted())return failure()
       return new NextResponse(lines.join('\n\n'), { headers: fileHeaders(guide.title + '.txt', 'text/plain; charset=utf-8', true) })
     }
     return unavailable()

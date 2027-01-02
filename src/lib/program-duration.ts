@@ -42,6 +42,27 @@ export function getEnrollmentDeadline(
   return addDays(new Date(enrollmentCreatedAt), maxDays + Math.max(0, extensionDays || 0))
 }
 
+// Official study-period end for campus cards. A granted renewal wins;
+// otherwise the period runs from the academic start (cohort launch for a
+// recovered waiting enrollment, registration for legacy rows), with granted
+// extension days added from that same start. Open-ended programs stay null.
+export function enrollmentStudyEnd(
+  enrollment: {
+    createdAt: Date | string
+    academicStartedAt: Date | string | null
+    renewedUntil?: Date | string | null
+    extensionDays?: number | null
+  },
+  program: { category?: string | null; maxStudyDays?: number | null },
+): Date | null {
+  if (enrollment.renewedUntil) return new Date(enrollment.renewedUntil)
+  return getEnrollmentDeadline(
+    enrollmentAcademicStart(enrollment),
+    program,
+    enrollment.extensionDays ?? 0,
+  )
+}
+
 export function daysLeftUntil(deadline: Date, now = new Date()): number {
   return Math.ceil((deadline.getTime() - now.getTime()) / 86_400_000)
 }

@@ -1,5 +1,7 @@
 'use client'
 
+import { differentAnswers, readScopedAnswers, type ScopedAnswers, localDraftKey, sameDraftScope, type ExamDraftScope } from '@/lib/exam-draft-scope'
+import { isOwnedStartedUnit, startUnitAttemptOnce } from '@/lib/unit-exam-start-client'
 import { useAppStore, api, type ApiError } from '@/lib/store'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast, useToast } from '@/hooks/use-toast'
@@ -34,6 +36,7 @@ interface Question {
 
 interface ExamData {
   exam: {
+    draftScope: ExamDraftScope | null
     id: string
     title: string
     passScore: number
@@ -42,7 +45,8 @@ interface ExamData {
     programTitle: string
     totalPoints?: number
     durationMin?: number
-    startedAt?: string
+    startedAt?: string | null
+    hasActiveAttempt?: boolean
     maxAttempts?: number
     attemptsUsed?: number
     questionsCount?: number
@@ -131,7 +135,7 @@ function examErrorMessage(error: ApiError) {
 }
 
 export function ExamView() {
-  const { activeExamId, activeExamKind, navigate, openProgram } = useAppStore()
+  const { activeExamId, activeExamKind, user, navigate, openProgram } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
   const [data, setData] = useState<ExamData | null>(null)
@@ -141,22 +145,33 @@ export function ExamView() {
   const [essayAnswers, setEssayAnswers] = useState<Record<string, string>>({})
   const [submitting, setSubmitting] = useState(false)
   const [result, setResult] = useState<SubmitResult | null>(null)
-  const [startedAt, setStartedAt] = useState<number>(Date.now())
+  const [startedAt, setStartedAt] = useState<number>(0)
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null)
   const [draftStatus, setDraftStatus] = useState<'idle' | 'loading' | 'saving' | 'saved' | 'error'>('idle')
   const [draftUpdatedAt, setDraftUpdatedAt] = useState<string | null>(null)
+  const [difference, setDifference] = useState<{ cloud: ScopedAnswers; local?: ScopedAnswers } | null>(null)
+  const [retrySave, setRetrySave] = useState(0)
+  const [loadRetry, setLoadRetry] = useState(0)
+  const [transientLoadError, setTransientLoadError] = useState(false)
+  const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null)
   const draftLoadedRef = useRef(false)
+  const draftGeneration = useRef(0)
+  const lastLocalWrite = useRef('')
   const lastDraftPayloadRef = useRef('')
   const submittedRef = useRef(false)
   const serverOffsetMsRef = useRef(0)
-  const countdownRef = useRef<{ startedAtMs: number; durationMin: number } | null>(null)
+  const countdownRef = useRef<{ startedAtMs: number; durationMin: number; monotonicDeadline: number } | null>(null)
 
   // ===== 12.2: المراقبة الإلكترونية الاختيارية (AI Proctoring) =====
   const [proctorConsent, setProctorConsent] = useState(false)
   const [proctorEnabled, setProctorEnabled] = useState(false)
   const [proctorActive, setProctorActive] = useState(false)
   const [proctorPipCollapsed, setProctorPipCollapsed] = useState(false)
-  const [examStarted, setExamStarted] = useState(activeExamKind !== 'final') // امتحانات الوحدات تبدأ مباشرة
+  const [examStarted, setExamStarted] = useState(false)
+  const unitStartLock = useRef(false)
+  const [unitStartBusy, setUnitStartBusy] = useState(false)
+  const finalStartLock = useRef(false)
+  const [finalStartBusy, setFinalStartBusy] = useState(false)
   const [violationCount, setViolationCount] = useState(0)
   const violationsRef = useRef<{ t: number; type: string }[]>([])
   const proctorVideoRef = useRef<HTMLVideoElement>(null)
@@ -177,9 +192,8 @@ export function ExamView() {
   const syncCountdown = useCallback(() => {
     const countdown = countdownRef.current
     if (!countdown) return
-    const serverNowMs = Date.now() + serverOffsetMsRef.current
-    const elapsedSec = Math.max(0, Math.floor((serverNowMs - countdown.startedAtMs) / 1000))
-    setSecondsLeft(Math.max(0, countdown.durationMin * 60 - elapsedSec))
+    const remainingMs = countdown.monotonicDeadline - performance.now()
+    setSecondsLeft(Math.max(0, Math.ceil(remainingMs / 1000)))
   }, [])
 
   const configureCountdown = useCallback((startedAtValue: string | number | Date | null | undefined, durationMin?: number | null, serverNow?: string | null) => {
@@ -191,11 +205,79 @@ export function ExamView() {
     const parsedStartedAt = new Date(startedAtValue).getTime()
     if (!Number.isFinite(parsedStartedAt)) return
     const parsedServerNow = serverNow ? new Date(serverNow).getTime() : NaN
+    const anchorNowMs = Number.isFinite(parsedServerNow) ? parsedServerNow : Date.now()
     if (Number.isFinite(parsedServerNow)) serverOffsetMsRef.current = parsedServerNow - Date.now()
-    countdownRef.current = { startedAtMs: parsedStartedAt, durationMin }
+    const deadlineMs = parsedStartedAt + durationMin * 60_000
+    countdownRef.current = {
+      startedAtMs: parsedStartedAt,
+      durationMin,
+      monotonicDeadline: performance.now() + (deadlineMs - anchorNowMs),
+    }
     setStartedAt(parsedStartedAt)
     syncCountdown()
   }, [syncCountdown])
+
+  const restoreDraft = useCallback((d: ExamData, draft: ScopedAnswers | null, source: 'cloud' | 'local') => {
+    const scope = d.exam.draftScope
+    if (!scope || !sameDraftScope(scope, draft) || !draft?.answers?.length) return false
+    const nextMcq: Record<string, number> = {}
+    const nextEssay: Record<string, string> = {}
+    const questionIds = new Set(d.questions.map((qq) => qq.id))
+    for (const ans of draft.answers) {
+      if (!questionIds.has(ans.questionId)) continue
+      const qq = d.questions.find((x) => x.id === ans.questionId)
+      if (!qq) continue
+      if ((qq.type === 'MCQ' || qq.type === 'TF') && typeof ans.selectedOption === 'number') nextMcq[qq.id] = ans.selectedOption
+      if ((qq.type === 'SHORT' || qq.type === 'ESSAY') && typeof ans.answerText === 'string') nextEssay[qq.id] = ans.answerText
+    }
+    setMcqAnswers(nextMcq)
+    setEssayAnswers(nextEssay)
+    const restoredCurrent = Math.max(0, Math.min(Number(draft.current || 0), d.questions.length - 1))
+    setCurrent(restoredCurrent)
+    const restoredPayload = JSON.stringify({
+      ...scope,
+      current: restoredCurrent,
+      answers: d.questions.map((qq) => ({
+        questionId: qq.id,
+        selectedOption: qq.type === 'MCQ' || qq.type === 'TF' ? nextMcq[qq.id] : undefined,
+        answerText: qq.type === 'SHORT' || qq.type === 'ESSAY' ? (nextEssay[qq.id] || '') : undefined,
+      })),
+    })
+    lastDraftPayloadRef.current = source === 'cloud' ? restoredPayload : ''
+    setDraftUpdatedAt(source === 'cloud' ? (draft.updatedAt || null) : null)
+    setDraftStatus(source === 'cloud' ? 'saved' : 'error')
+    if (source === 'cloud') toast({ title: 'تم استعادة مسودة الاختبار', description: 'أُعيدت إجاباتك المحفوظة سحابياً' })
+    return true
+  }, [toast])
+
+  const loadAttemptDraft = useCallback(async (d: ExamData, isCurrent: () => boolean) => {
+    const scope = d.exam.draftScope
+    if (!scope) {
+      if (isCurrent()) { setDraftStatus('idle'); draftLoadedRef.current = true }
+      return
+    }
+    const localKey = localDraftKey(scope)
+    // Only the immutable, owned attempt key may supply a draft.
+    function localBackup() {
+      try { return readScopedAnswers(scope!, JSON.parse(window.localStorage.getItem(localKey) || 'null')) }
+      catch { return null }
+    }
+    try {
+      const draftRes = await api<any>(`/api/exam-draft?examId=${encodeURIComponent(scope.examId)}&examType=${scope.examType}&attemptId=${encodeURIComponent(scope.attemptId)}`)
+      if (!isCurrent()) return
+      const cloud = readScopedAnswers(scope, draftRes?.draft)
+      const local = localBackup()
+      if (cloud && restoreDraft(d, cloud, 'cloud')) {
+        if (local && local.pending !== false && differentAnswers(local.answers, cloud.answers)) setDifference({ cloud, local })
+      } else if (!restoreDraft(d, local, 'local')) setDraftStatus('idle')
+    } catch (error) {
+      if (!isCurrent()) return
+      if (!(error as ApiError)?.status) restoreDraft(d, localBackup(), 'local')
+      setDraftStatus('error')
+    } finally {
+      if (isCurrent()) draftLoadedRef.current = true
+    }
+  }, [restoreDraft])
 
   useEffect(() => {
     if (!activeExamId) return
@@ -206,10 +288,14 @@ export function ExamView() {
     setCurrent(0)
     setMcqAnswers({})
     setEssayAnswers({})
-    setStartedAt(Date.now())
+    setStartedAt(0)
     setSecondsLeft(null)
     setDraftStatus('loading')
     setDraftUpdatedAt(null)
+    setDifference(null)
+    setRetrySave(0)
+    lastLocalWrite.current = ''
+    draftGeneration.current++
     draftLoadedRef.current = false
     lastDraftPayloadRef.current = ''
     submittedRef.current = false
@@ -219,7 +305,7 @@ export function ExamView() {
     setProctorConsent(false)
     setProctorEnabled(false)
     setProctorActive(false)
-    setExamStarted(activeExamKind !== 'final')
+    setExamStarted(false)
     setViolationCount(0)
     violationsRef.current = []
     snapshotRef.current = null
@@ -228,6 +314,8 @@ export function ExamView() {
     setAppealReason('')
     setUnitAppeal(null)
     setWindowEnded(null)
+    setTransientLoadError(false)
+    setLoadErrorMessage(null)
     const url =
       activeExamKind === 'final'
         ? `/api/program-exam/detail?examId=${activeExamId}`
@@ -235,67 +323,13 @@ export function ExamView() {
     api<ExamData>(url)
       .then(async (d) => {
         if (!current) return
+        if (activeExamKind !== 'final' && d.exam.draftScope && !isOwnedStartedUnit(d, { examId: activeExamId, ownerId: user?.id || '', programId: d.exam.programId })) throw new Error('لم تصل محاولة تخص هذا الطالب والامتحان.')
         setData(d)
-        if (activeExamKind !== 'final' && d.exam.startedAt && d.exam.durationMin) {
+        if (activeExamKind !== 'final' && d.exam.draftScope && d.exam.startedAt && d.exam.durationMin) {
           configureCountdown(d.exam.startedAt, d.exam.durationMin, d.serverNow)
+          setExamStarted(true)
         }
-        const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
-        const localKey = `aact-exam-draft:${examType}:${activeExamId}`
-        const restoreDraft = (draft: any, source: 'cloud' | 'local') => {
-          if (!draft?.answers?.length) return false
-          const nextMcq: Record<string, number> = {}
-          const nextEssay: Record<string, string> = {}
-          const questionIds = new Set(d.questions.map((qq) => qq.id))
-          for (const ans of draft.answers) {
-            if (!questionIds.has(ans.questionId)) continue
-            const qq = d.questions.find((x) => x.id === ans.questionId)
-            if (!qq) continue
-            if ((qq.type === 'MCQ' || qq.type === 'TF') && typeof ans.selectedOption === 'number') nextMcq[qq.id] = ans.selectedOption
-            if ((qq.type === 'SHORT' || qq.type === 'ESSAY') && typeof ans.answerText === 'string') nextEssay[qq.id] = ans.answerText
-          }
-          setMcqAnswers(nextMcq)
-          setEssayAnswers(nextEssay)
-          const restoredCurrent = Math.max(0, Math.min(Number(draft.current || 0), d.questions.length - 1))
-          setCurrent(restoredCurrent)
-          if (draft.startedAtMs && Number.isFinite(Number(draft.startedAtMs)) && !countdownRef.current) {
-            setStartedAt(Number(draft.startedAtMs))
-          }
-          const restoredPayload = JSON.stringify({
-            examId: d.exam.id,
-            examType,
-            current: restoredCurrent,
-            startedAtMs: String(draft.startedAtMs || (d.exam.startedAt ? new Date(d.exam.startedAt).getTime() : Date.now())),
-            answers: d.questions.map((qq) => ({
-              questionId: qq.id,
-              selectedOption: qq.type === 'MCQ' || qq.type === 'TF' ? nextMcq[qq.id] : undefined,
-              answerText: qq.type === 'SHORT' || qq.type === 'ESSAY' ? (nextEssay[qq.id] || '') : undefined,
-            })),
-          })
-          lastDraftPayloadRef.current = restoredPayload
-          setDraftUpdatedAt(source === 'cloud' ? (draft.updatedAt || null) : null)
-          setDraftStatus('saved')
-          if (source === 'cloud') toast({ title: 'تم استعادة مسودة الاختبار', description: 'أُعيدت إجاباتك المحفوظة سحابياً' })
-          return true
-        }
-        try {
-          const draftRes = await api<any>(`/api/exam-draft?examId=${activeExamId}&examType=${examType}`)
-          if (!current) return
-          const restored = restoreDraft(draftRes?.draft, 'cloud')
-          if (!restored) {
-            const localDraft = JSON.parse(window.localStorage.getItem(localKey) || 'null')
-            setDraftStatus(restoreDraft(localDraft, 'local') ? 'saved' : 'idle')
-          }
-        } catch {
-          if (!current) return
-          try {
-            const localDraft = JSON.parse(window.localStorage.getItem(localKey) || 'null')
-            setDraftStatus(restoreDraft(localDraft, 'local') ? 'saved' : 'error')
-          } catch {
-            setDraftStatus('error')
-          }
-        } finally {
-          if (current) draftLoadedRef.current = true
-        }
+        await loadAttemptDraft(d, () => current)
       })
       .catch((e: ApiError) => {
         if (!current) return
@@ -322,6 +356,8 @@ export function ExamView() {
           return
         }
         const message = examErrorMessage(e)
+        setLoadErrorMessage(message)
+        setTransientLoadError(!e?.status || e.status >= 500)
         toast({ title: 'تنبيه الاختبار', description: message, variant: 'destructive' })
         if (e.code === 'UNIT_WINDOW_ENDED' && e.data?.data?.unitId) {
           setWindowEnded({ programId: String(e.data.data.programId || ''), semester: Number(e.data.data.semester), unitId: String(e.data.data.unitId) })
@@ -335,7 +371,7 @@ export function ExamView() {
       })
       .finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [activeExamId, activeExamKind, configureCountdown, navigate, toast])
+  }, [activeExamId, activeExamKind, user?.id, loadRetry, configureCountdown, navigate, toast, loadAttemptDraft])
 
   const answeredCount = useMemo(() => {
     if (!data) return 0
@@ -357,49 +393,89 @@ export function ExamView() {
 
   useEffect(() => {
     if (!data || result || submitting || submittedRef.current || !draftLoadedRef.current) return
-    if (activeExamKind === 'final' && !examStarted) return
-    const hasAnyAnswer = answeredCount > 0
-    if (!hasAnyAnswer) return
+    if (!examStarted) return
+    if (difference || (!answeredCount && !lastDraftPayloadRef.current && !retrySave)) return
 
     const examType = activeExamKind === 'final' ? 'PROGRAM' : 'UNIT'
-    const draftPayload = {
-      examId: data.exam.id,
-      examType,
-      current,
-      startedAtMs: String(startedAt),
-      answers: draftAnswers,
-    }
+    const scope = data.exam.draftScope
+    if (!scope || scope.examId !== activeExamId || scope.examType !== examType) return
+    const draftPayload = { ...scope, current, answers: draftAnswers }
     const payload = JSON.stringify(draftPayload)
-    if (payload === lastDraftPayloadRef.current) return
+    if (payload === lastDraftPayloadRef.current) {
+      if (draftUpdatedAt && lastLocalWrite.current) {
+        try {
+          const key = localDraftKey(scope)
+          if (window.localStorage.getItem(key) === lastLocalWrite.current) {
+            window.localStorage.setItem(key, JSON.stringify({ ...draftPayload, pending: false, updatedAt: draftUpdatedAt }))
+          }
+        } catch { /* Optional local storage */ }
+        lastLocalWrite.current = ''
+        setDraftStatus('saved')
+      }
+      return
+    }
+    const backup = JSON.stringify({ ...draftPayload, pending: true })
 
     try {
-      window.localStorage.setItem(`aact-exam-draft:${examType}:${data.exam.id}`, JSON.stringify({ ...draftPayload, updatedAt: draftUpdatedAt || new Date().toISOString() }))
+      window.localStorage.setItem(localDraftKey(scope), backup)
+      lastLocalWrite.current = backup
     } catch (error) {
       console.warn('Failed to save local exam draft backup.', error)
     }
 
     setDraftStatus('saving')
+    const generation = draftGeneration.current
     const t = window.setTimeout(async () => {
       try {
         const saved = await api<any>('/api/exam-draft', { method: 'POST', body: JSON.stringify({ ...draftPayload, expectedUpdatedAt: draftUpdatedAt }) })
+        if (generation !== draftGeneration.current || submittedRef.current) return
+        try {
+          const key = localDraftKey(scope)
+          if (window.localStorage.getItem(key) === backup) {
+            window.localStorage.setItem(key, JSON.stringify({ ...draftPayload, pending: false, updatedAt: saved.updatedAt }))
+          }
+        } catch { /* The server has already confirmed this revision. */ }
         lastDraftPayloadRef.current = payload
         setDraftUpdatedAt(saved?.updatedAt || new Date().toISOString())
         setDraftStatus('saved')
-      } catch (error: any) {
-        if (error?.code === 'DRAFT_CONFLICT') {
-          setDraftStatus('error')
-          return
-        }
+      } catch (error) {
+        if (generation !== draftGeneration.current || submittedRef.current) return
+        const failure = error as ApiError
+        const cloud = failure.code === 'DRAFT_CONFLICT' ? readScopedAnswers(scope, failure.data?.draft) : null
+        if (cloud?.updatedAt) setDifference({ cloud })
         setDraftStatus('error')
       }
     }, 1800)
 
     return () => window.clearTimeout(t)
-  }, [data, result, submitting, activeExamKind, examStarted, answeredCount, draftAnswers, current, startedAt, draftUpdatedAt])
+  }, [data, result, submitting, activeExamId, activeExamKind, examStarted, answeredCount, draftAnswers, current, startedAt, draftUpdatedAt, difference, retrySave])
+
+  function chooseDraft(device: boolean) {
+    const scope = data?.exam.draftScope
+    if (!data || !scope || !difference || submitting || submittedRef.current ||
+        !sameDraftScope(scope, difference.cloud)) return
+    const { cloud, local } = difference
+    if (device) {
+      if (local && !restoreDraft(data, local, 'local')) return
+      lastDraftPayloadRef.current = ''
+      setDraftUpdatedAt(cloud.updatedAt ?? null)
+      setRetrySave(n => n + 1)
+    } else {
+      restoreDraft(data, cloud, 'cloud')
+      try {
+        const key = localDraftKey(scope)
+        const existing = readScopedAnswers(scope, JSON.parse(window.localStorage.getItem(key) || 'null'))
+        if (existing && !differentAnswers(existing.answers, local?.answers ?? draftAnswers)) {
+          window.localStorage.setItem(key, JSON.stringify({ ...cloud, pending: false }))
+        }
+      } catch { /* Device storage is optional. */ }
+    }
+    setDifference(null)
+  }
 
   const submit = useCallback(
     async (auto: boolean = false) => {
-      if (!data || submittedRef.current) return
+      if (!data || !examStarted || !data.exam.draftScope || !draftLoadedRef.current || submittedRef.current) return
       const unanswered = data.questions.length - answeredCount
       if (unanswered > 0 && !auto) {
         const ok = await confirmAction({ title: 'تسليم الامتحان بأسئلة غير مجابة', description: `لديك ${unanswered} سؤال بدون إجابة. هل تريد التسليم على أي حال؟`, confirmLabel: 'تسليم الإجابات', tone: 'warning' })
@@ -440,18 +516,20 @@ export function ExamView() {
               isFinal
                 ? {
                     examId: data.exam.id,
+                    attemptId: data.exam.draftScope?.attemptId,
                     answers,
                     durationUsedMin,
                     proctoring: { enabled: proctorEnabled, log: violationsRef.current, snapshot: snap },
                   }
-                : { examId: data.exam.id, answers }
+                : { examId: data.exam.id, attemptId: data.exam.draftScope?.attemptId, answers }
             ),
           }
         )
         setSecondsLeft(null)
-        const examType = isFinal ? 'PROGRAM' : 'UNIT'
-        api(`/api/exam-draft?examId=${data.exam.id}&examType=${examType}`, { method: 'DELETE' }).catch((error) => { console.warn('Failed to delete submitted exam draft.', error) })
-        try { window.localStorage.removeItem(`aact-exam-draft:${examType}:${data.exam.id}`) } catch (error) { console.warn('Failed to clear local exam draft backup.', error) }
+        // Submission already removes its exact server draft. A delayed DELETE
+        // by exam alone could otherwise erase a subsequent attempt.
+        const scope = data.exam.draftScope
+        try { if (scope) window.localStorage.removeItem(localDraftKey(scope)) } catch (error) { console.warn('Failed to clear local exam draft backup.', error) }
         setDraftStatus('idle')
         setDraftUpdatedAt(null)
         if (d?.status === 'NEEDS_REVIEW') {
@@ -488,7 +566,7 @@ export function ExamView() {
         window.scrollTo({ top: 0, behavior: 'smooth' })
       } catch (e: any) {
         const err = e as ApiError
-        if ((err.status === 409 || err.status === 403) && ['ATTEMPT_EXPIRED', 'UNIT_EXAM_EXPIRED', 'ATTEMPT_ALREADY_CLAIMED', 'SUBMITTED', 'ATTEMPT_SUBMITTED', 'PASSED_ALREADY', 'ALREADY_PASSED', 'MAX_ATTEMPTS_REACHED', 'EXAM_HAS_NO_QUESTIONS'].includes(String(err.code || ''))) {
+        if ((err.status === 409 || err.status === 403) && ['ATTEMPT_CHANGED', 'ATTEMPT_EXPIRED', 'UNIT_EXAM_EXPIRED', 'ATTEMPT_ALREADY_CLAIMED', 'SUBMITTED', 'ATTEMPT_SUBMITTED', 'PASSED_ALREADY', 'ALREADY_PASSED', 'MAX_ATTEMPTS_REACHED', 'EXAM_HAS_NO_QUESTIONS'].includes(String(err.code || ''))) {
           submittedRef.current = true
           setSecondsLeft(null)
           setSubmitting(false)
@@ -502,14 +580,16 @@ export function ExamView() {
         setSubmitting(false)
       }
     },
-    [data, answeredCount, mcqAnswers, essayAnswers, startedAt, activeExamKind, proctorEnabled, navigate, confirmAction]
+    [data, examStarted, answeredCount, mcqAnswers, essayAnswers, startedAt, activeExamKind, proctorEnabled, navigate, confirmAction, toast]
   )
 
   // المؤقت التنازلي للاختبارات الشاملة — تسليم تلقائي عند انتهاء الوقت
   useEffect(() => {
-    if (secondsLeft === null || result || submitting) return
+    if (!examStarted || secondsLeft === null || result || submitting) return
     if (secondsLeft <= 0) {
-      toast({ title: 'انتهى الوقت', description: 'تم تسليم إجاباتك تلقائياً للتصحيح' })
+      // Restore the exact attempt draft before auto-submitting at the official deadline.
+      if (draftStatus === 'loading' || !draftLoadedRef.current) return
+      toast({ title: 'انتهى الوقت', description: 'جارٍ تسليم إجاباتك للتصحيح' })
       submit(true)
       return
     }
@@ -520,17 +600,81 @@ export function ExamView() {
       window.clearInterval(t)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [secondsLeft, result, submitting, submit, syncCountdown])
+  }, [examStarted, secondsLeft, result, submitting, submit, syncCountdown, toast, draftStatus])
+
+  const startUnitExam = async () => {
+    if (!data || activeExamKind === 'final' || examStarted || unitStartLock.current || !user?.id || data.exam.id !== activeExamId) return
+    const examId = data.exam.id
+    const ownerId = user.id
+    const generation = draftGeneration.current
+    const identity = { examId, ownerId, programId: data.exam.programId }
+    const isCurrent = () => {
+      const store = useAppStore.getState()
+      return draftGeneration.current === generation && store.view === 'exam' && store.user?.id === ownerId && store.activeExamId === examId && store.activeExamKind !== 'final'
+    }
+    const acceptStarted = async (fresh: ExamData) => {
+      if (!isCurrent()) return false
+      if (!isOwnedStartedUnit(fresh, identity)) return false
+      draftLoadedRef.current = false
+      setData(fresh)
+      configureCountdown(fresh.exam.startedAt, fresh.exam.durationMin, fresh.serverNow)
+      setDraftStatus('loading')
+      await loadAttemptDraft(fresh, isCurrent)
+      if (!isCurrent()) return false
+      syncCountdown()
+      setExamStarted(true)
+      return true
+    }
+    if (!isCurrent()) return
+    unitStartLock.current = true
+    setUnitStartBusy(true)
+    try {
+      const fresh = await startUnitAttemptOnce<ExamData>({
+        identity, isCurrent,
+        post: async () => {
+          const response = await fetch('/api/exam/detail', { method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ examId, expectedProgramId: identity.programId }) })
+          const body = await response.json()
+          if (!response.ok) {
+            if (response.status === 401) useAppStore.setState({ user: null })
+            throw Object.assign(new Error(body.error || `HTTP ${response.status}`), { status: response.status, code: body.code, data: body })
+          }
+          return body
+        },
+        read: () => api<ExamData>(`/api/exam/detail?examId=${encodeURIComponent(examId)}`),
+      })
+      if (fresh) await acceptStarted(fresh)
+    } catch (error) {
+      if (!isCurrent()) return
+      const err = error as ApiError
+      if (err.code === 'UNIT_WINDOW_ENDED' && err.data?.data?.unitId) {
+        setWindowEnded({ programId: String(err.data.data.programId || ''), semester: Number(err.data.data.semester), unitId: String(err.data.data.unitId) })
+        setData(null)
+      } else if (err.code === 'ENROLLMENT_NOT_ACTIVE' || err.code === 'WAITING_HUMAN_COHORT' || err.code === 'ENROLLMENT_ARCHIVED') {
+        setData(null)
+      } else if (['PASSED_ALREADY', 'MAX_ATTEMPTS_REACHED', 'SUBMITTED', 'NEEDS_REVIEW'].includes(String(err.code || ''))) {
+        navigate('dashboard', { programId: data.exam.programId, tab: 'results' })
+      }
+      if (isCurrent()) toast({ title: 'تنبيه الاختبار', description: examErrorMessage(err), variant: 'destructive' })
+    } finally {
+      unitStartLock.current = false
+      setUnitStartBusy(false)
+    }
+  }
 
   // ===== 12.2: بدء الامتحان (بعد شاشة الموافقة على المراقبة) =====
   const startExam = async () => {
-    if (!data) return
+    if (!data || examStarted || finalStartLock.current) return
+    finalStartLock.current = true
+    setFinalStartBusy(true)
+    const generation = draftGeneration.current
     const enable = activeExamKind === 'final' && proctorConsent
     let stream: MediaStream | null = null
     if (enable) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
       } catch {
+        finalStartLock.current = false
+        setFinalStartBusy(false)
         toast({ title: 'تعذر تشغيل الكاميرا', description: 'ألغِ خيار المراقبة أو اسمح للكاميرا ثم ابدأ الامتحان.', variant: 'destructive' })
         return
       }
@@ -546,11 +690,28 @@ export function ExamView() {
       // until they arrive, otherwise an empty list crashes the exam view.
       // If this request fails, retrying start resumes the SAME active attempt.
       const fresh = await api<ExamData>(`/api/program-exam/detail?examId=${data.exam.id}`)
+      const scope = fresh.exam.draftScope
+      if (!scope || scope.attemptId !== started.attempt?.id ||
+          (data.exam.draftScope && !sameDraftScope(scope, data.exam.draftScope))) {
+        throw new Error('تغيّرت المحاولة. أعد فتح الامتحان لاستكمال المحاولة الحالية.')
+      }
       if (!Array.isArray(fresh.questions) || !fresh.questions.length) {
         throw new Error('تعذر تحميل أسئلة المحاولة النشطة. أعد المحاولة لاستكمال نفس الامتحان.')
       }
-      configureCountdown(started?.attempt?.startedAt, started?.durationMin || data.exam.durationMin, started?.serverNow)
+      if (draftGeneration.current !== generation) {
+        stream?.getTracks().forEach((track) => track.stop())
+        return
+      }
+      draftLoadedRef.current = false
+      setDraftStatus('loading')
       setData(fresh)
+      configureCountdown(started?.attempt?.startedAt, started?.durationMin || data.exam.durationMin, started?.serverNow)
+      await loadAttemptDraft(fresh, () => draftGeneration.current === generation)
+      if (draftGeneration.current !== generation) {
+        stream?.getTracks().forEach((track) => track.stop())
+        return
+      }
+      syncCountdown()
       setProctorEnabled(enable)
       setExamStarted(true)
       if (stream) {
@@ -584,6 +745,9 @@ export function ExamView() {
       if ((err.status === 403 || err.status === 409) && ['ALREADY_PASSED', 'PASSED_ALREADY', 'SUBMITTED', 'ATTEMPT_SUBMITTED', 'ATTEMPT_EXPIRED', 'MAX_ATTEMPTS_REACHED'].includes(String(err.code || ''))) {
         navigate('dashboard', { programId: data.exam.programId, tab: 'results' })
       }
+    } finally {
+      finalStartLock.current = false
+      setFinalStartBusy(false)
     }
   }
 
@@ -678,11 +842,22 @@ export function ExamView() {
       )
     }
     return (
-      <div className="mx-auto max-w-3xl px-4 py-16 text-center text-slate-500">
-        الاختبار غير متاح —{' '}
-        <button className="font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
-          العودة للبوابة
-        </button>
+      <div className="mx-auto max-w-2xl px-4 py-14 text-center" dir="rtl" role="alert">
+        <p className="text-sm font-bold text-slate-700">
+          {transientLoadError
+            ? (loadErrorMessage || 'تعذّر تحميل بيانات الامتحان مؤقتًا بسبب انقطاع الاتصال. لم تُفقد أي محاولة محفوظة.')
+            : (loadErrorMessage || 'الاختبار غير متاح')}
+        </p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+          {transientLoadError && (
+            <Button type="button" onClick={() => setLoadRetry((n) => n + 1)} className="bg-[#0f2b46] font-bold text-white hover:bg-[#173d61]">
+              إعادة محاولة تحميل الامتحان
+            </Button>
+          )}
+          <button type="button" className="font-bold text-[#a8841a] underline" onClick={() => navigate('dashboard')}>
+            العودة للبوابة
+          </button>
+        </div>
       </div>
     )
   }
@@ -694,6 +869,25 @@ export function ExamView() {
   const elapsedMin = Math.floor((Date.now() - startedAt) / 60000)
   const isObjective = q?.type === 'MCQ' || q?.type === 'TF'
   const lowTime = secondsLeft !== null && secondsLeft <= 600
+
+  if (!result && activeExamKind !== 'final' && !examStarted) {
+    return (
+      <div className="aact-fade-in mx-auto max-w-2xl px-4 py-10" dir="rtl">
+        <Button type="button" size="sm" variant="outline" onClick={() => openProgram(data.exam.programId, 'schedule')} className="mb-4">
+          <ArrowRight className="ml-1 h-4 w-4" /> العودة إلى جدول الدراسة
+        </Button>
+        <Card className="border-[#c9a227]/50 shadow-xl"><CardContent className="space-y-4 p-7">
+          <h1 className="text-xl font-black text-[#0f2b46]">{data.exam.title}</h1>
+          <p className="text-sm font-bold text-slate-600">{data.exam.unitTitle} — {data.exam.programTitle}</p>
+          <p className="text-sm leading-relaxed text-slate-700">مدة الامتحان: {data.exam.durationMin} دقيقة، عدد الأسئلة: {data.exam.questionsCount ?? 0}، حد النجاح: {data.exam.passScore}%. لا تبدأ المحاولة ولا المؤقت إلا بضغط «ابدأ الامتحان».</p>
+          <p className="text-sm text-slate-600">المحاولات المستخدمة: {data.exam.attemptsUsed ?? 0} من {data.exam.maxAttempts ?? '—'}. يُسلّم الامتحان تلقائياً عند انتهاء الوقت.</p>
+          <Button onClick={startUnitExam} disabled={unitStartBusy} className="w-full bg-emerald-600 py-5 font-extrabold text-white hover:bg-emerald-700">
+            {unitStartBusy ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <ClipboardCheck className="ml-2 h-5 w-5" />} ابدأ الامتحان
+          </Button>
+        </CardContent></Card>
+      </div>
+    )
+  }
 
   // ===== 12.2: شاشة الإشعار المسبق والموافقة على المراقبة الإلكترونية (للامتحانات الشاملة) =====
   if (!result && activeExamKind === 'final' && !examStarted) {
@@ -726,8 +920,8 @@ export function ExamView() {
               </label>
             </div>
 
-            <Button onClick={startExam} className="mt-6 w-full bg-emerald-600 py-5 font-extrabold text-white hover:bg-emerald-700">
-              <ClipboardCheck className="ml-2 h-5 w-5" />
+            <Button onClick={startExam} disabled={finalStartBusy} className="mt-6 w-full bg-emerald-600 py-5 font-extrabold text-white hover:bg-emerald-700">
+              {finalStartBusy ? <Loader2 className="ml-2 h-5 w-5 animate-spin" /> : <ClipboardCheck className="ml-2 h-5 w-5" />}
               بدء الامتحان {proctorConsent ? 'مع المراقبة الإلكترونية' : 'بدون مراقبة'} ({data.exam.durationMin} دقيقة)
             </Button>
           </CardContent>
@@ -1041,6 +1235,10 @@ export function ExamView() {
               ? `/api/program-exam/detail?examId=${data.exam.id}`
               : `/api/exam/detail?examId=${data.exam.id}`
             const fresh = await api<ExamData>(detailUrl)
+            const scope = fresh.exam.draftScope
+            if (!scope || !sameDraftScope(scope, data.exam.draftScope)) {
+              throw new Error('تغيّرت المحاولة. أعد فتح الامتحان لاستكمال المحاولة الحالية.')
+            }
             if (!Array.isArray(fresh.questions) || !fresh.questions.length) throw new Error('أسئلة الامتحان غير متاحة حاليًا')
             setCurrent(0)
             setData(fresh)
@@ -1073,6 +1271,9 @@ export function ExamView() {
         <div className="mt-2 flex flex-wrap gap-3 text-xs font-bold text-slate-500">
           <span className="flex items-center gap-1"><FileQuestion className="h-3.5 w-3.5" /> {data.exam.questionsCount ?? data.questions.length} أسئلة متنوعة</span>
           <span className="flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" /> حد النجاح: {data.exam.passScore}%</span>
+          {data.exam.attemptsUsed != null && data.exam.maxAttempts != null && (
+            <span>المحاولات المحتسبة {data.exam.attemptsUsed} من {data.exam.maxAttempts}</span>
+          )}
           {activeExamKind === 'final' && data.exam.durationMin ? (
             <span className="flex items-center gap-1"><Hourglass className="h-3.5 w-3.5" /> مدة الاختبار: {data.exam.durationMin} دقيقة</span>
           ) : (
@@ -1103,13 +1304,33 @@ export function ExamView() {
           </div>
         )}
 
-        {/* شريط المراقبة الإلكترونية النشطة */}
+        {/* شريط المراقبة الإلكترونية النشطة (مع معاينة الكاميرا المدمجة كي لا تغطي أزرار التنقل أو التسليم) */}
         {proctorEnabled && examStarted && !result && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 p-3">
-            <p className="flex items-center gap-1.5 text-[11px] font-black text-red-700">
-              <ShieldAlert className="h-3.5 w-3.5" /> المراقبة الإلكترونية مفعلة — {violationCount} مخالفة (خروج/تبديل نوافذ)
-            </p>
-            <span className="text-[10px] font-bold text-red-400">تبديل النوافذ يُسجل تلقائياً ويرفق بتقرير امتحانك</span>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="flex items-center gap-1.5 text-[11px] font-black text-red-700">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" /> المراقبة الإلكترونية مفعلة — {violationCount} مخالفة (خروج/تبديل نوافذ)
+              </p>
+              <span className="block text-[10px] font-bold text-red-400">تبديل النوافذ يُسجل تلقائياً ويرفق بتقرير امتحانك</span>
+            </div>
+            {proctorActive && (
+              <div className={`relative flex shrink-0 items-center overflow-hidden border-2 border-[#b22234]/60 shadow-sm ${proctorPipCollapsed ? 'rounded-full bg-white pr-0.5' : 'rounded-xl bg-black'}`}>
+                <video
+                  ref={proctorVideoRef}
+                  muted
+                  playsInline
+                  className={proctorPipCollapsed ? 'h-8 w-10 shrink-0 rounded-full object-cover [transform:scaleX(-1)]' : 'h-20 w-24 rounded-lg object-cover [transform:scaleX(-1)]'}
+                />
+                {proctorPipCollapsed ? (
+                  <button type="button" onClick={() => setProctorPipCollapsed(false)} aria-label="إظهار نافذة المراقبة" className="px-2 text-[10px] font-black text-[#b22234]">مراقبة</button>
+                ) : (
+                  <>
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[8px] font-black text-white">مراقبة إلكترونية</span>
+                    <button type="button" onClick={() => setProctorPipCollapsed(true)} aria-label="طي نافذة المراقبة" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[11px] font-black leading-none text-white">×</button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1127,13 +1348,28 @@ export function ExamView() {
             ? 'border-amber-200 bg-amber-50 text-amber-700'
             : 'border-emerald-200 bg-emerald-50 text-emerald-700'
         }`}>
-          {draftStatus === 'loading' ? 'جاري فحص المسودة السحابية السابقة...'
+          {difference ? 'يوجد اختلاف بين النسختين' : draftStatus === 'loading' ? 'جاري فحص المسودة السحابية السابقة...'
             : draftStatus === 'saving' ? 'جاري حفظ إجاباتك سحابياً...'
             : draftStatus === 'saved' ? `تم حفظ إجاباتك سحابياً${draftUpdatedAt ? ` — آخر حفظ ${new Date(draftUpdatedAt).toLocaleTimeString('ar')}` : ''}`
             : draftStatus === 'error' ? 'تعذر حفظ المسودة سحابياً مؤقتاً — لا تغلق الصفحة قبل عودة الاتصال'
             : 'سيتم حفظ إجاباتك تلقائياً بعد أول إجابة'}
         </div>
       </div>
+
+      {difference ? (
+        <section role="alert" className="mb-4 rounded-xl border border-amber-400 bg-amber-50 p-3 text-sm text-slate-900">
+          <p>{difference.local
+            ? 'المعروض آخر حفظ سحابي. على هذا الجهاز إجابات مختلفة لنفس المحاولة.'
+            : 'تغيّرت المسودة السحابية في نافذة أخرى. إجاباتك المعروضة لم تُحفظ.'}</p>
+          <p>الوقت مستمر. التسليم يعتمد الإجابات المعروضة. اختر النسخة قبل متابعة التعديل.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button disabled={submitting} className="min-h-11" onClick={() => chooseDraft(false)}>اعتماد النسخة السحابية</Button>
+            <Button disabled={submitting} className="min-h-11" onClick={() => chooseDraft(true)}>استخدام إجابات الجهاز وحفظها</Button>
+          </div>
+        </section>
+      ) : draftStatus === 'error' && (
+        <Button disabled={submitting} className="mb-3 min-h-11" onClick={() => setRetrySave(n => n + 1)}>إعادة محاولة الحفظ</Button>
+      )}
 
       {/* Progress */}
       <div className="mb-4">
@@ -1182,6 +1418,7 @@ export function ExamView() {
 
           {isObjective && q.options && (
             <RadioGroup
+              disabled={!!difference || submitting}
               value={mcqAnswers[q.id]?.toString() ?? ''}
               onValueChange={(v) => setMcqAnswers({ ...mcqAnswers, [q.id]: Number(v) })}
               className="gap-3"
@@ -1206,6 +1443,7 @@ export function ExamView() {
           {(q.type === 'SHORT' || q.type === 'ESSAY') && (
             <div>
               <Textarea
+                disabled={!!difference || submitting}
                 placeholder={
                   q.type === 'SHORT'
                     ? 'اكتب إجابتك التحليلية المركزة هنا... سيقوم المشرف الذكي بتصحيحها وفق الإجابة النموذجية من الكتب المقررة.'
@@ -1223,21 +1461,6 @@ export function ExamView() {
           )}
         </CardContent>
       </Card>
-
-      {/* نافذة كاميرا المراقبة (PIP) — قابلة للطي حتى لا تغطي أزرار التنقل؛ عنصر الفيديو نفسه يبقى متصلاً في الحالتين فالالتقاط يستمر */}
-      {proctorEnabled && proctorActive && !result && (
-        <div className={`fixed bottom-24 left-4 z-40 flex items-center overflow-hidden border-2 border-[#b22234]/60 shadow-2xl lg:bottom-8 ${proctorPipCollapsed ? 'rounded-full bg-white' : 'rounded-xl'}`}>
-          <video ref={proctorVideoRef} muted playsInline className={proctorPipCollapsed ? 'h-9 w-12 shrink-0 object-cover [transform:scaleX(-1)]' : 'h-28 w-20 object-cover sm:h-36 sm:w-28 [transform:scaleX(-1)]'} />
-          {proctorPipCollapsed ? (
-            <button type="button" onClick={() => setProctorPipCollapsed(false)} aria-label="إظهار نافذة المراقبة" className="px-2 text-[10px] font-black text-[#b22234]">مراقبة</button>
-          ) : (
-            <>
-              <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[8px] font-black text-white">مراقبة إلكترونية</span>
-              <button type="button" onClick={() => setProctorPipCollapsed(true)} aria-label="طي نافذة المراقبة" className="absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-[11px] font-black leading-none text-white">×</button>
-            </>
-          )}
-        </div>
-      )}
 
       {/* Nav */}
       <div className="mt-5 flex items-center justify-between gap-3">

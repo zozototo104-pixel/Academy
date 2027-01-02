@@ -1,0 +1,81 @@
+name: Campus director booking local browser and PostgreSQL
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  director-booking:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: booking_fixture
+          POSTGRES_PASSWORD: booking_fixture_only
+          POSTGRES_DB: academy_director_booking
+        ports:
+          - 55487:5432
+        options: >-
+          --health-cmd "pg_isready -U booking_fixture -d academy_director_booking"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CI: "true"
+      NO_COLOR: "1"
+      BROWSER: ${{ matrix.browser }}
+      CAMPUS_DIRECTOR_BOOKING_TEST_DB: postgresql://booking_fixture:booking_fixture_only@127.0.0.1:55487/academy_director_booking
+      DATABASE_URL: postgresql://booking_fixture:booking_fixture_only@127.0.0.1:55487/academy_director_booking
+      DIRECT_URL: postgresql://booking_fixture:booking_fixture_only@127.0.0.1:55487/academy_director_booking
+      NEXT_PUBLIC_APP_URL: http://127.0.0.1:3478
+      VERCEL_ENV: preview
+      AACT_CAMPUS_DIRECTOR_QA: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - name: Prepare the disposable booking database
+        run: |
+          bunx prisma generate
+          bunx prisma migrate deploy
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Require five booking boundary cases per browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p director-booking-evidence
+          slot1=$(date -u -d '+45 minutes' '+%Y-%m-%dT%H:%M:00.000Z')
+          slot2=$(date -u -d '+90 minutes' '+%Y-%m-%dT%H:%M:00.000Z')
+          slot3=$(date -u -d '+135 minutes' '+%Y-%m-%dT%H:%M:00.000Z')
+          export AACT_CAMPUS_DIRECTOR_QA_SLOTS=$(printf '["%s","%s","%s"]' "$slot1" "$slot2" "$slot3")
+          bunx next dev --turbopack --disable-source-maps --hostname 127.0.0.1 --port 3478 >director-booking-evidence/server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS "$NEXT_PUBLIC_APP_URL/api/deploy-info" >/dev/null
+          bunx playwright test --config=playwright.director-booking.config.ts --project="$BROWSER" --reporter=list --retries=0 2>&1 | tee director-booking-evidence/browser.log
+          grep -Eq '^[[:space:]]*5 passed([[:space:]]|$)' director-booking-evidence/browser.log
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' director-booking-evidence/browser.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: director-booking-local-evidence-${{ matrix.browser }}
+          path: director-booking-evidence

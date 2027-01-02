@@ -89,9 +89,11 @@ describe('agents tab — Pattern A table + detail (presentation only)', () => {
   })
 
   test('frozen surfaces: toolbar, fetch, actions and pager counts are unchanged', () => {
-    // 6 بعد تسعير يدوي عند صفر (إعادة قبول بالمبلغ) وزر قبول
-    // لاستئناف طلب اعتماد غير معتمد على فاتورته الحية (2026-12-08).
-    expect(count('setAppStatus')).toBe(6)
+    // Four UI call sites (including the existing revocation dialog), plus the
+    // confirmed wrapper. The manual amount retry stays inside its locked request.
+    expect(count('setAppStatus')).toBe(5)
+    expect(count('applyAppStatus')).toBe(3)
+    expect(adminView).toContain('await applyAppStatus(id, status, isCurrent, { ...(extra || {}), manualAmount })')
     expect(count('revokeApp')).toBe(2)
     expect(count('openAgentPreview')).toBe(4)
     expect(count('/api/admin/applications')).toBe(2)

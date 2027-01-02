@@ -35,15 +35,33 @@ test('guest and student use platform AI with public context, isolated actions an
     import assert from 'node:assert/strict'
     mock.module('next/server', () => ({ NextResponse:Response, NextRequest:Request }))
     let permission=null
-    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[]}:undefined,countCampus:async()=>null}))
+    mock.module("@/lib/campus-hub",()=>({deskProfile:async()=>permission?{voice:false,ai:false,faq:[],instructions:''}:{ai:true,voice:false,instructions:'PRIVATE_DESK_STYLE',faq:[{q:'كيف أختار التخصص المناسب إلي؟',a:'إرشاد معتمد'}]},countCampus:async()=>null}))
     mock.module('@/lib/campus-rate-limit', () => ({ campusRateLimitResponse: async () => null }))
-    mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission}))
-    let student = false
-    mock.module('@/lib/campus-context', () => ({readCampusContext: async () => student ?
-      {name:'PRIVATE_NAME',programs:[{id:'account',title:'Course',supervisor:'PRIVATE_SUPERVISOR'}],
+    mock.module('@/lib/campus-access',()=>({voicePermission:async()=>permission,accessUser:async()=>actor(),libraryAllowedForUser:async()=>true}))
+    let student = false, supervisorReads = 0
+    const actor=()=>student?{id:'owner',role:'STUDENT',status:'ACTIVE',email:'owner@example.invalid',emailVerifiedAt:new Date()}:null
+    const currentContext=()=>student ?
+      {name:'PRIVATE_NAME',role:'STUDENT',programs:[{id:'account',title:'Course',state:'active',study:true,supervisor:'PRIVATE_SUPERVISOR'}],
        cards:[{desk:'finance-scholarships',programId:'account',title:'PRIVATE_INVOICE',detail:'987 USD',label:'مراجعة الفاتورة',href:'/dashboard?tab=payments'}]}
-      : {name:null,programs:[],cards:[]}}))
-    let calls = 0, response = 'يمكنك متابعة الخطوات عبر مكتب القبول.'
+      : {name:null,role:'GUEST',programs:[],cards:[]}
+    mock.module('@/lib/auth',()=>({getSessionUserForStatus:async()=>actor(),getCurrentUser:async()=>actor()}))
+    mock.module('@/lib/supervisor-records',()=>({supervisorRecords:async(_req,q)=>{supervisorReads++;return {context:currentContext(),reply:{desk:q.desk,intent:'unknown',answer:'',actions:[]}}}}))
+    mock.module('@/lib/campus-minimal-binding',()=>({readCampusMinimalBinding:async(user,services)=>{
+      assert.ok(services.length>0)
+      return {context:currentContext(),binding:{actorId:user?.id??null,role:student?'STUDENT':'GUEST',publicProgramIds:[],
+        enrolled:student?[{programId:'account',enrollmentId:'e-account'}]:[],admissions:student?[{programId:'account',admissionId:'a-account'}]:[]},minimalBinding:true}}}))
+    mock.module('@/lib/campus-context', () => ({readCampusContext: async () => currentContext()}))
+    // The typed reader is the authoritative finance boundary; a mocked
+    // context card alone must not evade its owner/role guard.
+    mock.module('@/lib/campus-finance-facts',()=>({readCampusFinanceFacts:async()=>student
+      ? {status:'ok',scope:'account',truncated:false,invoices:[{invoiceNo:'PRIVATE_INVOICE',
+        programId:'account',purpose:'TUITION',paymentStatus:'UNPAID',
+        proofStatus:null,amountCents:98700,currency:'USD',refundStatus:null}]}
+      : {status:'not_accessible'}}))
+    mock.module('@/lib/campus-installment-facts',()=>({readCampusInstallmentFacts:async()=>student
+      ? {status:'ok',scope:'account',truncated:false,requests:[]}
+      : {status:'not_accessible'}}))
+    let calls = 0, understanding = 0, response = 'يمكنك متابعة الخطوات عبر مكتب القبول.'
     mock.module('@/lib/open-source-llm', () => ({localChatComplete: async opts => {
       assert.equal(opts.loopbackOnly,true)
       return ''
@@ -56,24 +74,46 @@ test('guest and student use platform AI with public context, isolated actions an
       buildPlatformAgentSystem: (role, data) => role + ' ' + data,
     }))
     mock.module('@/lib/text-ai', () => ({textAiComplete: async input => {
-      calls++
       assert.equal(input.confirmedFreeOnly,undefined)
+      assert.equal(input.storedFreeRankingOnly,undefined)
       assert.equal(input.purpose,"CHAT")
       assert.equal(input.taskLevel,"GENERAL")
       assert.equal(input.preserveDbSettingsConnectionError,true)
       for (const key of ["skipAutoSelection","preferredModels","preferredProviders","restrictToModels"]) assert.equal(input[key],undefined)
-      assert.match(input.history[0].text,/المناسب إلي|معنى فاتورتي/)
-      assert.ok(input.system.includes('ADMISSIONS OFFICIAL'))
-      assert.ok(!/PRIVATE|شو الخطوة|987 USD/.test(JSON.stringify(input)))
+      // Record/private values never reach either stage. The asker's
+      // own question/previous reach understanding verbatim (AI-first);
+      // admin desk instructions reach understanding only, never compose.
+      const payload=JSON.stringify({system:input.system,history:input.history}).replace(/nonce[^,}]+/g,'nonce').replace(/\\[\\[\\/?C[A-Za-z0-9]+:\\d+\\]\\]/g,'')
+      assert.doesNotMatch(payload,/PRIVATE_NAME|PRIVATE_SUPERVISOR|PRIVATE_INVOICE|إرشاد معتمد|987/)
+      if(input.system.includes('عقل فهم واحد')){
+        understanding++
+        const parsed=JSON.parse(input.history[0].text),q=parsed.question
+        if(q.includes('رقم هويتي'))return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:q,polarity:'unknown',owner:'unknown',confidence:0.95}]})
+        const d=(text,service)=>({index:1,text,polarity:'positive',owner:service==='finance.invoices'?'self':'public',service,confidence:0.95})
+        if(q==='شو معنى فاتورتي وكيف أسددها؟')
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:parsed.selectedProgrammePresent,previous:parsed.previous,decisions:[d('شو معنى فاتورتي','finance.invoices'),d('كيف أسددها','finance.invoices')]})
+        const service=q.includes('فاتورتي')?'finance.invoices':'admissions.application_help'
+        return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({selectedProgrammePresent:parsed.selectedProgrammePresent,previous:parsed.previous,decisions:[d(q,service)]})
+      }
+      calls++
+      assert.doesNotMatch(payload,/PRIVATE_DESK_STYLE/)
+      assert.match(input.history[0].text,/اختار التخصص|فاتورتي/)
       if (!response) throw Object.assign(Error('database unavailable'),{code:'P1001'})
-      return response
+      const frames=[...input.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
+      if(frames.length)return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+        text:response.startsWith('يمكنك')?response+' '+[...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join(' '):response}))})
+      const tokens=[...input.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0])
+      return response.startsWith('يمكنك') ? response+(tokens.length?' '+tokens.join(' '):'') : response
     }}))
     const {POST} = await import('./src/app/api/campus/talk/route')
     const ask = async question => (await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST', headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'admissions-officer',question,userId:'PRIVATE_OVERRIDE',previous:'شو الخطوة التالية؟'})
     }))).json()
-    assert.equal((await ask('كيف أختار التخصص المناسب إلي؟')).source,'ai')
+    const visitor=await ask('كيف أختار التخصص المناسب إلي؟')
+    assert.equal(visitor.source,'ai')
+    assert.ok(!visitor.answer.includes('شرح إضافي') && !visitor.answer.includes('من إدارة المكتب') && visitor.answer.includes(response))
+    assert.ok(!visitor.answer.includes('إرشاد معتمد'))
     const blocked = await POST(new Request('https://campus.invalid/api/campus/talk',{
       method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({desk:'reception',question:'كيف أسجل؟',voice:true,active:true})
@@ -90,16 +130,26 @@ test('guest and student use platform AI with public context, isolated actions an
     const q = 'شو معنى فاتورتي وكيف أسددها؟'
     const good = await ask(q)
     assert.equal(good.source,'ai')
-    assert.ok(good.answer.includes('987 USD'))
-    assert.equal(good.actions[0].href,'/dashboard?tab=payments')
+    assert.ok(good.answer.includes('987.00 USD') && good.answer.includes(response) && !good.answer.includes('شرح إضافي'))
+    assert.deepEqual(good.parts.map(x=>x.outcome),['answer','answer'])
+    // Programme-bound finance carries no account-level payments door.
+    assert.ok(![...good.actions,...good.parts.flatMap(x=>x.actions??[])].some(a=>a.href.includes('tab=payments')))
     for (response of ['ادفع 555 دولار','https://example.invalid','تم اعتماد منحتك','']) {
       const safe = await ask(q)
       assert.equal(safe.source,'records')
-      assert.ok(safe.answer.includes('987 USD'))
+      assert.match(safe.answer,/تعذّر/)
+      // Unsafe model prose never shows; the labelled official-record
+      // fallback may show the authorized fact, never as AI phrasing.
+      assert.doesNotMatch(safe.answer,/555|example\.invalid|تم اعتماد منحتك/)
+      assert.ok(safe.parts.every(x=>x.recordFallback))
       assert.deepEqual(safe.actions, good.actions)
     }
-    assert.equal((await ask('رقم هويتي 12345678')).source,'records')
-    assert.equal(calls,6)
+    response='يمكنك متابعة الخطوات عبر مكتب القبول.'
+    const protectedTurn=await ask('رقم هويتي 12345678')
+    assert.equal(protectedTurn.outcome,'clarify');assert.equal(protectedTurn.source,'records')
+    assert.doesNotMatch(protectedTurn.answer,/12345678/)
+    assert.equal(supervisorReads,12) // legacy only for ai=false voice turns, never AI turns
+    assert.ok(understanding>=7);assert.ok(calls>=6)
   `], { cwd: process.cwd(), stderr: 'pipe' })
   if (result.exitCode) throw new Error(result.stderr.toString())
   expect(result.exitCode).toBe(0)

@@ -6,6 +6,7 @@ export const PRIVATE_STORAGE_PREFIXES = [
   'admissions/',
   'payment-proofs/',
   'assignments/',
+  'supervision-private/',
   'theses/',
   // الرفع الفعلي للأطروحات يستعمل «thesis/» (لا «theses/») وتسجيلات
   // المناقشة «defense-recordings/» — غيابهما كان يخزّن ملفات الطلاب

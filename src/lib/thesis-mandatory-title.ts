@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from './thesis-enrollment-link'
 import type { Prisma } from '@prisma/client'
 import { thesisGate } from '@/lib/progression'
 import { enqueueOutbox } from '@/lib/outbox'
@@ -59,8 +60,8 @@ export async function decideMandatoryThesisTitle(tx: Prisma.TransactionClient, a
       await tx.thesisSubmission.findFirst({ where: { userId: scope.userId, admissionId: null }, select: { id: true } })) {
     return { error: 'لا يجوز فرض عنوان فوق طلب قائم أو بحث سابق؛ استخدم مسار المراجعة وتغيير العنوان', status: 409 } as const
   }
-  const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { id: true, status: true, certificateNo: true } })
-  if (enrollment?.status !== 'ACTIVE' || enrollment.certificateNo) return { error: 'التسجيل غير نشط', status: 409 } as const
+  const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { id: true, status: true, certificateNo: true, admissionId: true } })
+  if (enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, scope.admissionId) || enrollment.certificateNo) return { error: 'التسجيل غير نشط', status: 409 } as const
   const gate = await thesisGate(tx, { id: enrollment.id, userId: scope.userId, programId: scope.programId }, program, { forSubmission: true })
   if (!gate.open || !gate.required) {
     return { error: 'الإلزام متاح فقط لمسار بحث مطلوب أكاديميًا ومفتوح؛ لا يغير متطلبات التخرج', status: 409 } as const

@@ -1,3 +1,4 @@
+import { readyFixture } from '../ai/auto-ready-fixture'
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { Prisma, PrismaClient } from '@prisma/client'
 import { NextRequest } from 'next/server'
@@ -27,7 +28,7 @@ let injectThesisRelease: (() => void) | undefined
 let isolateScheduledThesisId: string | undefined
 let keyCounterFault: ((operation: 'upsert' | 'findUnique', window: string) => number | undefined) | undefined
 let injectPaidReservation: ((timing: 'beforeWrite' | 'afterCommit') => void) | undefined
-let injectSetting: ((operation: 'findMany' | 'upsert', keys: string[]) => void) | undefined
+let injectSetting: ((operation: 'findMany' | 'upsert' | 'updateMany' | 'executeRaw', keys: string[]) => void) | undefined
 const workerDb = new Proxy(db, {
   get(target, key) {
     if (key === '$transaction' && injectPaidReservation) return async (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => {
@@ -69,6 +70,13 @@ const workerDb = new Proxy(db, {
         return typeof value === 'function' ? value.bind(model) : value
       },
     })
+    if (key === '$executeRaw' && injectSetting) return (sql: TemplateStringsArray, ...values: unknown[]) => {
+      // An absent ranking row is written by the Setting CAS insert, not upsert.
+      if (sql.join('').includes('INSERT INTO "Setting"') && typeof values[0] === 'string' && values[0].startsWith('AI_AUTO_RANKING:')) {
+        injectSetting?.('executeRaw', [values[0]])
+      }
+      return target.$executeRaw(sql, ...values)
+    }
     if (key === 'setting' && injectSetting) return new Proxy(target.setting, {
       get(model, operation) {
         if (operation === 'findMany') return (args: Prisma.SettingFindManyArgs) => {
@@ -82,6 +90,11 @@ const workerDb = new Proxy(db, {
         if (operation === 'upsert') return (args: Prisma.SettingUpsertArgs) => {
           injectSetting?.('upsert', [String(args.where.key)])
           return model.upsert(args)
+        }
+        if (operation === 'updateMany') return (args: Prisma.SettingUpdateManyArgs) => {
+          const key = args.where?.key
+          injectSetting?.('updateMany', typeof key === 'string' ? [key] : [])
+          return model.updateMany(args)
         }
         const value = Reflect.get(model, operation, model)
         return typeof value === 'function' ? value.bind(model) : value
@@ -949,6 +962,8 @@ async function interruptAiSettingsRead(
     throw new Error('External network prohibited in this fixture')
   }, { preconnect: originalFetch.preconnect })
   runRealSettingsFailure = true
+  // The read checks freshness against its start time, so seed the verdict first.
+  const confirmed = readyFixture(counter?.key ?? 'fixture-key-not-a-real-credential')
   text_aiExports.__setTextAiSettingStoreForTests({
     async read(keys): Promise<Record<string, string>> {
       const fail = readFault === 'main' ? keys.includes('AI_TEXT_PROVIDER')
@@ -958,6 +973,9 @@ async function interruptAiSettingsRead(
         : keys.includes('AI_KEY_LIMIT:GEMINI')
       if (fail && !counter) { failedReads.push(keys); throw error }
       if (counter && keys.includes('AI_KEY_LIMIT:GEMINI')) return { 'AI_KEY_LIMIT:GEMINI': JSON.stringify({ rpm: 1, rpd: 5 }) }
+      if (keys.includes('AI_AUTO_READINESS:GEMINI:gemini-2.5-flash')) return {
+        'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': confirmed,
+      }
       if (!keys.includes('AI_TEXT_PROVIDER')) return {}
       if (readFault === 'custom') return {
         AI_CUSTOM_PROVIDERS: JSON.stringify([{ id: 'CUSTOM_TEST', name: 'Fixture', baseUrl: 'https://fixture.example.org/v1', enabled: true, selectedModel: 'fixture-model' }]),
@@ -969,6 +987,7 @@ async function interruptAiSettingsRead(
         GEMINI_API_KEY: counter?.key ?? 'fixture-key-not-a-real-credential',
         'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{
           provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: readFault === 'paidBudget' ? 'paid' : 'free', score: 100,
+          costEvidence: readFault === 'keyLimit' ? 'zero_price' : undefined,
         }]),
       }
       return {}
@@ -1081,6 +1100,7 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
       AI_AUTO_MODE_ENABLED: 'true',
       AI_PAID_USAGE_MODE: 'last_resort',
       GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-paid-key-not-a-real-credential'),
       'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
     }
     const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
@@ -1149,6 +1169,7 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
       AI_AUTO_MODE_ENABLED: 'true',
       AI_PAID_USAGE_MODE: 'last_resort',
       GEMINI_API_KEY: 'fixture-paid-key-not-a-real-credential',
+      'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-paid-key-not-a-real-credential'),
       'AI_AUTO_RANKING:ANALYSIS': JSON.stringify([{ provider: 'GEMINI', model: 'gemini-2.5-flash', costTier: 'paid', score: 100 }]),
     }
     const spend = () => db.setting.findMany({ where: { key: { startsWith: 'AI_PAID_SPEND:' } }, orderBy: { key: 'asc' } })
@@ -1210,17 +1231,22 @@ for (const stage of ['beforeWrite', 'afterCommit'] as const) {
   })
 }
 
-for (const stage of ['probes', 'stats', 'write'] as const) {
+for (const stage of ['probes', 'stats', 'write', 'write-existing'] as const) {
   pgTest('internal auto bootstrap connection error preserves and really resumes the thesis checkpoint: ' + stage, async () => {
     const thesis = await fixture('-auto-bootstrap-' + stage)
     const coverage = { fileVersion: 1, cursor: 1, blankPages: [], failures: [], synthesis: [], scientificGroups: [], questionGroups: [], reportGeneration: 'bootstrap-fixture' }
     await db.thesisSubmission.update({ where: { id: thesis.id }, data: { extractionCoverage: coverage } })
     await clearAiFixtureSettings()
     const originalFetch = globalThis.fetch
-    const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' ? 'P2024' : 'P1017' })
+    const error = Object.assign(new Error('isolated bootstrap connection failure'), { code: stage === 'write' || stage === 'write-existing' ? 'P2024' : 'P1017' })
     let faults = 0, discoveries = 0, completions = 0
     try {
-      for (const [key, value] of Object.entries({ AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential' })) {
+      for (const [key, value] of Object.entries({
+        AI_AUTO_MODE_ENABLED: 'true', GEMINI_API_KEY: 'fixture-key-not-a-real-credential',
+        'AI_AUTO_READINESS:GEMINI:gemini-2.5-flash': readyFixture('fixture-key-not-a-real-credential'),
+        // An existing but empty ranking still requires bootstrap, and exercises the CAS update path.
+        ...(stage === 'write-existing' ? { 'AI_AUTO_RANKING:CHAT': '[]' } : {}),
+      })) {
         await db.setting.upsert({ where: { key }, update: { value }, create: { key, value } })
       }
       runRealSettingsFailure = true
@@ -1232,14 +1258,14 @@ for (const stage of ['probes', 'stats', 'write'] as const) {
         }
         if (url.includes('/v1beta/models')) {
           discoveries++
-          return Response.json({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
+          return Response.json({ models: [{ pricing: { input: 0, output: 0 }, name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] })
         }
         throw new Error('External network prohibited in this fixture')
       }, { preconnect: originalFetch.preconnect })
       injectSetting = (operation, keys) => {
         const hit = stage === 'probes' ? operation === 'findMany' && keys.includes('AI_AUTO_CAPABILITY_PROBES:GEMINI')
           : stage === 'stats' ? operation === 'findMany' && keys.some(key => key.startsWith('AI_MODEL_STATS:'))
-          : operation === 'upsert' && keys.some(key => key.startsWith('AI_AUTO_RANKING:'))
+          : operation === (stage === 'write-existing' ? 'updateMany' : 'executeRaw') && keys.some(key => key.startsWith('AI_AUTO_RANKING:'))
         if (hit && faults++ === 0) throw error
       }
       // Empty ranking, configured provider, successful catalog discovery,
@@ -3405,7 +3431,7 @@ pgTest('continuous full student research journey through certificate issuance', 
   const { PATCH: tuitionDecision } = await import('@/app/api/admin/tuition-appeals/route')
   const { POST: installment } = await import('@/app/api/payments/installment/route')
   const { POST: progress } = await import('@/app/api/progress/route')
-  const { GET: unitExam } = await import('@/app/api/exam/detail/route')
+  const { GET: unitExam, POST: startUnitExam } = await import('@/app/api/exam/detail/route')
   const { POST: submitUnitExam } = await import('@/app/api/exam/submit/route')
   const { GET: readDraft, POST: saveDraft } = await import('@/app/api/exam-draft/route')
   const { POST: submitAssignment } = await import('@/app/api/assignments/route')
@@ -3606,7 +3632,11 @@ pgTest('continuous full student research journey through certificate issuance', 
       await check(await gradeAssignment(request({ submissionId: work.id, status: 'GRADED', score: 85, feedback: 'اكتملت الإجابة التطبيقية.' })), 'human grades submitted assignment')
       actor = learner
       const qid = quiz.questions[0].id
-      await check(await unitDetail(quiz.id), 'start unit exam')
+      const preview = await check(await unitDetail(quiz.id), 'preview unit exam')
+      expect(preview.questions).toEqual([])
+      expect(preview.exam.draftScope).toBeNull()
+      expect(await db.examAttempt.count({ where: { userId: learner.id, examId: quiz.id } })).toBe(0)
+      await check(await startUnitExam(request({ examId: quiz.id })), 'start unit exam')
       const firstAttempt = await db.examAttempt.findFirstOrThrow({ where: { userId: learner.id, examId: quiz.id, status: 'STARTED' } })
       const wrong = [{ questionId: qid, selectedOption: 1 }]
       const correct = [{ questionId: qid, selectedOption: 0 }]
@@ -3620,7 +3650,7 @@ pgTest('continuous full student research journey through certificate issuance', 
       expect(failed).toMatchObject({ attemptId: firstAttempt.id, passed: false, score: 0 })
       expect(JSON.stringify(failed.results)).not.toContain('correctAnswerText')
       await approve(failed.attemptId, 'UNIT_EXAM')
-      await check(await unitDetail(quiz.id), 'retry failed unit exam')
+      await check(await startUnitExam(request({ examId: quiz.id })), 'retry failed unit exam')
       const passed = await check(await submitUnitExam(request({ examId: quiz.id, answers: correct })), 'submit correct unit answers')
       expect(passed.passed).toBe(true)
       expect(passed.attemptId).not.toBe(failed.attemptId)

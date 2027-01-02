@@ -1,0 +1,87 @@
+name: Campus Gemini Live isolated subscription acceptance
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  campus-live-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: campus_live_fixture
+          POSTGRES_PASSWORD: campus_live_fixture_only
+          POSTGRES_DB: academy_campus_live_fixture
+        ports: ['55498:5432']
+        options: >-
+          --health-cmd "pg_isready -U campus_live_fixture -d academy_campus_live_fixture"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CAMPUS_LIVE_SUBSCRIPTION_REQUIRED: "1"
+      CAMPUS_LIVE_SUBSCRIPTION_TEST_DB: postgresql://campus_live_fixture:campus_live_fixture_only@127.0.0.1:55498/academy_campus_live_fixture
+      DATABASE_URL: postgresql://campus_live_fixture:campus_live_fixture_only@127.0.0.1:55498/academy_campus_live_fixture
+      DIRECT_URL: postgresql://campus_live_fixture:campus_live_fixture_only@127.0.0.1:55498/academy_campus_live_fixture
+      AI_AUTO_MODE_ENABLED: "false"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx prisma generate && bunx prisma migrate deploy
+      - name: Require real subscription, scope, attestation and lease checks without provider traffic
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun test --isolate --timeout 60000 tests/campus/campus-gemini-live-subscription.pg.test.ts 2>&1 | tee "$RUNNER_TEMP/campus-live-pg.log"
+          grep -Eq '^[[:space:]]*4 pass[[:space:]]*$' "$RUNNER_TEMP/campus-live-pg.log"
+          grep -Eq '^[[:space:]]*0 fail[[:space:]]*$' "$RUNNER_TEMP/campus-live-pg.log"
+          if grep -Eq '\(skip\)|^[[:space:]]*[1-9][0-9]* skip[[:space:]]*$' "$RUNNER_TEMP/campus-live-pg.log"; then exit 1; fi
+          bun test --isolate tests/campus/campus-gemini-live-session.test.ts tests/campus/campus-live-entitlement.test.ts tests/ai/gemini-live-key-rotation.test.ts
+  campus-live-choice-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    env:
+      CI: "true"
+      BROWSER: ${{ matrix.browser }}
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps "$BROWSER"
+      - name: Verify real browser controls with a synthetic entitlement and no microphone or provider traffic
+        shell: bash
+        run: |
+          set -euo pipefail
+          bunx playwright test --config=playwright.campus-live-choice.config.ts --project="$BROWSER" --retries=0 2>&1 | tee "$RUNNER_TEMP/campus-live-choice.log"
+          grep -Eq '^[[:space:]]*1 passed([[:space:]]|$)' "$RUNNER_TEMP/campus-live-choice.log"
+          if grep -Eq '[1-9][0-9]* (skipped|failed|flaky|did not run|interrupted)' "$RUNNER_TEMP/campus-live-choice.log"; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: campus-live-choice-${{ matrix.browser }}
+          path: |
+            test-results
+            ${{ runner.temp }}/campus-live-choice.log

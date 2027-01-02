@@ -167,3 +167,30 @@ pg('traditional program reads and completes a no-source unit', async () => {
   expect(ok.status).toBe(200)
   expect(await ok.json()).toMatchObject({ progress: 100, completedUnits: [ordinaryUnit], examsNotPassed: 1 })
 })
+
+pg('read-only progress projects the official unit exam state without starting or revealing another student attempt', async () => {
+  const examId = ordinaryUnit + '-exam'
+  const attempt = id('unit-display-attempt')
+  const other = id('other-unit-display-attempt')
+  const state = async () => {
+    const read = await get(ordinary)
+    expect(read.status).toBe(200)
+    return (await read.json()).units.find((row: { id:string }) => row.id === ordinaryUnit)
+  }
+  try {
+    await db.examAttempt.create({data:{id:other,examId,userId:teacher.id,status:'GRADED',score:100,passed:true}})
+    expect(await state()).toMatchObject({examListState:'UNCONFIRMED',bestScore:null})
+    await db.examAttempt.create({data:{id:attempt,examId,userId:student.id,status:'STARTED'}})
+    expect(await state()).toMatchObject({examListState:'STARTED',bestScore:null})
+    await db.examAttempt.update({where:{id:attempt},data:{status:'NEEDS_REVIEW'}})
+    expect(await state()).toMatchObject({examListState:'REVIEW'})
+    await db.examAttempt.update({where:{id:attempt},data:{status:'GRADED',score:100,passed:true}})
+    expect(await state()).toMatchObject({examListState:'PASSED',bestScore:100})
+    await db.exam.update({where:{id:examId},data:{status:'DRAFT'}})
+    expect(await state()).toMatchObject({examListState:'UNPUBLISHED'})
+    expect(await db.examAttempt.count({where:{examId}})).toBe(2)
+  } finally {
+    await db.examAttempt.deleteMany({where:{id:{in:[attempt,other]}}})
+    await db.exam.update({where:{id:examId},data:{status:'READY'}})
+  }
+})

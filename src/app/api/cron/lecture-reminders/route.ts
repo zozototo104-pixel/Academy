@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { redactDeep } from '@/lib/secret-crypto'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
-import { getProgramStudentIds } from '@/lib/lectures/manage'
+import { getLectureRecipientIds } from '@/lib/lectures/manage'
 import { reminderScanWindows, selectDueReminders, type ReminderKind } from '@/lib/lectures/reminders'
 import { dispatchOutboxBatch, MAX_EMAIL_ATTEMPTS } from '@/lib/outbox'
 import { isAactTestEmail } from '@/lib/prod-safety'
@@ -25,7 +25,7 @@ function reminderKey(sessionId: string, kind: ReminderKind, userId: string) {
 }
 
 async function eligibleRecipients(tx: Prisma.TransactionClient, programId: string, cohortId: string | null) {
-  const studentIds = await getProgramStudentIds(programId, cohortId, tx)
+  const studentIds = await getLectureRecipientIds(programId, cohortId, tx)
   const users = await tx.user.findMany({
     where: { id: { in: studentIds }, role: 'STUDENT', status: 'ACTIVE' },
     select: { id: true, email: true },

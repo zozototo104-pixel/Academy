@@ -127,51 +127,55 @@ export async function decideReopenAppeal(
   client: AnyClient,
   args: { appealId: string; actor: { id: string }; approve: boolean; note?: string | null },
 ): Promise<ReopenAppealResult> {
-  const store = (client as AnyClient)?.reopenAppeal
-  if (!store?.findUnique || !args.appealId?.trim() || !args.actor?.id?.trim()) return { ok: false, code: 'INVALID_INPUT' }
-  const actor = await client.user.findUnique({ where: { id: args.actor.id }, select: { role: true } }).catch(() => null)
-  if (actor?.role !== 'ADMIN') return { ok: false, code: 'FORBIDDEN' }
-  const appeal = await store.findUnique({ where: { id: args.appealId } }).catch(() => null)
-  if (!appeal) return { ok: false, code: 'APPEAL_NOT_FOUND' }
-  if (appeal.status !== 'PENDING') return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
-  if (args.approve) {
-    const context = await windowContextFor(client, appeal.userId, appeal.programId)
-    if (!context || !(await submissionWindowCheck(client, { ...context, semester: appeal.semester })).ok) {
-      return { ok: false, code: 'SEMESTER_CLOSED' }
+  return client.$transaction(async (tx:AnyClient):Promise<ReopenAppealResult>=>{
+    const store = (tx as AnyClient)?.reopenAppeal
+    if (!store?.findUnique || !args.appealId?.trim() || !args.actor?.id?.trim()) return { ok: false, code: 'INVALID_INPUT' }
+    const actor = await tx.user.findUnique({ where: { id: args.actor.id }, select: { role: true } })
+    if (actor?.role !== 'ADMIN') return { ok: false, code: 'FORBIDDEN' }
+    const appeal = await store.findUnique({ where: { id: args.appealId } })
+    if (!appeal) return { ok: false, code: 'APPEAL_NOT_FOUND' }
+    if (appeal.status !== 'PENDING') return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
+    if (args.approve) {
+      const context = await windowContextFor(tx, appeal.userId, appeal.programId)
+      if (!context || !(await submissionWindowCheck(tx, { ...context, semester: appeal.semester })).ok) {
+        return { ok: false, code: 'SEMESTER_CLOSED' }
+      }
     }
-  }
-  // تحديث مشروط بالحالة: جلسة أخرى حسمت أولًا ⟸ count=0 ونرفض بأمانة.
-  const updated = await store.updateMany({
-    where: { id: args.appealId, status: 'PENDING' },
-    data: {
-      status: args.approve ? 'APPROVED' : 'REJECTED',
-      decidedById: args.actor.id,
-      decidedAt: new Date(),
-      decisionNote: args.note ? String(args.note).slice(0, 1000) : null,
-    },
+    // تحديث مشروط بالحالة: جلسة أخرى حسمت أولًا ⟸ count=0 ونرفض بأمانة.
+    const updated = await store.updateMany({
+      where: { id: args.appealId, status: 'PENDING' },
+      data: {
+        status: args.approve ? 'APPROVED' : 'REJECTED',
+        decidedById: args.actor.id,
+        decidedAt: new Date(),
+        decisionNote: args.note ? String(args.note).slice(0, 1000) : null,
+      },
+    })
+    if (!updated || updated.count !== 1) return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
+    const decided = await store.findUnique({ where: { id: args.appealId } })
+    if(!decided)throw Error('REOPEN_APPEAL_DECISION_NOT_SAVED')
+    const [programRow, unitRow] = await Promise.all([
+      tx.program?.findUnique?.({ where: { id: appeal.programId }, select: { titleAr: true } }).catch(() => null),
+      appeal.unitId
+        ? tx.unit?.findUnique?.({ where: { id: appeal.unitId }, select: { title: true } }).catch(() => null)
+        : Promise.resolve(null),
+    ])
+    const progLabel = programRow?.titleAr ? ` (برنامج «${programRow.titleAr}»)` : ''
+    const unitLabel = unitRow?.title ? ` «${unitRow.title}»` : ''
+    const notice = await enqueueOutbox(tx, {
+      key: `reopen-appeal-decided:${args.appealId}:${args.approve ? 'APPROVED' : 'REJECTED'}`,
+      kind: 'REOPEN_APPEAL_DECIDED',
+      recipientUserId: appeal.userId,
+      title: args.approve ? 'قُبل التماس إعادة الفتح' : 'رُفض التماس إعادة الفتح',
+      body: args.approve
+        ? `${appeal.unitId == null
+            ? `قُبل التماس الفصل ${appeal.semester}${progLabel}: يمكنك تسليم الواجبات غير المرتبطة بوحدة ضمن فترة الفصل القائمة. الوحدات التي انتهت مدتها ما زالت مغلقة؛ يلزم تقديم التماس إعادة فتح مستقل لكل وحدة.`
+            : `قُبل التماس إعادة فتح الوحدة${unitLabel}${progLabel}: يمكنك تسليم واجبات هذه الوحدة وتقديم امتحانها ضمن فترة الفصل القائمة، مع مراعاة شروط المحاولات الأخرى.`}${args.note ? ` — ملاحظة الإدارة: ${String(args.note).slice(0, 300)}` : ''}`
+        : `رُفض التماس إعادة الفتح (${appeal.unitId == null ? `الفصل ${appeal.semester}` : `الوحدة${unitLabel || ` في الفصل ${appeal.semester}`}`}${progLabel})${args.note ? ` — السبب: ${String(args.note).slice(0, 300)}` : ''}.`,
+    })
+    if(!notice)throw Error('REOPEN_APPEAL_NOTICE_NOT_SAVED')
+    return { ok: true, appeal: decided || appeal }
   })
-  if (!updated || updated.count !== 1) return { ok: false, code: 'APPEAL_ALREADY_DECIDED' }
-  const decided = await store.findUnique({ where: { id: args.appealId } }).catch(() => null)
-  const [programRow, unitRow] = await Promise.all([
-    client.program?.findUnique?.({ where: { id: appeal.programId }, select: { titleAr: true } }).catch(() => null),
-    appeal.unitId
-      ? client.unit?.findUnique?.({ where: { id: appeal.unitId }, select: { title: true } }).catch(() => null)
-      : Promise.resolve(null),
-  ])
-  const progLabel = programRow?.titleAr ? ` (برنامج «${programRow.titleAr}»)` : ''
-  const unitLabel = unitRow?.title ? ` «${unitRow.title}»` : ''
-  await enqueueOutbox(client, {
-    key: `reopen-appeal-decided:${args.appealId}:${args.approve ? 'APPROVED' : 'REJECTED'}`,
-    kind: 'REOPEN_APPEAL_DECIDED',
-    recipientUserId: appeal.userId,
-    title: args.approve ? 'قُبل التماس إعادة الفتح' : 'رُفض التماس إعادة الفتح',
-    body: args.approve
-      ? `${appeal.unitId == null
-          ? `قُبل التماس الفصل ${appeal.semester}${progLabel}: يمكنك تسليم الواجبات غير المرتبطة بوحدة ضمن فترة الفصل القائمة. الوحدات التي انتهت مدتها ما زالت مغلقة؛ يلزم تقديم التماس إعادة فتح مستقل لكل وحدة.`
-          : `قُبل التماس إعادة فتح الوحدة${unitLabel}${progLabel}: يمكنك تسليم واجبات هذه الوحدة وتقديم امتحانها ضمن فترة الفصل القائمة، مع مراعاة شروط المحاولات الأخرى.`}${args.note ? ` — ملاحظة الإدارة: ${String(args.note).slice(0, 300)}` : ''}`
-      : `رُفض التماس إعادة الفتح (${appeal.unitId == null ? `الفصل ${appeal.semester}` : `الوحدة${unitLabel || ` في الفصل ${appeal.semester}`}`}${progLabel})${args.note ? ` — السبب: ${String(args.note).slice(0, 300)}` : ''}.`,
-  }).catch(() => {})
-  return { ok: true, appeal: decided || appeal }
 }
 
 // تصعيد الالتماسات المتأخرة: تنبيه إداري واحد موثّق لكل التماس تجاوز

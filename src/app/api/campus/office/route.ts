@@ -1,3 +1,4 @@
+import { campusMembership, meetingAllowed } from '@/lib/campus-membership'
 import { campusIce } from '@/lib/campus-ice'
 import { NextRequest, NextResponse } from 'next/server'
 import { randomUUID } from 'node:crypto'
@@ -11,21 +12,24 @@ import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { studentLectureAudience } from '@/lib/lectures/cohort-audience'
 import { getActiveLectureProgramIds } from '@/lib/lectures/access'
 import { isLecturesEnabled, isLecturesEnabledForProgram } from '@/lib/lectures/config'
-import { lectureOpen } from '@/lib/campus-lecture-gate'
+import { campusLectureWindow, lectureOpen } from '@/lib/campus-lecture-gate'
 import {
   bookingStatus,
   officeQueue,
   officeSlotMs,
+  OFFICE_RESPONSE_MARKER,
   privateMapParticipants,
   mayAccept,
   officePlace,
   places,
   validClip,
+  validOfficeRequestKey,
   visibleMode,
+  type OfficeDecisionAction,
   type Place,
 } from '@/lib/campus-office'
 
-const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization' }
+const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authorization', [OFFICE_RESPONSE_MARKER]: '1' }
 const send = (body: unknown, status = 200) => NextResponse.json(body, { status, headers })
 class Conflict extends Error {}
 function refuse(reason = 'تغيّرت صلاحيات المكتب. أعد فتحه.'): never {
@@ -34,6 +38,13 @@ function refuse(reason = 'تغيّرت صلاحيات المكتب. أعد فت�
 type Tx = Prisma.TransactionClient
 type Link = Pick<CampusOfficeLine, 'visitor' | 'host' | 'scope' | 'reference'>
 const identity = (l: Link) => digest(JSON.stringify([l.visitor, l.host, l.scope, l.reference]))
+const decisionRecordId = (
+  lineKey: string,
+  actorId: string,
+  action: OfficeDecisionAction,
+  appointmentIso: string,
+  requestKey: string,
+) => 'ofc_' + digest(JSON.stringify(['office-decision', lineKey, actorId, action, appointmentIso, requestKey])).slice(0, 32)
 const person = { id: true, name: true, role: true, status: true, emailVerifiedAt: true }
 const assigned = ['SUPERVISOR_ASSIGNED', 'THESIS', 'SCHEDULED', 'RESULT_APPROVED']
 const active = (l: Pick<CampusOfficeLine, 'expires' | 'state'>, now: Date) =>
@@ -85,6 +96,7 @@ async function targets(id: string, student: boolean) {
     select: { id: true, name: true },
   })
   for (const a of admins) if (a.id !== id) add(a.id, a.name, 'admin', apps[0]?.id || '', 'الإدارة')
+  const membership = student && apps.length ? await campusMembership(id) : null
   const seen = new Set<string>()
   for (const a of apps) {
     const key = a.programId || a.id
@@ -92,6 +104,7 @@ async function targets(id: string, student: boolean) {
     seen.add(key)
     const s = a.supervisor
     if (
+      a.programId && membership && (membership.current.includes(a.programId) || membership.waiting.includes(a.programId)) &&
       s?.role === 'SUPERVISOR' &&
       s.status === 'ACTIVE' &&
       assigned.includes(a.status) &&
@@ -103,9 +116,7 @@ async function targets(id: string, student: boolean) {
     const sessions = await db.lectureSession.findMany({
       where: {
         series: studentLectureAudience(id, await getActiveLectureProgramIds(id, false, true)),
-        status: { in: ['LIVE', 'SCHEDULED'] },
-        startsAt: { lte: new Date(Date.now() + 900000) },
-        endsAt: { gt: new Date() },
+        ...campusLectureWindow(new Date()),
       },
       select: {
         id: true,
@@ -145,6 +156,11 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
     other = host ? l.visitor : l.host
   if (!host && id !== l.visitor) refuse()
   const action = b.action
+  if (l.scope === 'advisor' && ['book','approve'].includes(action)) {
+    const app=await db.admissionApplication.findUnique({where:{id:l.reference},select:{programId:true}})
+    if (!await meetingAllowed({userId:l.visitor,programId:app?.programId ?? null,supervisorId:l.host}))
+      refuse('اللقاء يتطلب برنامجًا جاريًا مع المشرف المعيّن.')
+  }
   if (['call', 'answer', 'signal'].includes(action)) {
     const visitor = await db.user.findUnique({ where: { id: l.visitor }, select: { role: true } })
     if (visitor?.role === 'STUDENT' && !(await entitlement(l.visitor, 'voice')).enabled)
@@ -196,9 +212,29 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
     )
     const reset = { token: null, offer: null, answer: null }
     const update = (data: Prisma.CampusOfficeLineUpdateInput) =>
-      tx.campusOfficeLine.update({ where, data: { ...data, changed: now } })
+      // The host lock serializes office mutations. Make the token strictly monotonic even
+      // when two mutations occur in the same millisecond or an instance clock regresses.
+      tx.campusOfficeLine.update({ where, data: { ...data, changed: new Date(Math.max(+now, +row.changed + 1)) } })
     const ping = (text: string) => notify(tx, other, text)
     const lease = new Date(+now + 60000)
+    // A booking transition and its supervision record must succeed together.
+    async function recordMeeting(label:string,appointment:Date,recordId?:string){
+      if(l.scope!=='advisor')return
+      await tx.supervisorChannelMessage.create({data:{
+        ...(recordId?{id:recordId}:{}),
+        admissionId:l.reference,studentId:l.visitor,supervisorId:l.host,senderId:id,senderRole:role,
+        scope:'SUPERVISION',audience:'HUMAN',mode:'TEXT',
+        content:label+' · '+appointment.toLocaleString('ar',{timeZone:'Asia/Gaza',dateStyle:'medium',timeStyle:'short'})+' بتوقيت غزة',
+      }})
+    }
+    if (['approve','cancelBooking'].includes(action) && row.appointment?.toISOString()!==b.time)
+      refuse('تغيّر الموعد. راجع الوقت الحالي قبل اتخاذ القرار.')
+    // A re-request at the same ISO time is a new state, not the appointment that was confirmed in
+    // the earlier UI. New receipt-bearing advisor decisions bind to the version the actor saw.
+    // Legacy clients without request keys retain their existing contract.
+    if (l.scope === 'advisor' && ['approve', 'cancelBooking'].includes(action) && b.requestKey !== undefined &&
+        (!validOfficeRequestKey(b.requestKey) || row.changed.toISOString() !== b.expectedChanged))
+      refuse('تغيّر سجل الموعد أو انتهت صلاحية القرار. أعد مراجعة الطلب الحالي قبل اتخاذ القرار.')
     if (action === 'message') {
       const content = String(b.text || '').trim(),
         clip = String(b.clip || '')
@@ -225,6 +261,10 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       await ping('وصلتك رسالة بشرية جديدة في المكتب.')
     } else if (action === 'book' && !host && l.scope !== 'lecturer') {
       const appointment = new Date(b.time)
+      if (row.booking==='requested' && row.appointment && row.appointment>now) {
+        if(+appointment===+row.appointment)return
+        refuse('لديك طلب موعد بانتظار التأكيد. ألغِه قبل طلب موعد آخر.')
+      }
       if (
         !Number.isFinite(+appointment) ||
         +appointment < +now + 60000 ||
@@ -233,6 +273,7 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
       )
         refuse('اختر موعدًا مستقبليًا خلال ٩٠ يومًا وألغِ الموعد السابق أولًا.')
       await update({ appointment, booking: 'requested' })
+      await recordMeeting('طلب موعد إشراف بانتظار التأكيد',appointment)
       await ping('طلب موعد جديد بانتظار قرارك.')
     } else if (
       action === 'approve' &&
@@ -252,12 +293,21 @@ async function apply(id: string, role: string, l: Link, b: Record<string, string
         },
       })
       if (conflict) refuse('الموعد يتداخل مع لقاء مؤكد.')
+      const recId = validOfficeRequestKey(b.requestKey)
+        ? decisionRecordId(key, id, 'approve', row.appointment.toISOString(), b.requestKey)
+        : undefined
       await update({ booking: 'confirmed' })
+      await recordMeeting('تأكيد موعد الإشراف',row.appointment,recId)
       await ping(
         'تأكد موعدك. اطرق الباب خلال الـ١٥ دقيقة المخصصة لك لتأخذ أولوية الدور، ثم انتظر موافقة صاحب المكتب.',
       )
     } else if (action === 'cancelBooking' && row.booking && bookingStatus(row, now) !== 'expired') {
+      const recId =
+        row.appointment && validOfficeRequestKey(b.requestKey)
+          ? decisionRecordId(key, id, 'cancelBooking', row.appointment.toISOString(), b.requestKey)
+          : undefined
       await update({ appointment: null, booking: null })
+      if(row.appointment)await recordMeeting('إلغاء موعد الإشراف',row.appointment,recId)
       await ping('أُلغي موعد المكتب.')
     } else if (action === 'knock' && !host && state === 'idle') {
       if (['offline', 'quiet'].includes(mode) || others.some((w) => w.visitor === id))
@@ -494,8 +544,7 @@ export async function POST(req: NextRequest) {
       const sessions = await db.lectureSession.findMany({
         where: {
           id: { in: incoming.filter((r) => r.scope === 'lecturer').map((r) => r.reference) },
-          endsAt: { gt: now },
-          status: { in: ['SCHEDULED', 'LIVE'] },
+          ...campusLectureWindow(now),
         },
         select: { id: true, lecturerId: true, title: true, series: { select: { supervisorId: true } } },
       })
@@ -603,12 +652,42 @@ export async function POST(req: NextRequest) {
         }
       }
       const sdp = host ? row?.offer : row?.answer
+      let verifiedDecision: { key: string; action: OfficeDecisionAction; time: string; recordId: string } | null = null
+      if (
+        selected.scope === 'advisor' &&
+        validOfficeRequestKey(b.verifyKey) &&
+        (b.verifyAction === 'approve' || b.verifyAction === 'cancelBooking') &&
+        typeof b.verifyTime === 'string' &&
+        b.verifyTime.length <= 64
+      ) {
+        const expectedId = decisionRecordId(key, id, b.verifyAction, b.verifyTime, b.verifyKey)
+        const found = await db.supervisorChannelMessage.findFirst({
+          where: {
+            id: expectedId,
+            admissionId: selected.reference,
+            studentId: selected.visitor,
+            supervisorId: selected.host,
+            senderId: id,
+            scope: 'SUPERVISION',
+          },
+          select: { id: true },
+        })
+        if (found) {
+          verifiedDecision = {
+            key: b.verifyKey,
+            action: b.verifyAction,
+            time: b.verifyTime,
+            recordId: found.id,
+          }
+        }
+      }
       detail = {
         id: key,
         token: live ? row?.token : null,
         description: call && sdp ? { type: host ? 'offer' : 'answer', sdp } : undefined,
         ice: call ? await campusIce(digest(id)) : undefined,
         posts: await history(selected, id),
+        verifiedDecision,
       }
     }
     return send({ me: id, staff, mode: status.mode, cards, counts: map, detail })

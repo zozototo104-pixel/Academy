@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
-import { cohortRefundBlockedUsers, eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions, readLegacyStudyChoiceAdmissions } from '@/lib/learning-waiting-registration'
+import { eligibleAiSelfStudyAdmissions, eligibleWaitingAdmissions, readBlockedLegacyStudyChoiceAdmissions, readLegacyStudyChoiceAdmissions, readPrePlanHumanAdmissions } from '@/lib/learning-waiting-registration'
 import { approvedTeachingMode } from '@/lib/learning-plan-policy'
 import { STUDENT_STUDY_MODES } from '@/lib/study-mode-choice'
+import { cohortRefundBlockedPrograms } from '@/lib/learning-cohort-refund-claims'
 import { LEARNING_WAITING_REQUEST_SOURCE } from '@/lib/learning-waiting-request-types'
 
 export const dynamic = 'force-dynamic'
@@ -14,7 +15,7 @@ export async function GET() {
   try {
     const actor = await requireUser()
     if (actor.role !== 'STUDENT') return NextResponse.json({ error: 'غير مصرح' }, { status: 403 })
-    const [members, allEnrollments, waitingRequestHistory] = await Promise.all([
+    const [members, allEnrollments, waitingRequestHistory, refundBlockedProgramIds] = await Promise.all([
       db.learningCohortMember.findMany({
         where: { releasedAt: null, enrollment: { userId: actor.id }, cohort: { status: { not: 'CANCELLED' } } },
         select: {
@@ -67,6 +68,7 @@ export async function GET() {
         ORDER BY a."createdAt" DESC, a.id DESC
         LIMIT 30
       `,
+      cohortRefundBlockedPrograms(db, actor.id),
     ])
     // A recovered WAITING enrollment is not an active enrollment: it must not
     // hide its own pre-plan waiting row, nor appear in the active cohort list.
@@ -133,37 +135,7 @@ export async function GET() {
 
     // Also include explicit HUMAN_LECTURER admissions awaiting program preparation
     // (no LearningWaitingRegistration row yet because no plan/cohort exists yet).
-    const prePlanHumanApps = await db.admissionApplication.findMany({
-      where: {
-        userId: actor.id,
-        studyModeChoice: STUDENT_STUDY_MODES.HUMAN_LECTURER,
-        status: { in: ['AWAITING_FEE', 'UNDER_REVIEW', 'DOCUMENTS_NEED_REPLACEMENT', 'AWAITING_TUITION'] },
-        programId: { not: null },
-        learningWaitingRegistration: null,
-      },
-      select: {
-        id: true,
-        programId: true,
-        program: true,
-        status: true,
-        studyModeChoice: true,
-        programRef: {
-          select: {
-            titleAr: true,
-            active: true,
-            learningPlan: {
-              select: {
-                status: true,
-                teachingMode: true,
-                deferredEnrollmentEnabled: true,
-                supervisor: { select: { role: true, status: true } },
-              },
-            },
-          },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    })
+    const prePlanHumanApps = await readPrePlanHumanAdmissions(db, actor.id)
     const activePrePlan = prePlanHumanApps.filter(
       (a): a is typeof a & { programId: string } =>
         Boolean(a.programId && !waitingAdmissionIds.has(a.id) && !enrolledProgramIds.has(a.programId)),
@@ -199,7 +171,6 @@ export async function GET() {
     // - Switched-to-AI admissions awaiting activation use eligibleAiSelfStudyAdmissions (never enters waitlist/launch)
     const eligibleIds = new Set<string>()
     const aiEligibleIds = new Set<string>()
-    const refundBlockedProgramIds = new Set<string>()
     const humanWaitingItems = [
       ...ownWaiting.map((w) => ({ admissionId: w.admissionId, userId: actor.id, programId: w.programId })),
       ...activePrePlan.map((a) => ({ admissionId: a.id, userId: actor.id, programId: a.programId })),
@@ -209,14 +180,12 @@ export async function GET() {
     for (const pid of programIds) {
       const scopedHuman = humanWaitingItems.filter((w) => w.programId === pid)
       const scopedAi = aiPendingItems.filter((w) => w.programId === pid)
-      const [eligibleHuman, eligibleAi, blocked] = await Promise.all([
+      const [eligibleHuman, eligibleAi] = await Promise.all([
         scopedHuman.length ? eligibleWaitingAdmissions(db, pid, scopedHuman) : new Map(),
         scopedAi.length ? eligibleAiSelfStudyAdmissions(db, pid, scopedAi) : new Map(),
-        cohortRefundBlockedUsers(db, pid, [actor.id]),
       ])
       for (const admissionId of eligibleHuman.keys()) eligibleIds.add(admissionId)
       for (const admissionId of eligibleAi.keys()) aiEligibleIds.add(admissionId)
-      if (blocked.has(actor.id)) refundBlockedProgramIds.add(pid)
     }
 
     const reservations = ownWaiting.map((w) => {
@@ -326,16 +295,24 @@ export async function GET() {
     const clarificationReservations = clarificationApps
       .filter((a): a is typeof a & { programId: string } => Boolean(a.programId && !enrolledProgramIds.has(a.programId)))
       .map((a) => ({
-        financiallyEligible: false, activatedAt: null, teachingMode: null,
+        activatedAt: null, teachingMode: null,
         enrollmentId: 'clarification:' + a.id, admissionId: a.id, studyModeChoice: null,
-        canSwitchToAiSelfStudy: false, canResumeAiActivation: false, refundBlocked: false,
+        canSwitchToAiSelfStudy: false, canResumeAiActivation: false, refundBlocked: refundBlockedProgramIds.has(a.programId),
         programId: a.programId, programTitle: a.programRef?.titleAr || a.program,
         title: 'بانتظار تحديد نمط الدراسة', status: 'WAITING_CLARIFICATION',
         scheduledStartAt: null, waiting: true,
       }))
     const legacyStudyChoices = await readLegacyStudyChoiceAdmissions(db, actor.id)
+    // This is informational only: a blocked candidate is not an eligible
+    // choice. Reuse the official candidate predicate without altering the
+    // locked write-time eligibility reader.
+    const clarificationIds = new Set(clarificationReservations.map(a=>a.admissionId))
+    const existingEnrollmentPrograms = new Set(allEnrollments.map(e=>e.programId))
+    const blockedLegacyStudyChoices=(await readBlockedLegacyStudyChoiceAdmissions(
+      db,actor.id,refundBlockedProgramIds,existingEnrollmentPrograms,
+    )).filter(a=>!clarificationIds.has(a.id))
     return NextResponse.json(
-      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations, ...clarificationReservations], legacyStudyChoices, waitingRequestHistory },
+      { cohorts: [...cohorts, ...reservations, ...prePlanReservations, ...switchedPendingReservations, ...clarificationReservations], legacyStudyChoices, blockedLegacyStudyChoices, waitingRequestHistory },
       { headers: { 'Cache-Control': 'private, no-store' } },
     )
   } catch (error) {

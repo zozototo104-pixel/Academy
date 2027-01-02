@@ -1,3 +1,4 @@
+import { researchEnrollmentLinkConflict } from '@/lib/thesis-enrollment-link'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireSupervisor } from '@/lib/supervisor-scope'
@@ -29,10 +30,10 @@ export async function GET(req: NextRequest) {
     })
     if (!admission?.userId || !admission.programId) return NextResponse.json({ error: 'التسجيل غير متاح ضمن صلاحياتك' }, { status: 404 })
     const where = { admissionId: admission.id, userId: admission.userId, programId: admission.programId }
-    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: admission.userId, programId: admission.programId } }, select: { id: true, status: true, certificateNo: true } })
+    const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: admission.userId, programId: admission.programId } }, select: { id: true, status: true, certificateNo: true, admissionId: true } })
     const researchRequired = enrollment ? graduationResearchRequirement(await readEnrollmentSnapshot(db, enrollment.id)) : null
     const registrations = await db.admissionApplication.count({ where: { userId: admission.userId, programId: admission.programId, status: { not: 'REJECTED' } } })
-    const canInitiateResearch = registrations === 1 && researchRequired === true && enrollment?.status === 'ACTIVE' && !enrollment.certificateNo && activeStatuses.includes(admission.status)
+    const canInitiateResearch = registrations === 1 && researchRequired === true && enrollment?.status === 'ACTIVE' && !researchEnrollmentLinkConflict(enrollment, admission.id) && !enrollment.certificateNo && activeStatuses.includes(admission.status)
     const [suggestions, requests, thesis, legacyTitle, legacyThesis] = await Promise.all([
       db.thesisTitleSuggestion.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 }),
       db.thesisTopicRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 }),
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
       canApproveUploadedChange: canInitiateResearch && Boolean(thesis && requests[0]?.changeFromThesisId && matchesUploadedTitleChange(thesis, requests[0])),
       offerScope: canInitiateResearch ? thesisTitleOfferScope(thesis) : null,
       canAssignMandatory: canInitiateResearch && actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && !thesis && !legacyTitle && !legacyThesis && !['PENDING', 'APPROVED'].includes(requests[0]?.status || ''),
-      canRevokeMandatory: registrations === 1 && enrollment?.status === 'ACTIVE' && !enrollment.certificateNo && actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && isMandatoryThesisTitle(requests[0]) && !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''),
+      canRevokeMandatory: registrations === 1 && enrollment?.status === 'ACTIVE' && !researchEnrollmentLinkConflict(enrollment, admission.id) && !enrollment.certificateNo && actor.role === 'ADMIN' && activeStatuses.includes(admission.status) && isMandatoryThesisTitle(requests[0]) && !['SCHEDULED', 'RESULT_APPROVED'].includes(thesis?.status || ''),
     })
   } catch (error) {
     if (error instanceof Error && error.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإشراف مطلوبة' }, { status: 403 })
@@ -90,9 +91,10 @@ export async function POST(req: NextRequest) {
       const flow = getServiceFlow(admission.programRef.slug)
       if (flow ? !flow.isStudyProgram : admission.programRef.category === 'SERVICE') return { error: 'هذا التسجيل ليس برنامجًا دراسيًا', status: 409 } as const
       if (!(action === 'SET_DELEGATION' && body.enabled === false)) {
-        const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { id: true, status: true, certificateNo: true } })
+        await tx.$queryRaw`SELECT id FROM "Enrollment" WHERE "userId" = ${scope.userId} AND "programId" = ${scope.programId} FOR UPDATE`
+        const enrollment = await tx.enrollment.findUnique({ where: { userId_programId: { userId: scope.userId, programId: scope.programId } }, select: { id: true, status: true, certificateNo: true, admissionId: true } })
         const count = await tx.admissionApplication.count({ where: { userId: scope.userId, programId: scope.programId, status: { not: 'REJECTED' } } })
-        if (count !== 1 || enrollment?.status !== 'ACTIVE' || enrollment.certificateNo || !activeStatuses.includes(admission.status)) return { error: 'التسجيل غير نشط أو ملتبس', status: 409 } as const
+        if (count !== 1 || enrollment?.status !== 'ACTIVE' || researchEnrollmentLinkConflict(enrollment, admissionId) || enrollment.certificateNo || !activeStatuses.includes(admission.status)) return { error: 'التسجيل غير نشط أو ملتبس', status: 409 } as const
         // New research actions require positively verified frozen rules.
         // Unknown rules and verified exemptions must both fail closed.
         // Withdrawal/revocation remain available for historical correction.

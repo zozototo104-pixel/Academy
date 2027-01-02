@@ -13,13 +13,14 @@ type Invoice = Pick<Payment, 'id' | 'agentId' | 'purpose' | 'status' | 'userId' 
 // predicate can authorize it. Never fall through to generic email matching.
 export async function checkTrainerCheckout(
   payment: Invoice, user: Parameters<typeof trainerPaymentWhere>[0], privileged: boolean,
+  client: Pick<Prisma.TransactionClient, 'payment'> = db,
 ) {
   const agent = payment.agent
   if (agent?.kind !== TRAINER_APPLICATION.kind || agent.accreditationType !== TRAINER_APPLICATION.accreditationType ||
       !TRAINER_FEE_PURPOSES.some(purpose => purpose === payment.purpose)) return null
 
   const scope: Prisma.PaymentWhereInput = privileged ? {} : trainerPaymentWhere(user, payment.agentId || undefined)
-  if (!payment.agentId || (!privileged && !await db.payment.findFirst({
+  if (!payment.agentId || (!privileged && !await client.payment.findFirst({
     where: { id: payment.id, AND: [scope] }, select: { id: true },
   }))) {
     return { ok: false, status: 403, error: 'هذه الفاتورة غير مرتبطة بحسابك' } as const

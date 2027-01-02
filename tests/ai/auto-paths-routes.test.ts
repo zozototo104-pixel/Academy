@@ -22,7 +22,7 @@ describe('verifier never equals generator under auto (step 7b)', () => {
   test('resolveAutoCandidates drops the generator provider even when ranked first', () => {
     const result = resolveAutoCandidates({
       autoMode: true,
-      ranking: [GENERATOR, { provider: 'GROQ', model: 'llama-3.3-70b' }],
+      ranking: [GENERATOR, { provider: 'GROQ', model: 'llama-3.3-70b', costTier: 'free' }],
       purpose: 'REVIEW',
       excludeProviders: ['GEMINI'],
       excludeModelFamilies: ['gemini'],
@@ -38,7 +38,7 @@ describe('verifier never equals generator under auto (step 7b)', () => {
       autoMode: true,
       ranking: [
         { provider: 'OPENAI', model: 'gemini-3.8-flash' },
-        { provider: 'GROQ', model: 'llama-3.3-70b' },
+        { provider: 'GROQ', model: 'llama-3.3-70b', costTier: 'free' },
       ],
       purpose: 'REVIEW',
       excludeProviders: ['GEMINI'],
@@ -72,7 +72,7 @@ describe('verifier never equals generator under auto (step 7b)', () => {
       autoMode: true,
       ranking: [
         { provider: 'ALBORIHI', model: 'claude-sonnet-5' },
-        { provider: 'GROQ', model: 'llama-3.3-70b' },
+        { provider: 'GROQ', model: 'llama-3.3-70b', costTier: 'free' },
       ],
       purpose: 'REVIEW',
       excludeProviders: ['ALBORIHI'],

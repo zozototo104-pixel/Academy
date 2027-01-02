@@ -5,13 +5,49 @@ import { audit } from '@/lib/notify'
 import { notify } from '@/lib/notify'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
+import { parseAppealFinalScore } from '@/lib/appeal-final-score'
 
 // ===== 12.2 لوحة الاعتراضات — مراجعة يدوية من المشرف البشري/الإدارة =====
 
 // GET /api/admin/appeals — كل الاعتراضات (المعلقة أولاً) مع تفاصيل الإجابات والتقييمات
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     await requireAdmin()
+    // قراءة مفردة بالمعرّف لمصالحة فقد الرد بعد الحسم: القائمة أدناه
+    // مقصوصة عند 60 والوحدات فيها PENDING فقط، فلا تثبت نتيجة قرار.
+    // kind إلزامي وصارم (UNIT/PROGRAM): بحث في جدول واحد فقط بلا
+    // رجوع للآخر، فلا يلتبس معرّف موجود في الجدولين. محاولة بلا
+    // اعتراض (appealStatus ليست PENDING/REVIEWED) لا تُكشف أصلاً.
+    // الرد حدّي: الحالة والدرجة والرد فقط، وno-store دائماً.
+    if (req.nextUrl.searchParams.has('attemptId')) {
+      const attemptId = req.nextUrl.searchParams.get('attemptId')?.trim()
+      const kind = req.nextUrl.searchParams.get('kind')
+      const noStore = { 'Cache-Control': 'no-store' }
+      if (!attemptId || attemptId.length > 200 || req.nextUrl.searchParams.getAll('attemptId').length !== 1 || req.nextUrl.searchParams.getAll('kind').length !== 1 || (kind !== 'UNIT' && kind !== 'PROGRAM')) {
+        return NextResponse.json({ error: 'نوع الاعتراض ومعرّفه مطلوبان' }, { status: 400, headers: noStore })
+      }
+      if (kind === 'PROGRAM') {
+        const a = await db.programExamAttempt.findUnique({
+          where: { id: attemptId },
+          select: { id: true, appealStatus: true, finalScore: true, appealResponse: true },
+        })
+        if (!a || (a.appealStatus !== 'PENDING' && a.appealStatus !== 'REVIEWED')) {
+          return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404, headers: noStore })
+        }
+        return NextResponse.json({ appeal: { kind: 'PROGRAM', ...a } }, { headers: noStore })
+      }
+      const u = await db.examAttempt.findUnique({
+        where: { id: attemptId },
+        select: { id: true, appealStatus: true, score: true, appealResponse: true },
+      })
+      if (!u || (u.appealStatus !== 'PENDING' && u.appealStatus !== 'REVIEWED')) {
+        return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404, headers: noStore })
+      }
+      return NextResponse.json(
+        { appeal: { kind: 'UNIT', id: u.id, appealStatus: u.appealStatus, finalScore: u.score, appealResponse: u.appealResponse } },
+        { headers: noStore }
+      )
+    }
     const attempts = await db.programExamAttempt.findMany({
       where: { appealStatus: { in: ['PENDING', 'REVIEWED'] } },
       orderBy: { appealedAt: 'desc' },
@@ -137,33 +173,42 @@ export async function GET() {
 export async function PATCH(req: NextRequest) {
   try {
     const admin = await requireAdmin()
-    const { attemptId, finalScore, response } = await req.json()
-    if (!attemptId || finalScore == null) {
+    const { attemptId, finalScore, response, kind } = await req.json()
+    if (typeof attemptId !== 'string' || !attemptId.trim() || attemptId.length > 200 || finalScore == null) {
       return NextResponse.json({ error: 'الدرجة النهائية والرد مطلوبان' }, { status: 400 })
     }
+    // kind من القائمة الرسمية يحسم الجدول فلا يلتبس معرّف موجود في
+    // الجدولين؛ غيابه توافق قديم فقط، والالتباس عندها يُرفض بلا كتابة.
+    if (kind !== undefined && kind !== 'UNIT' && kind !== 'PROGRAM') {
+      return NextResponse.json({ error: 'نوع الاعتراض غير صالح' }, { status: 400 })
+    }
+    const numericFinalScore = parseAppealFinalScore(finalScore)
+    if (numericFinalScore === null) return NextResponse.json({ error: 'الدرجة النهائية غير صالحة' }, { status: 400 })
 
-    const attempt = await db.programExamAttempt.findUnique({
+    const attempt = kind === 'UNIT' ? null : await db.programExamAttempt.findUnique({
       where: { id: attemptId },
       include: { exam: { select: { title: true, passScore: true, programId: true } } },
     })
+    const unitAttempt = kind === 'PROGRAM' ? null : await db.examAttempt.findUnique({
+      where: { id: attemptId },
+      include: { exam: { select: { title: true, passScore: true, unit: { select: { programId: true } } } } },
+    })
+    if (attempt && unitAttempt) {
+      return NextResponse.json({ error: 'معرّف الاعتراض ملتبس بين نوعين؛ حدّد النوع', code: 'APPEAL_KIND_AMBIGUOUS' }, { status: 409 })
+    }
     if (!attempt) {
-      // ليست محاولة امتحان فصلي: جرّب التماس وحدة (يظهر في قائمة GET
-      // أعلاه) واحسمه بنفس الانضباط — درجة نهائية على score (لا يوجد
-      // finalScore لمحاولات الوحدات) وكتابة مشروطة بالحالة المعلّقة.
-      const unitAttempt = await db.examAttempt.findUnique({
-        where: { id: attemptId },
-        include: { exam: { select: { title: true, passScore: true, unit: { select: { programId: true } } } } },
-      })
+      // التماس وحدة (يظهر في قائمة GET أعلاه) يُحسم بنفس الانضباط —
+      // درجة نهائية على score (لا يوجد finalScore لمحاولات الوحدات)
+      // وكتابة مشروطة بالحالة المعلّقة.
       if (!unitAttempt) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
+      if (unitAttempt.status !== 'GRADED') return NextResponse.json({ error: 'لا يمكن البت في اعتراض إلا على محاولة مصححة', code: 'APPEAL_REQUIRES_GRADED_ATTEMPT' }, { status: 409 })
       if (unitAttempt.appealStatus !== 'PENDING') {
         return NextResponse.json({ error: 'هذا الاعتراض محسوم مسبقاً' }, { status: 409 })
       }
-      const unitFinalScore = Number(finalScore)
-      if (!Number.isFinite(unitFinalScore)) return NextResponse.json({ error: 'الدرجة النهائية غير صالحة' }, { status: 400 })
-      const unitScore = Math.max(0, Math.min(100, unitFinalScore))
+      const unitScore = Math.max(0, Math.min(100, numericFinalScore))
       const unitPassed = unitScore >= unitAttempt.exam.passScore
       const resolvedUnit = await db.examAttempt.updateMany({
-        where: { id: attemptId, appealStatus: 'PENDING' },
+        where: { id: attemptId, status: 'GRADED', appealStatus: 'PENDING' },
         data: {
           appealStatus: 'REVIEWED',
           score: unitScore,
@@ -188,31 +233,33 @@ export async function PATCH(req: NextRequest) {
         attemptId,
         `${unitAttempt.exam.title}: ${unitAttempt.score}% → ${unitScore}% (${unitPassed ? 'ناجح' : 'غير ناجح'})`
       )
-      await notify(
+      const notified = await notify(
         unitAttempt.userId,
         'GENERAL',
         'تمت مراجعة اعتراضك',
         `نتيجتك النهائية في «${unitAttempt.exam.title}» بعد المراجعة اليدوية: ${unitScore}% — ${unitPassed ? 'مبشرك اجتزت الامتحان' : 'لم تجتز هذه المرة، راجع الرد التفصيلي'}. رد المراجعة: ${String(response || '').slice(0, 200)}`,
         'dashboard'
       )
-      return NextResponse.json({ ok: true })
+      // notified=true تعني أُنشئ صف إشعار فقط، لا أن الطالب قرأه.
+      return NextResponse.json({ ok: true, finalScore: unitScore, notified }, { headers: { 'Cache-Control': 'no-store' } })
     }
+    if (attempt.status !== 'GRADED') return NextResponse.json({ error: 'لا يمكن البت في اعتراض إلا على محاولة مصححة', code: 'APPEAL_REQUIRES_GRADED_ATTEMPT' }, { status: 409 })
     if (attempt.appealStatus !== 'PENDING') {
       return NextResponse.json({ error: 'هذا الاعتراض محسوم مسبقاً' }, { status: 409 })
     }
 
-    const numericFinalScore = Number(finalScore)
-    if (!Number.isFinite(numericFinalScore)) return NextResponse.json({ error: 'الدرجة النهائية غير صالحة' }, { status: 400 })
     const score = Math.max(0, Math.min(100, numericFinalScore))
     const passed = score >= attempt.exam.passScore
 
     const resolved = await db.programExamAttempt.updateMany({
-      where: { id: attemptId, appealStatus: 'PENDING' },
+      where: { id: attemptId, status: 'GRADED', appealStatus: 'PENDING' },
       data: {
         appealStatus: 'REVIEWED',
         finalScore: score,
         passed,
         appealResponse: String(response || '').slice(0, 3000),
+        reviewedById: admin.id,
+        reviewedAt: new Date(),
       },
     })
     if (resolved.count !== 1) {
@@ -233,7 +280,7 @@ export async function PATCH(req: NextRequest) {
       `${attempt.exam.title}: ${attempt.score}% → ${score}% (${passed ? 'ناجح' : 'غير ناجح'})`
     )
 
-    await notify(
+    const notified = await notify(
       attempt.userId,
       'GENERAL',
       'تمت مراجعة اعتراضك',
@@ -241,7 +288,8 @@ export async function PATCH(req: NextRequest) {
       'dashboard'
     )
 
-    return NextResponse.json({ ok: true })
+    // notified=true تعني أُنشئ صف إشعار فقط، لا أن الطالب قرأه.
+    return NextResponse.json({ ok: true, finalScore: score, notified }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('admin appeals PATCH error:', e)

@@ -1,10 +1,13 @@
+import { parseAppealFinalScore } from '@/lib/appeal-final-score'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
 import { registerGraduationRequest } from '@/lib/enrollment-completion'
 import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { isAssignedStudent } from '@/lib/supervisor-scope'
+import { lockLatestSupervisorAssignment } from '@/lib/supervisor-appeal-scope'
 import { getSemesterState, windowContextFor } from '@/lib/semester-lifecycle'
+import { isAactTestEmail } from '@/lib/prod-safety'
 
 // ===== 12.2 الاعتراض على نتيجة الامتحان (Appeal) — يُحوَّل للمراجعة اليدوية =====
 
@@ -161,8 +164,48 @@ export async function GET(req: NextRequest) {
   }
 }
 
+// حسم الاعتراض وإدراج إشعار الطالب بمعاملة واحدة: لا حسم بلا إشعار
+// ولا إشعار بلا حسم، وإعادة الطلب بعد الحسم لا تكرر الإشعار (الكتابة
+// مشروطة ببقاء الاعتراض معلّقًا). حجب بريد الاختبار القائم محترم.
+async function resolveAppealWithNotification(
+  attemptId: string,
+  data: Record<string, unknown>,
+  studentId: string,
+  examTitle: string,
+  finalScore: number | null,
+  passed: boolean | null,
+  response: string,
+  resolver: { id: string; role: string },
+  programId: string,
+): Promise<boolean | 'FORBIDDEN'> {
+  return db.$transaction(async (tx) => {
+    // Authoritative at save time: the supervisor's decision is bound to
+    // the latest assignment for this student/programme, locked against a
+    // concurrent transfer. The route pre-check alone could go stale.
+    if (!(await lockLatestSupervisorAssignment(tx as any, resolver, studentId, programId))) return 'FORBIDDEN' as const
+    const resolved = await tx.programExamAttempt.updateMany({
+      where: { id: attemptId, status: 'GRADED', appealStatus: 'PENDING' },
+      data: data as any,
+    })
+    if (resolved.count !== 1) return false
+    const student = await tx.user.findUnique({ where: { id: studentId }, select: { email: true } })
+    if (!isAactTestEmail(student?.email)) {
+      await tx.notification.create({
+        data: {
+          userId: studentId,
+          type: 'GENERAL',
+          title: 'تمت مراجعة اعتراضك',
+          body: `نتيجتك النهائية في «${examTitle}» بعد المراجعة: ${finalScore == null ? 'بلا درجة نهائية معلنة' : `${finalScore}%`}${passed == null ? '' : passed ? ' — مبشرك اجتزت الامتحان' : ' — لم تجتز هذه المرة، راجع الرد التفصيلي'}. رد المراجعة: ${response.slice(0, 200)}`,
+          link: 'dashboard',
+        },
+      })
+    }
+    return true
+  })
+}
+
 // PATCH /api/program-exam/appeal — قرار الاعتراض: الإدارة، أو المشرف
-// البشري المعيّن لهذا الطالب (الاعتراض يُبتّ عند مشرفه متى وُجد).
+// البشري المعيّن لهذا الطالب في برنامج الامتحان نفسه.
 export async function PATCH(req: NextRequest) {
   try {
     const resolver = await requireUser()
@@ -179,46 +222,68 @@ export async function PATCH(req: NextRequest) {
 
     const attempt = await db.programExamAttempt.findUnique({
       where: { id: attemptId },
-      select: { id: true, userId: true, status: true, appealStatus: true, score: true, finalScore: true, exam: { select: { passScore: true, programId: true } } },
+      select: { id: true, userId: true, status: true, appealStatus: true, score: true, finalScore: true, exam: { select: { title: true, passScore: true, programId: true } } },
     })
     if (!attempt) return NextResponse.json({ error: 'المحاولة غير موجودة' }, { status: 404 })
-    if (resolver.role === 'SUPERVISOR' && !(await isAssignedStudent({ id: resolver.id, name: resolver.name, role: resolver.role }, attempt.userId))) {
-      return NextResponse.json({ error: 'هذا الاعتراض ليس لطالب معيّن عليك' }, { status: 403 })
+    if (resolver.role === 'SUPERVISOR' && !(await isAssignedStudent({ id: resolver.id, name: resolver.name, role: resolver.role }, attempt.userId, attempt.exam.programId))) {
+      return NextResponse.json({ error: 'هذا الاعتراض ليس لطالب معيّن عليك في هذا البرنامج' }, { status: 403 })
     }
     if (attempt.status !== 'GRADED') return NextResponse.json({ error: 'لا يمكن البت في اعتراض إلا على محاولة مصححة', code: 'APPEAL_REQUIRES_GRADED_ATTEMPT' }, { status: 409 })
     if (attempt.appealStatus !== 'PENDING') return NextResponse.json({ error: 'لا يوجد اعتراض قيد المراجعة لهذه المحاولة' }, { status: 409 })
 
-    let registration: Awaited<ReturnType<typeof registerGraduationRequest>> | null = null
     if (action === 'APPROVE' || action === 'ACCEPT') {
-      const finalScore = Number(finalScoreInput)
-      if (!Number.isFinite(finalScore)) return NextResponse.json({ error: 'اعتماد الاعتراض يحتاج درجة نهائية رقمية' }, { status: 400 })
+      // درجة صريحة فقط: null/الغياب/النص الفارغ/الأنواع غير الرقمية
+      // تُرفض قبل أي كتابة أو إشعار (Number(null) صفرٌ صامت)، والصفر
+      // الرقمي الصريح يبقى مقبولًا.
+      const finalScore = parseAppealFinalScore(finalScoreInput)
+      if (finalScore === null) return NextResponse.json({ error: 'اعتماد الاعتراض يحتاج درجة نهائية رقمية صريحة' }, { status: 400 })
       const clamped = Math.max(0, Math.min(100, Math.round(finalScore * 10) / 10))
       const passed = clamped >= attempt.exam.passScore
-      // كتابة مشروطة بالحالة (كمسار الأدمن): جلسة أخرى حسمت الاعتراض
-      // أولًا ⟸ لا كتابة فوق قرارها.
-      const resolved = await db.programExamAttempt.updateMany({
-        where: { id: attempt.id, appealStatus: 'PENDING' },
-        data: { finalScore: clamped, passed, appealStatus: 'REVIEWED', appealResponse: response || 'تم قبول الاعتراض واعتماد الدرجة النهائية بعد المراجعة.', reviewedById: resolver.id, reviewedAt: new Date() } as any,
-      })
-      if (resolved.count !== 1) {
+      const appealResponse = response || 'تم قبول الاعتراض واعتماد الدرجة النهائية بعد المراجعة.'
+      const resolved = await resolveAppealWithNotification(
+        attempt.id,
+        { finalScore: clamped, passed, appealStatus: 'REVIEWED', appealResponse, reviewedById: resolver.id, reviewedAt: new Date() },
+        attempt.userId, attempt.exam.title, clamped, passed, appealResponse, resolver, attempt.exam.programId,
+      )
+      if (resolved === 'FORBIDDEN') {
+        return NextResponse.json({ error: 'هذا الاعتراض ليس لطالب معيّن عليك في هذا البرنامج' }, { status: 403 })
+      }
+      if (!resolved) {
         return NextResponse.json({ error: 'هذا الاعتراض حُسم من جلسة أخرى ولا يمكن الكتابة فوق القرار.' }, { status: 409 })
       }
+      // الأعمال التابعة للحسم معزولة الفشل: القرار والإشعار محفوظان،
+      // وفشل المتابعة يُميَّز في الرد ولا يقلبه إلى خطأ حسم.
+      let registration: Awaited<ReturnType<typeof registerGraduationRequest>> | null = null
+      let followUpFailed = false
       if (passed) {
-        const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: attempt.userId, programId: attempt.exam.programId } }, select: { id: true } })
-        registration = enrollment ? await registerGraduationRequest({ enrollmentId: enrollment.id }) : null
-        if (enrollment) await matureSemesterRaisesAfterGrading(db, { enrollmentId: enrollment.id })
+        try {
+          const enrollment = await db.enrollment.findUnique({ where: { userId_programId: { userId: attempt.userId, programId: attempt.exam.programId } }, select: { id: true } })
+          registration = enrollment ? await registerGraduationRequest({ enrollmentId: enrollment.id }) : null
+          if (enrollment) await matureSemesterRaisesAfterGrading(db, { enrollmentId: enrollment.id })
+        } catch (error) {
+          followUpFailed = true
+          console.warn('Appeal resolved and notified, but graduation/raise follow-up failed.', error)
+        }
       }
-      return NextResponse.json({ ok: true, finalScore: clamped, passed, certificateNo: registration?.certificateNo || null })
+      return NextResponse.json({ ok: true, finalScore: clamped, passed, certificateNo: registration?.certificateNo || null, ...(followUpFailed ? { followUpFailed: true } : {}) })
     }
 
-    const resolved = await db.programExamAttempt.updateMany({
-      where: { id: attempt.id, appealStatus: 'PENDING' },
-      data: { appealStatus: 'REVIEWED', appealResponse: response || 'تم رفض الاعتراض بعد المراجعة.', reviewedById: resolver.id, reviewedAt: new Date() } as any,
-    })
-    if (resolved.count !== 1) {
+    // نتيجة رسمية واحدة للرفض: الدرجة المعروضة والنجاح من المصدر نفسه.
+    const finalScore = attempt.finalScore ?? attempt.score
+    const passed = finalScore == null ? null : finalScore >= attempt.exam.passScore
+    const appealResponse = response || 'تم رفض الاعتراض بعد المراجعة.'
+    const resolved = await resolveAppealWithNotification(
+      attempt.id,
+      { appealStatus: 'REVIEWED', appealResponse, reviewedById: resolver.id, reviewedAt: new Date() },
+      attempt.userId, attempt.exam.title, finalScore, passed, appealResponse, resolver, attempt.exam.programId,
+    )
+    if (resolved === 'FORBIDDEN') {
+      return NextResponse.json({ error: 'هذا الاعتراض ليس لطالب معيّن عليك في هذا البرنامج' }, { status: 403 })
+    }
+    if (!resolved) {
       return NextResponse.json({ error: 'هذا الاعتراض حُسم من جلسة أخرى ولا يمكن الكتابة فوق القرار.' }, { status: 409 })
     }
-    return NextResponse.json({ ok: true, finalScore: attempt.finalScore ?? attempt.score, passed: attempt.score != null ? attempt.score >= attempt.exam.passScore : attempt.finalScore != null ? attempt.finalScore >= attempt.exam.passScore : null })
+    return NextResponse.json({ ok: true, finalScore, passed })
   } catch (e: any) {
     if (e?.message === 'UNAUTHORIZED') return NextResponse.json({ error: 'صلاحيات الإدارة مطلوبة' }, { status: 401 })
     console.error('appeal PATCH error:', e)

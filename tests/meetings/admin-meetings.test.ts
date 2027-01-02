@@ -5,6 +5,7 @@ import { describe, expect, mock, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import { NextRequest } from 'next/server'
 import { readFileSync } from 'node:fs'
+import { campusMeetingInviteUrl, meetingInvitePath } from '@/lib/meeting-invite-destinations'
 import { shouldRequireEmailVerification } from '@/lib/email-verification'
 
 // محدّد المعدل قابل للتحكم: الافتراضي نجاح، واختبارات الحارس تقلبه
@@ -29,6 +30,12 @@ const routeAudits: any[] = []
 const roomPeerOwner = { current: null as string | null }
 const roomSignalsConsumed = { count: 0 }
 const roomAttendanceWrites = { count: 0 }
+const rosterFixture = {
+  presence: [] as Array<{ fromPeer: string; payload: string }>,
+  accounts: [] as Array<{ id: string; name: string; role: string }>,
+  invites: [] as Array<{ claimedByUserId: string; inviteeName: string }>,
+  reads: [] as Array<Record<string, unknown>>,
+}
 const roomTransaction = { attempts: 0, conflictsRemaining: 0, isolationLevel: '' }
 const roomInvite = {
   id: 'room-invite-1',
@@ -49,7 +56,7 @@ const roomSignalStore = {
     ? { id: 'presence-1', payload: JSON.stringify({ userId: roomPeerOwner.current, name: 'Participant' }) }
     : null,
   findMany: async ({ where }: any) => where.type === 'PRESENCE'
-    ? []
+    ? (rosterFixture.reads.push(where), rosterFixture.presence)
     : [{ id: 'signal-1', fromPeer: 'another-peer', toPeer: 'p_target', type: 'ICE', payload: '{}', consumed: false }],
   updateMany: async () => { roomSignalsConsumed.count++; return { count: 1 } },
   deleteMany: async ({ where }: any) => {
@@ -75,8 +82,8 @@ mock.module('@/lib/db', () => ({
         return removed
       },
     },
-    user: { findMany: async () => [] },
-    adminMeetingInvite: { findUnique: async () => roomInvite },
+    user: { findMany: async () => rosterFixture.accounts },
+    adminMeetingInvite: { findUnique: async () => roomInvite, findMany: async () => rosterFixture.invites },
     adminMeetingAttendance: { upsert: async () => { roomAttendanceWrites.count++ } },
     adminMeetingSignal: roomSignalStore,
     $transaction: async (work: any, options: any) => {
@@ -112,6 +119,7 @@ const {
   meetingInviteProblem,
   validateMeetingVideo,
   meetingAccessFor,
+  claimMeetingInvite,
   sealMeetingToken,
   meetingInviteUrl,
   meetingInviteUrlForInvite,
@@ -200,6 +208,7 @@ function fakeDb(inv: any) {
       },
       updateMany: async ({ where, data }: any) => {
         if (where.claimedByUserId === null && state.inv.claimedByUserId) return { count: 0 }
+        if ('inviteeEmail' in where && (state.inv.inviteeEmail ?? null) !== where.inviteeEmail) return { count: 0 }
         Object.assign(state.inv, data)
         state.updates += 1
         return { count: 1 }
@@ -220,6 +229,14 @@ const visitor = { id: 'u-visitor', role: 'VISITOR', name: 'ضيف' }
 const other = { id: 'u-other', role: 'STUDENT', name: 'غيره' }
 
 describe('tokens & window & validation', () => {
+  test('both personal links retain the same token, while malformed links are rejected', () => {
+    const token = generateMeetingToken()
+    expect(campusMeetingInviteUrl(meetingInviteUrl(token))).toBe('https://academy.test' + meetingInvitePath(token, 'campus'))
+    expect(meetingInvitePath(token)).toBe('/meetings/' + token)
+    expect(campusMeetingInviteUrl('https://academy.test/meetings/' + token + '?redirect=other')).toBeNull()
+    expect(campusMeetingInviteUrl('javascript:alert(1)')).toBeNull()
+  })
+
   test('token hash is not the token; tokens unique', () => {
     const a = generateMeetingToken()
     const b = generateMeetingToken()
@@ -286,6 +303,7 @@ describe('entry state & actions (fake db)', () => {
     expect(res.body.level).toBe('TEASER')
     expect((res.body.meeting as any).agenda).toBeUndefined()
     expect((res.body.meeting as any).title).toBe('اجتماع الإدارة')
+    expect((res.body as any).claimedInviteId).toBeUndefined()
   })
 
   test('claimable (logged-in, not yet claimed) sees the teaser only — no description, agenda or invitee names', async () => {
@@ -300,16 +318,19 @@ describe('entry state & actions (fake db)', () => {
     expect(m.inviteeNames).toBeUndefined()
     expect(JSON.stringify(res.body)).not.toContain('جدول سري')
     expect((res.body as any).myInvite?.inviteeName).toBe('ضيف')
+    expect((res.body as any).claimedInviteId).toBeUndefined()
   })
 
   test('claimed (FULL) still receives description, agenda and invitee names', async () => {
     const db = fakeDb(invite({ claimedByUserId: visitor.id }))
     const res = await meetingState(db as any, db.state.inv, visitor)
     expect(res.body.level).toBe('FULL')
+    expect((res.body as any).viewerUserId).toBe(visitor.id)
     const m = res.body.meeting as any
     expect(m.description).toBe('وصف')
     expect(m.agenda).toBe('جدول سري')
     expect(m.inviteeNames).toEqual(['ضيف'])
+    expect((res.body as any).claimedInviteId).toBe('inv1')
   })
 
   test('revoked invite shows nothing', async () => {
@@ -325,6 +346,140 @@ describe('entry state & actions (fake db)', () => {
     expect(db.state.inv.claimedByUserId).toBe(visitor.id)
     const steal = await meetingAction(db as any, db.state.inv, other, 'claim')
     expect(steal.status).toBe(403)
+  })
+
+  test('addressed personal invite binds only to the intended email; no-email invite stays claimable', async () => {
+    const intended = { id: 'u-intended', role: 'VISITOR', name: 'المقصود', email: ' Guest@Example.test ' }
+    const wrong = { id: 'u-wrong', role: 'VISITOR', name: 'غير المقصود', email: 'wrong@example.test' }
+    const db = fakeDb(invite({ inviteeEmail: 'guest@example.test' }))
+
+    const wrongState = await meetingState(db as any, db.state.inv, wrong)
+    expect(wrongState.body.level).toBe('NONE')
+    expect((wrongState.body as any).problem).toBe('INVITE_EMAIL_MISMATCH')
+    expect(JSON.stringify(wrongState.body)).not.toContain('guest@example.test')
+    const wrongClaim = await meetingAction(db as any, db.state.inv, wrong, 'claim')
+    expect(wrongClaim.status).toBe(403)
+    expect((wrongClaim.body as any).code).toBe('INVITE_EMAIL_MISMATCH')
+    expect((await meetingAction(db as any, db.state.inv, wrong, 'join')).status).toBe(403)
+    expect(db.state.inv.claimedByUserId).toBeNull()
+    expect(db.state.attendance).toBeNull()
+
+    // The intended account is not asked for a new verified-email proof here;
+    // the existing guest registration/email-exception flow owns that choice.
+    const intendedClaim = await meetingAction(db as any, db.state.inv, intended, 'claim')
+    expect(intendedClaim.status).toBe(200)
+    expect(db.state.inv.claimedByUserId).toBe(intended.id)
+
+    const openDb = fakeDb(invite({ inviteeEmail: null }))
+    expect((await meetingAction(openDb as any, openDb.state.inv, wrong, 'claim')).status).toBe(200)
+    expect(openDb.state.inv.claimedByUserId).toBe(wrong.id)
+  })
+
+  test('existing admin oversight does not bind an addressed invite to the admin', async () => {
+    const admin = { id: 'admin-1', role: 'ADMIN', name: 'الإدارة', email: 'admin@example.test' }
+    const db = fakeDb(invite({ inviteeEmail: 'guest@example.test' }))
+    expect((await meetingAccessFor(db as any, db.state.inv, admin)).level).toBe('FULL')
+    const directClaim = await claimMeetingInvite(db as any, db.state.inv, admin)
+    expect(directClaim).toEqual({ ok: false, code: 'INVITE_EMAIL_MISMATCH' })
+    expect(db.state.inv.claimedByUserId).toBeNull()
+  })
+
+  test('stale addressed-email snapshot cannot bind the invite', async () => {
+    const intended = { id: 'u-intended', role: 'VISITOR', name: 'المقصود', email: 'guest@example.test' }
+    const db = fakeDb(invite({ inviteeEmail: 'changed@example.test' }))
+    const staleSnapshot = { ...db.state.inv, inviteeEmail: 'guest@example.test' }
+    const result = await meetingAction(db as any, staleSnapshot, intended, 'claim')
+    expect(result.status).toBe(403)
+    expect(db.state.inv.claimedByUserId).toBeNull()
+  })
+
+  test('three independent guests claim and join in parallel without identity or attendance collision', async () => {
+    const oldKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
+    const oldSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+    process.env.ZOOM_MEETING_SDK_CLIENT_ID = 'test-sdk-key'
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = 'test-sdk-secret'
+    try {
+      const active = meeting({
+        meetingUrl: 'https://us05web.zoom.us/j/89713410341',
+        startsAt: new Date(Date.now() - 5 * 60_000),
+        endsAt: new Date(Date.now() + 55 * 60_000),
+      })
+      const guests = [1, 2, 3].map((n) => ({ id: `guest-${n}`, role: 'VISITOR', name: `ضيف ${n}` }))
+      const invites = guests.map((guest, index) => invite({
+        id: `invite-${index + 1}`,
+        inviteeName: guest.name,
+        meeting: active,
+      }))
+      const attendance = new Map<string, any>()
+      const db: any = {
+        adminMeetingNote: { findMany: async () => [] },
+        adminMeetingInvite: {
+          findMany: async () => invites.map((item) => ({ inviteeName: item.inviteeName })),
+          update: async ({ where, data }: any) => {
+            const item = invites.find((candidate) => candidate.id === where.id)
+            Object.assign(item, data)
+            return item
+          },
+          updateMany: async ({ where, data }: any) => {
+            const item = invites.find((candidate) => candidate.id === where.id)
+            if (!item || (where.claimedByUserId === null && item.claimedByUserId)) return { count: 0 }
+            if ('inviteeEmail' in where && (item.inviteeEmail ?? null) !== where.inviteeEmail) return { count: 0 }
+            Object.assign(item, data)
+            return { count: 1 }
+          },
+        },
+        adminMeetingAttendance: {
+          findUnique: async ({ where }: any) => attendance.get(
+            `${where.meetingId_userId.meetingId}:${where.meetingId_userId.userId}`,
+          ) ?? null,
+          upsert: async ({ where, create }: any) => {
+            const key = `${where.meetingId_userId.meetingId}:${where.meetingId_userId.userId}`
+            if (!attendance.has(key)) attendance.set(key, { ...create })
+            return attendance.get(key)
+          },
+        },
+      }
+      const claims = await Promise.all(guests.map((guest, index) => (
+        meetingAction(db, { ...invites[index] }, guest, 'claim')
+      )))
+      expect(claims.map((result) => result.status)).toEqual([200, 200, 200])
+      expect(invites.map((item) => item.claimedByUserId)).toEqual(guests.map((guest) => guest.id))
+
+      const joins = await Promise.all(guests.map((guest, index) => (
+        meetingAction(db, invites[index], guest, 'join')
+      )))
+      expect(joins.map((result) => result.status)).toEqual([200, 200, 200])
+      expect(joins.map((result) => (result.body as any).zoomSdk.userName)).toEqual(guests.map((guest) => guest.name))
+      expect([...attendance.values()].map((row) => [row.userId, row.inviteId])).toEqual(
+        guests.map((guest, index) => [guest.id, `invite-${index + 1}`]),
+      )
+
+      for (const [index, item] of invites.entries()) {
+        const thief = guests[(index + 1) % guests.length]
+        expect((await meetingAction(db, item, thief, 'claim')).status).toBe(403)
+        const stolenJoin = await meetingAction(db, item, thief, 'join')
+        expect(stolenJoin.status).toBe(403)
+        expect((stolenJoin.body as any).zoomSdk).toBeUndefined()
+        const state = await meetingState(db, item, guests[index])
+        expect((state.body as any).claimedInviteId).toBe(item.id)
+      }
+    } finally {
+      if (oldKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
+      else process.env.ZOOM_MEETING_SDK_CLIENT_ID = oldKey
+      if (oldSecret === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+      else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = oldSecret
+    }
+  })
+
+  test('parallel claim of the same invitation has exactly one winner', async () => {
+    const db = fakeDb(invite())
+    const snapshot = { ...db.state.inv }
+    const results = await Promise.all([
+      meetingAction(db as any, { ...snapshot }, visitor, 'claim'),
+      meetingAction(db as any, { ...snapshot }, other, 'claim'),
+    ])
+    expect(results.map((result) => result.status).sort()).toEqual([200, 403])
+    expect([visitor.id, other.id]).toContain(db.state.inv.claimedByUserId)
   })
 
   test('join before the window is refused by the server; at start −0 it reveals and records JOINED', async () => {
@@ -394,6 +549,9 @@ describe('entry state & actions (fake db)', () => {
       expect(claims.sdkKey).toBe('test-sdk-key')
       expect(claims.mn).toBe('89713410341')
       expect(claims.role).toBe(0)
+    expect(Object.keys(claims).sort()).toEqual(['appKey', 'exp', 'iat', 'mn', 'role', 'sdkKey', 'tokenExp'])
+    expect(claims.email).toBeUndefined()
+    expect(claims.nonce).toBeUndefined()
       expect(claims.exp).toBeGreaterThan(claims.iat)
       expect(parts[2]).toBe(createHmac('sha256', 'test-sdk-secret').update(parts[0] + '.' + parts[1]).digest('base64url'))
       expect(sdk.signature).not.toContain('test-sdk-secret')
@@ -412,7 +570,41 @@ describe('entry state & actions (fake db)', () => {
       const fallback = await meetingAction(db as any, db.state.inv, visitor, 'join')
       expect(fallback.status).toBe(200)
       expect((fallback.body as any).zoomSdk).toBeUndefined()
+      expect((fallback.body as any).zoomSdkError).toBe('ZOOM_SDK_NOT_CONFIGURED')
       expect((fallback.body as any).meetingUrl).toBe(active.meetingUrl)
+      // JOINED is the recorded entry attempt only: incomplete setup neither
+      // erases it nor promotes it to PRESENT/official attendance.
+      expect(db.state.attendance?.status).toBe('JOINED')
+    } finally {
+      if (oldKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
+      else process.env.ZOOM_MEETING_SDK_CLIENT_ID = oldKey
+      if (oldSecret === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+      else process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = oldSecret
+    }
+  })
+
+  test('missing original Zoom passcode or meeting number is explicit and preserves JOINED attempt', async () => {
+    const oldKey = process.env.ZOOM_MEETING_SDK_CLIENT_ID
+    const oldSecret = process.env.ZOOM_MEETING_SDK_CLIENT_SECRET
+    process.env.ZOOM_MEETING_SDK_CLIENT_ID = 'test-sdk-key'
+    process.env.ZOOM_MEETING_SDK_CLIENT_SECRET = 'test-sdk-secret'
+    try {
+      for (const [meetingOver, code] of [
+        [{ meetingUrl: 'https://us05web.zoom.us/j/89713410341?pwd=encrypted-token', meetingPasscode: null }, 'ZOOM_PASSCODE_REQUIRED'],
+        [{ meetingUrl: 'https://us05web.zoom.us/j/not-a-number', meetingPasscode: 'actual-passcode' }, 'ZOOM_MEETING_NUMBER_INVALID'],
+      ] as const) {
+        const active = meeting({
+          ...meetingOver,
+          startsAt: new Date(Date.now() - 5 * 60_000),
+          endsAt: new Date(Date.now() + 55 * 60_000),
+        })
+        const db = fakeDb(invite({ claimedByUserId: visitor.id, meeting: active }))
+        const result = await meetingAction(db as any, db.state.inv, visitor, 'join')
+        expect(result.status).toBe(200)
+        expect((result.body as any).zoomSdk).toBeUndefined()
+        expect((result.body as any).zoomSdkError).toBe(code)
+        expect(db.state.attendance?.status).toBe('JOINED')
+      }
     } finally {
       if (oldKey === undefined) delete process.env.ZOOM_MEETING_SDK_CLIENT_ID
       else process.env.ZOOM_MEETING_SDK_CLIENT_ID = oldKey
@@ -667,6 +859,57 @@ async function postRoom(action: 'join' | 'heartbeat', peerId = 'p_target') {
     { params: Promise.resolve({ token: 'valid-token' }) },
   )
 }
+
+describe('read-only Campus meeting roster', () => {
+  const roster = () => meetingRoomRoute.GET(
+    new NextRequest('https://academy.test/api/meetings/valid-token/room?view=roster&peerId=ignored'),
+    { params: Promise.resolve({ token: 'valid-token' }) },
+  )
+  test('uses only live presence with active, admitted accounts and registered names, without joining', async () => {
+    const makePresence = (fromPeer: string, userId: string) => ({
+      fromPeer, payload: JSON.stringify({ userId, name: 'untrusted display label' }),
+    })
+    rosterFixture.presence = [makePresence('seat-A', 'a'), makePresence('seat-second-tab', 'a'), makePresence('seat-B', 'b')]
+    rosterFixture.accounts = [
+      { id: 'a', name: 'Registered A', role: 'VISITOR' },
+      { id: 'b', name: 'Revoked B', role: 'VISITOR' },
+      { id: 'c', name: 'Invited but not connected', role: 'VISITOR' },
+    ]
+    rosterFixture.invites = [{ claimedByUserId: 'a', inviteeName: 'Invitation A' }]
+    rosterFixture.reads = []
+    roomAttendanceWrites.count = roomSignalsConsumed.count = 0
+    try {
+      const response = await roster()
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      expect(await response.json()).toEqual({ people: [{ seat: 'seat-A', name: 'Registered A' }] })
+      expect(rosterFixture.reads).toEqual([expect.objectContaining({
+        type: 'PRESENCE', meetingId: roomInvite.meeting.id, createdAt: expect.objectContaining({ gte: expect.any(Date) }),
+      })])
+      expect(roomAttendanceWrites.count).toBe(0)
+      expect(roomSignalsConsumed.count).toBe(0)
+    } finally {
+      rosterFixture.presence = []
+      rosterFixture.accounts = []
+      rosterFixture.invites = []
+    }
+  })
+
+  test('checks the same join window and invitation owner before exposing any names', async () => {
+    const starts = roomInvite.meeting.startsAt
+    const owner = roomInvite.claimedByUserId
+    try {
+      roomInvite.meeting.startsAt = new Date(Date.now() + 60 * 60_000)
+      expect((await (await roster()).json()).code).toBe('JOIN_WINDOW_CLOSED')
+      roomInvite.meeting.startsAt = starts
+      roomInvite.claimedByUserId = 'wrong-account'
+      expect((await (await roster()).json()).code).toBe('FORBIDDEN')
+    } finally {
+      roomInvite.meeting.startsAt = starts
+      roomInvite.claimedByUserId = owner
+    }
+  })
+})
 
 describe('meeting-room signal ownership', () => {
   test('missing peer presence refuses signal polling without consuming messages', async () => {
@@ -1092,6 +1335,7 @@ describe('meeting guest email exception', () => {
     expect(route).toContain('checkDatabaseRateLimit')
     expect(view).toContain('inviteToken: token')
     expect(view).toContain('await joinInvitedGuest(await load())')
-    expect(view).toContain("state?.level !== 'FULL' || !state.joinOpen")
+    expect(view).toContain("state?.level !== 'FULL' || !state.meeting")
+    expect(view.indexOf('if (!state.joinOpen) return')).toBeLessThan(view.indexOf("if (state.meeting.provider === 'PLATFORM') await doJoinRoom()"))
   })
 })

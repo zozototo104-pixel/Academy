@@ -4,6 +4,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { isVerifiedStudent } from '@/lib/student-record-ownership'
 import { evaluateCertificateRecordEligibility } from '@/lib/certificate-eligibility'
 import { campusRateLimitResponse } from '@/lib/campus-rate-limit'
+import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { graduationInvitation } from '@/lib/campus-graduation'
 
 export const dynamic = 'force-dynamic'
@@ -20,7 +21,8 @@ async function read(request: NextRequest, write: boolean) {
     if ((id !== null && !/^[\w-]{1,128}$/.test(id)) ||
         (write && (!id || request.headers.get('sec-fetch-site') !== 'same-origin'))) return reply({}, 400)
     const user = await getCurrentUser()
-    if (!user || user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return reply({}, 401)
+    if (!user) return reply({}, 401)
+    if (user.status !== 'ACTIVE' || !isVerifiedStudent(user)) return reply({}, 403)
     const limited = await campusRateLimitResponse(request, 'context', headers, user.id)
     if (limited) return limited
     const now = new Date()
@@ -41,11 +43,11 @@ async function read(request: NextRequest, write: boolean) {
         ceremony: { select: { completedAt: true, userId: true } },
         serial: true, enrollmentId: true, admissionId: true, grade: true, legacy: true,
         admission: { select: { userId: true, programId: true } },
-        enrollment: { select: { certificateNo: true, programId: true, userId: true, status: true } } },
+        enrollment: { select: { certificateNo: true, programId: true, userId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } } } },
       orderBy: { issuedAt: 'desc' },
     })
     let pendingReview=false
-    const events: { started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
+    const events: { certificateId: string; programId?: string; started: boolean; completed: boolean; appointment: string; href: string; program: string; name?: string }[] = []
     for (const cert of rows) {
       // Historical imports may predate enrollment links. Never match by name,
       // program title or email. Reject conflicting ownership even for legacy awards.
@@ -54,12 +56,15 @@ async function read(request: NextRequest, write: boolean) {
       if (cert.admissionId && cert.admission?.userId !== user.id) continue
       if (cert.enrollmentId && !cert.enrollment) continue
       const enrollment = cert.enrollment ?? (cert.legacy ? null : await db.enrollment.findFirst({
-        where: { userId: user.id, status: 'COMPLETED', certificateNo: cert.serial },
-        select: { certificateNo: true, programId: true, userId: true, status: true },
+        where: { userId: user.id, status: { in: ['COMPLETED','CERTIFIED'] }, certificateNo: cert.serial },
+        select: { certificateNo: true, programId: true, userId: true, status: true, createdAt: true, academicStartedAt: true, extensionDays: true, renewedUntil: true, program: { select: studyPeriodFields } },
       }))
       if (!enrollment && !cert.legacy) continue
-      if (enrollment && (enrollment.userId !== user.id || enrollment.status !== 'COMPLETED' ||
-          (enrollment.certificateNo !== cert.serial && (!cert.legacy || enrollment.certificateNo)) ||
+      // Keep historical imports with no recorded number limited to the original
+      // completed enrollment. A certified enrollment must match the issued serial.
+      const historical = cert.legacy && enrollment?.status === 'COMPLETED' && !enrollment.certificateNo
+      if (enrollment && (enrollment.userId !== user.id ||
+          (!historical && (enrollmentArchiveMode(enrollment) !== 'GRADUATED' || enrollment.certificateNo !== cert.serial)) ||
           (cert.admission?.programId && cert.admission.programId !== enrollment.programId))) continue
       if (cert.ceremony && cert.ceremony.userId !== user.id) continue
       if (!(await evaluateCertificateRecordEligibility(cert)).ok) {pendingReview=true;continue}
@@ -88,7 +93,7 @@ async function read(request: NextRequest, write: boolean) {
       }
       const { appointment, href } = graduationInvitation(cert)
       const previous = cert.legacy || Date.now() - cert.issuedAt.getTime() > 25 * 3600000
-      events.push({ started: !!cert.ceremony, completed: !!cert.ceremony?.completedAt,
+      events.push({ certificateId: cert.id, programId: enrollment?.programId ?? cert.admission?.programId ?? undefined, started: write || !!cert.ceremony, completed: (write && action === 'receive') || !!cert.ceremony?.completedAt,
         appointment: previous ? 'احتفالك متاح الآن' : appointment, href, program: cert.program, ...(id ? { name: cert.holderName } : {}) })
     }
     return id && !events.length ? reply({}, 404) : reply({ events, pendingReview })

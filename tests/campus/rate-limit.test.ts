@@ -17,9 +17,30 @@ test('both campus routes share durable limits and stop before private reads on o
         return {count}
       }}}}))
       mock.module('@/lib/campus-context', () => ({readCampusContext: async () => (++reads,{})}))
+      mock.module('@/lib/auth', () => ({getSessionUserForStatus: async () => null, getCurrentUser: async () => null}))
+      mock.module('@/lib/campus-hub', () => ({deskProfile: async () => ({ai:true,voice:false,faq:[]}), countCampus: async () => null}))
+      mock.module('@/lib/campus-access', () => ({accessUser: async () => null, libraryAllowedForUser: async () => false}))
+      mock.module('@/lib/campus-minimal-binding', () => ({readCampusMinimalBinding: async (user, services) => {
+        assert.equal(user, null); assert.ok(services.length > 0); reads++
+        return {context:{role:'GUEST',name:null,programs:[],cards:[],staffFacts:{}},
+          binding:{actorId:null,role:'GUEST',publicProgramIds:[],enrolled:[],admissions:[],certificates:[]},
+          minimalBinding:true}
+      }}))
+      mock.module('@/lib/text-ai', () => ({textAiComplete: async opts => {
+        if (opts.system.includes('عقل فهم واحد')) {
+          const input = JSON.parse(opts.history[0].text)
+          return (await import('./tests/campus/dialogue-model-fixtures.ts')).fixtureDialogue({decisions:[{index:1,text:input.question,polarity:'positive',
+            owner:'public',service:'support.access_help',confidence:0.95}]})
+        }
+        replies++
+        const frames=[...opts.history[0].text.matchAll(/(\\[\\[C([A-Za-z0-9]+):(\\d+)\\]\\])([\\s\\S]*?)(\\[\\[\\/C\\2:\\3\\]\\])/g)]
+        if (frames.length) return JSON.stringify({nonce:frames[0][2],parts:frames.map(f=>({index:Number(f[3]),
+          text:'حسب السجل '+[...f[4].matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')}))})
+        return 'حسب السجل '+[...opts.history[0].text.matchAll(/\\{\\{F\\d+\\}\\}/g)].map(m=>m[0]).join('؛ ')
+      }}))
       mock.module('@/lib/campus-talk', () => ({
         parseCampusQuestion: (input) => input,
-        answerCampusQuestion: () => (++replies,{answer:'fixture'}),
+        answerCampusQuestion: () => ({answer:'fixture'}),
       }))
       const {GET} = await import('./src/app/api/campus/context/route')
       const {POST} = await import('./src/app/api/campus/talk/route')
@@ -27,7 +48,7 @@ test('both campus routes share durable limits and stop before private reads on o
       const get = () => new Request('https://example.test/api/campus/context',{headers:{'x-real-ip':'192.0.2.3'}})
       const post = () => new Request('https://example.test/api/campus/talk',{
         method:'POST',headers:{'x-real-ip':'192.0.2.3','content-type':'application/json'},
-        body:'{"desk":"reception","text":"اختبار"}',
+        body:'{"desk":"reception","question":"اختبار"}',
       })
       for (let i=0;i<59;i++) assert.equal(await replica.campusRateLimitResponse(get(),'context',{}),null)
       assert.equal((await GET(get())).status,200)

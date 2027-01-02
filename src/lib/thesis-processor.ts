@@ -11,6 +11,7 @@ import { looksLikeBrokenBookPageText } from '@/lib/academic-output-quality'
 import { fixArabicPdfText } from '@/lib/arabic-pdf-text'
 import { stripPostgresForbiddenChars } from '@/lib/postgres-text'
 import { textAiComplete, textAiCompleteJson } from '@/lib/text-ai'
+import { thesisCiDiagnosticEnabled, thesisCiFailureCode } from '@/lib/thesis-ci-diagnostics'
 import { thesisDigestSchema, type ThesisDigest } from '@/lib/thesis-digest'
 import { isResearchReviewer, reviewerSelect, reviewAdmissionSelect } from '@/lib/thesis-review-access'
 import { assembleScientificReport, planScientificSourceGroups, scientificSourceInput, scientificGroupResponseJsonSchema, parseScientificOutput, verifiedScientificGroupSchema, verifyScientificGroup, parsePreparationQuestions, verifyPreparationQuestions } from '@/lib/thesis-scientific-report'
@@ -109,7 +110,7 @@ async function claim(thesisId: string, retry: boolean, actorId?: string, expecte
   })
 }
 
-type AttemptOutcome = 'COMPLETED' | 'FAILED' | 'DB_CONNECTION_INTERRUPTED'
+type AttemptOutcome = 'COMPLETED' | 'FAILED' | 'DB_CONNECTION_INTERRUPTED' | 'PROVIDER_DEFERRED'
 
 async function recordAttemptEnd(thesisId: string, token: string, outcome: AttemptOutcome) {
   await db.$transaction(async tx => {
@@ -120,9 +121,9 @@ async function recordAttemptEnd(thesisId: string, token: string, outcome: Attemp
       select: { extractionStatus: true, extractionCoverage: true, extractionPagesDone: true, extractionTotalPages: true, fileVersion: true } })
     const coverage = current ? readCoverage(current) : null
     await tx.thesisAnalysisAttempt.updateMany({ where: { token, state: 'STARTED' }, data: {
-      state: !current || outcome === 'DB_CONNECTION_INTERRUPTED' ? 'INTERRUPTED' : outcome === 'FAILED' || current.extractionStatus === 'FAILED' ? 'FAILED' : 'COMPLETED',
+      state: !current || outcome === 'DB_CONNECTION_INTERRUPTED' || outcome === 'PROVIDER_DEFERRED' ? 'INTERRUPTED' : outcome === 'FAILED' || current.extractionStatus === 'FAILED' ? 'FAILED' : 'COMPLETED',
       afterPhase: current?.extractionStatus ?? null, finishedAt: new Date(),
-      failureCode: !current ? 'LEASE_OR_VERSION_LOST' : outcome === 'DB_CONNECTION_INTERRUPTED' ? outcome : outcome === 'FAILED' ? 'STEP_FAILED' : current.extractionStatus === 'FAILED' ? 'PARTIAL_SOURCE' : null,
+      failureCode: !current ? 'LEASE_OR_VERSION_LOST' : outcome === 'DB_CONNECTION_INTERRUPTED' || outcome === 'PROVIDER_DEFERRED' ? outcome : outcome === 'FAILED' ? 'STEP_FAILED' : current.extractionStatus === 'FAILED' ? 'PARTIAL_SOURCE' : null,
       ...(current ? { progress: json({ read: current.extractionPagesDone, total: current.extractionTotalPages,
         missingPages: coverage?.failures.map(item => item.page) ?? [], synthesisDone: coverage?.synthesis.length ?? 0,
         scientificGroupsDone: coverage?.scientificGroups.length ?? 0, questionGroupsDone: coverage?.questionGroups.length ?? 0 }) } : {}),
@@ -130,8 +131,9 @@ async function recordAttemptEnd(thesisId: string, token: string, outcome: Attemp
   })
 }
 
-async function release(thesisId: string, token: string) {
-  await db.thesisSubmission.updateMany({ where: { id: thesisId, extractionLockToken: token }, data: { extractionLockedUntil: null, extractionLockToken: null } })
+async function release(thesisId: string, token: string, providerRetryAt?: Date) {
+  await db.thesisSubmission.updateMany({ where: { id: thesisId, extractionLockToken: token },
+    data: { extractionLockedUntil: providerRetryAt ?? null, extractionLockToken: null } })
 }
 
 async function failWithToken(thesisId: string, token: string, error: string) {
@@ -274,6 +276,15 @@ async function extractDocx(thesis: ThesisSubmission, token: string, buffer: Buff
   return { phase: 'ANALYZING', pagesDone: coverage.cursor, totalPages: coverage.cursor }
 }
 
+function summaryRetryAt(error: unknown): Date | null {
+  if (!error || typeof error !== 'object') return null
+  const { code, retryAt, reasons } = error as { code?: unknown; retryAt?: unknown; reasons?: unknown }
+  if (code !== 'TEXT_AI_PREFLIGHT_PROVIDER_WAIT' &&
+      (code !== 'AI_AUTO_MODELS_COOLING_DOWN' || !Array.isArray(reasons) || !reasons.some(x => x === 'QUOTA' || x === 'UNAVAILABLE'))) return null
+  const at = typeof retryAt === 'string' ? Date.parse(retryAt) : NaN
+  return Number.isFinite(at) && at > Date.now() ? new Date(at) : null
+}
+
 async function analyze(thesis: ThesisSubmission, token: string, deadlineMs: number) {
   const thesisId = thesis.id
   const chunks = await db.thesisChunk.findMany({ where: { thesisId, status: { in: ['EXTRACTED', 'FAILED'] }, attempts: { lt: 3 } }, orderBy: { index: 'asc' }, take: 3 })
@@ -290,6 +301,7 @@ async function analyze(thesis: ThesisSubmission, token: string, deadlineMs: numb
       if (chunk.text.length > MAX_CHARS) throw new Error('THESIS_CHUNK_EXCEEDS_INPUT_LIMIT')
       summary = await textAiComplete({
         preserveDbSettingsConnectionError: true,
+        reportPreflightProviderWait: true,
         taskLevel: 'ACADEMIC_DRAFT',
         temperature: 0.2,
         maxOutputTokens: 900,
@@ -301,7 +313,13 @@ async function analyze(thesis: ThesisSubmission, token: string, deadlineMs: numb
       })
       if (!summary.trim()) throw new Error('لم يرجع تحليل المقطع نصاً')
     } catch (error) {
-      if (dbConnectionErrorCode(error)) throw error
+      const dbCode = dbConnectionErrorCode(error)
+      if (thesisCiDiagnosticEnabled(process.env)) {
+        console.warn('[thesis-ci] chunk-summary ' + (dbCode ? 'DB_CONNECTION' : thesisCiFailureCode(error)))
+      }
+      if (dbCode) throw error
+      const providerRetryAt = summaryRetryAt(error)
+      if (providerRetryAt) return { phase: 'ANALYZING', analyzed, deferred: true, providerRetryAt }
       const attempts = chunk.attempts + 1
       await ownedWrite(thesisId, token, thesis.fileVersion, tx => tx.thesisChunk.update({ where: { id: chunk.id }, data: { attempts, status: attempts >= 3 ? 'FAILED' : 'EXTRACTED' } }))
       if (attempts >= 3) throw new Error('فشل تلخيص المقطع ' + chunk.index)
@@ -505,6 +523,7 @@ export async function processThesisStep(id: string, retry = false, actorId?: str
   const token = await claim(id, retry, actorId, expectedVersion)
   if (!token) return { locked: true }
   let outcome: AttemptOutcome = 'COMPLETED'
+  let providerRetryAt: Date | undefined
   try {
     const deadlineMs = Date.now() + 50_000
     let current = await db.thesisSubmission.findUniqueOrThrow({ where: { id, extractionLockToken: token } })
@@ -544,6 +563,10 @@ export async function processThesisStep(id: string, retry = false, actorId?: str
     if (phase === 'ANALYZING') {
       const step = await analyze(current, token, deadlineMs)
       if (step.phase === 'DIGEST') return await digest(current, coverage, token, deadlineMs)
+      if (step.providerRetryAt) {
+        providerRetryAt = step.providerRetryAt
+        outcome = 'PROVIDER_DEFERRED'
+      }
       return step
     }
     const stored = await getFileBufferFromStorageOrBase64({ provider: current.fileStorageProvider, key: current.fileStorageKey, url: current.fileUrl, data: null, mimeType: current.fileMime })
@@ -568,9 +591,9 @@ export async function processThesisStep(id: string, retry = false, actorId?: str
     // lease timeout lets the scheduler reclaim the same persisted version.
     const cleanup = async () => {
       try { await recordAttemptEnd(id, token, outcome) }
-      finally { await release(id, token) }
+      finally { await release(id, token, providerRetryAt) }
     }
-    if (outcome === 'COMPLETED') await cleanup()
+    if (outcome === 'COMPLETED' || outcome === 'PROVIDER_DEFERRED') await cleanup()
     else await cleanup().catch(() => console.error('thesis-processing: could not finalize interrupted or failed step'))
   }
 }

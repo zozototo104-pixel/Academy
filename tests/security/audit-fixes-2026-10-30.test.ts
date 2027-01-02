@@ -121,6 +121,10 @@ const fakeDb: any = {
   aiLiveCredit: { findFirst: async () => null },
   agentApplication: { findUnique: async () => null },
   certificate: { create: async (args: any) => ({ id: 'c1', ...args.data }) },
+  $queryRaw: async (query: { sql?: string }) => {
+    if (!query.sql?.includes('refund-activation-snapshot')) throw Error('Unexpected fixture SQL')
+    return [] // The receipt-resume fixture contains no cohort refunds.
+  },
   learningCohortRefundPaymentClaim: { findMany: async () => [] },
   learningCohortRefundRequest: { findMany: async () => [] },
 }

@@ -1,7 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { api } from '@/lib/store'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, useAppStore } from '@/lib/store'
 import { useToast } from '@/hooks/use-toast'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,7 +10,7 @@ import { Switch } from '@/components/ui/switch'
 import { Loader2, RefreshCw } from 'lucide-react'
 
 // Step 8 — monitoring dashboard for auto AI provider/model management.
-// Arabic RTL. Reads ONLY from GET /api/admin/ai-monitoring (which makes
+// Arabic RTL. The monitoring read uses GET /api/admin/ai-monitoring (which makes
 // no live provider calls); the toggle writes through the SAME
 // PATCH /api/admin/system as the switch in AdminSystemTab, so a switch
 // here is recorded in the AI_AUTO_MODE_TRANSITIONS log too — one source
@@ -25,9 +25,11 @@ type ScoreComponents = {
   quota: number
   cost: number
 }
-type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task'; httpStatus?: number; reason?: string }
+type Readiness = { state: 'READY' | 'PAYMENT_REQUIRED' | 'QUOTA' | 'UNAVAILABLE'; at: number; until: number; source: 'probe' | 'task' | 'health'; httpStatus?: number; reason?: string }
 type MonitoringCandidate = {
   readiness?: Readiness
+  qualified: boolean
+  eligible: boolean
   provider: string
   model: string
   score: number | null
@@ -126,11 +128,25 @@ function fmtDate(value: string | number | null | undefined): string {
 }
 
 const readinessLabels = {
-  READY: ['متاح ومجرّب', 'bg-emerald-100 text-emerald-800'],
+  READY: ['دليل حديث للمهمة', 'bg-emerald-100 text-emerald-800'],
   PAYMENT_REQUIRED: ['يتطلب دفعًا', 'bg-rose-100 text-rose-800'],
   QUOTA: ['بلغ حدّ الاستخدام', 'bg-orange-100 text-orange-800'],
   UNAVAILABLE: ['غير متاح مؤقتًا', 'bg-slate-200 text-slate-800'],
-  UNTESTED: ['غير مختبر حاليًا', 'bg-amber-100 text-amber-800'],
+  UNTESTED: ['لا دليل حديث لهذه المهمة', 'bg-amber-100 text-amber-800'],
+}
+
+const exclusionLabels: Record<string, string> = {
+  COST_UNKNOWN: 'التكلفة غير مؤكدة',
+  PAID_BLOCKED: 'الاستخدام المدفوع غير مفعّل',
+  PAID_BUDGET_EXHAUSTED: 'الميزانية لا تكفي للحد الأدنى التقديري',
+  READINESS_REQUIRED: 'لا يوجد دليل حديث لهذه المهمة',
+  PREFLIGHT_FAILED: 'لم يجتز فحص المهمة الأحدث',
+  NO_KEY: 'لا يوجد مفتاح مفعّل',
+  GATEWAY_BLOCKED: 'البوابة غير مسموحة للطلبات العادية',
+  QUOTA_COOLDOWN: 'الخيارات الحالية متوقفة مؤقتًا',
+  HEALTH_SKIP: 'فشل فحص الصحة الأخير',
+  MODEL_DEAD: 'النموذج غير متاح عند المزود',
+  UNSUPPORTED_TEXT_MODEL: 'ليس نموذج نصوص',
 }
 
 const readinessReasonLabels: Record<string, string> = {
@@ -154,9 +170,16 @@ function costBadge(candidate: MonitoringCandidate) {
   // UNKNOWN honesty: an undocumented provider is NEVER labelled free.
   // Unknown-cost models get a distinct amber badge; FREE is green and
   // PAID is rose, so the three can never be confused at a glance.
-  if (candidate.costTier === 'free') return <Badge className="bg-emerald-100 text-emerald-700">مجاني</Badge>
+  if (candidate.costTier === 'free') return <Badge className="bg-emerald-100 text-emerald-700">مصنف مجانيًا</Badge>
   if (candidate.costTier === 'paid') return <Badge className="bg-rose-100 text-rose-700">مدفوع</Badge>
   return <Badge className="bg-amber-100 text-amber-800">التكلفة غير معروفة</Badge>
+}
+
+type SweepOutcome = 'success' | 'cooldown' | 'unavailable' | 'nontext' | 'paid' | 'invalid' | 'unattempted'
+type SweepRow = { provider: string; model: string; outcome: SweepOutcome }
+const SWEEP_LABELS: Record<SweepOutcome, string> = {
+  success: 'رد نصي ناجح', cooldown: 'تبريد (429)', unavailable: 'غير متاح / تعذر الفحص',
+  nontext: 'غير نصي', paid: 'مدفوع أو يتطلب دفعاً', invalid: 'رد غير صالح للمحادثة', unattempted: 'لم يُحسم',
 }
 
 export function AdminAiMonitoring() {
@@ -167,6 +190,11 @@ export function AdminAiMonitoring() {
   const [toggling, setToggling] = useState(false)
   const [acting, setActing] = useState(false)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+
+  const sweepLock = useRef(false)
+  const sweepController = useRef<AbortController | null>(null)
+  const [sweep, setSweep] = useState<{ actorId: string; total: number; rows: SweepRow[]; state: 'running' | 'done' | 'stopped' } | null>(null)
+  const actorId = useAppStore(state => state.user?.id)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -193,6 +221,62 @@ export function AdminAiMonitoring() {
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [])
+
+  useEffect(() => () => { sweepController.current?.abort() }, [])
+
+  const sweepChatRanking = async () => {
+    if (sweepLock.current || !data?.mode.auto || !actorId || useAppStore.getState().user?.id !== actorId) return
+    const candidates = data.rankings.find(ranking => ranking.purpose === 'CHAT')?.candidates ?? []
+    const groups = new Map<string, Set<string>>()
+    for (const candidate of candidates) {
+      if (!groups.has(candidate.provider)) groups.set(candidate.provider, new Set())
+      groups.get(candidate.provider)!.add(candidate.model)
+    }
+    const total = [...groups.values()].reduce((sum, models) => sum + models.size, 0)
+    if (!total) return
+    sweepLock.current = true
+    const controller = new AbortController()
+    sweepController.current = controller
+    const unsubscribe = useAppStore.subscribe(state => { if (state.user?.id !== actorId) controller.abort() })
+    const rows: SweepRow[] = []
+    setSweep({ actorId, total, rows: [], state: 'running' })
+    let complete = false
+    try {
+      for (const [provider, names] of groups) {
+        const models = [...names]
+        for (let i = 0; i < models.length; i += 3) {
+          if (controller.signal.aborted) return
+          const batch = models.slice(i, i + 3)
+          const reply = await api<{ ok: boolean; complete: boolean; results: SweepRow[] }>('/api/admin/system', {
+            method: 'POST',
+            signal: controller.signal,
+            retry: false,
+            body: JSON.stringify({ action: 'text-ai-check-ranking-batch', actorId, provider, models: batch }),
+          })
+          if (controller.signal.aborted) return
+          if (!reply.ok || !Array.isArray(reply.results)) throw new Error('Invalid batch response')
+          const seen = new Set<string>()
+          for (const row of reply.results) {
+            if (row.provider !== provider || !batch.includes(row.model) || seen.has(row.model) || !Object.hasOwn(SWEEP_LABELS, row.outcome)) throw new Error('Invalid batch result')
+            seen.add(row.model)
+          }
+          rows.push(...reply.results)
+          setSweep({ actorId, total, rows: [...rows], state: 'running' })
+          if (!reply.complete || seen.size !== batch.length) throw new Error('Incomplete batch')
+        }
+      }
+      complete = true
+    } catch {
+      // A lost response might already have consumed a provider call; never
+      // resubmit or continue an uncertain sweep automatically.
+    } finally {
+      unsubscribe()
+      if (!controller.signal.aborted) {
+        setSweep({ actorId, total, rows: [...rows], state: complete ? 'done' : 'stopped' })
+        await load()
+      }
+    }
+  }
 
   // The dashboard toggle writes through the SAME PATCH as AdminSystemTab
   // (one source of truth: AI_AUTO_MODE_ENABLED), so the switch is
@@ -290,13 +374,33 @@ export function AdminAiMonitoring() {
         <div>
           <h3 className="text-base font-black text-slate-900">مراقبة الوضع التلقائي للمزودين والنماذج</h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            أي نموذج يخدم كل مهمة الآن، ولماذا اختير أو استُبعد، وحالة الصحة والحصة والتبريد — دون أي اتصال مباشر بالمزودين من هذه الصفحة.
+            أي نموذج يخدم كل مهمة الآن، ولماذا اختير أو استُبعد، وحالة الصحة والحصة والتبريد — عرض الحالة المحفوظة دون اتصال؛ الفحص اليدوي وحده يختبر النماذج.
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={load} disabled={loading}>
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> تحديث
         </Button>
       </div>
+
+      <Card>
+        <CardContent className="space-y-2 py-4">
+          <Button type="button" size="sm" data-testid="ai-chat-model-sweep" onClick={sweepChatRanking}
+            disabled={!!sweep || loading || toggling || acting || !actorId || !data?.mode.auto || !data.rankings.some(r => r.purpose === 'CHAT' && r.candidates.length)}>
+            فحص نماذج المحادثة
+          </Button>
+          <p className="text-xs text-slate-500">طلب نصي خفيف لكل نموذج متاح، دفعات متتابعة، دون تغيير إعدادات الدفع أو إعادة طلب غير محسوم.</p>
+          {sweep && sweep.actorId === actorId && (
+            <div role="status" className="space-y-1 text-xs" data-testid="ai-chat-sweep-results">
+              <p>{sweep.state === 'running' ? 'جارٍ الفحص' : sweep.state === 'done' ? 'اكتمل الفحص' : 'توقف الفحص دون إعادة المحاولة'}: {sweep.rows.filter(row => row.outcome !== 'unattempted').length} / {sweep.total}</p>
+              {Object.entries(SWEEP_LABELS).map(([outcome, label]) => (
+                <div key={outcome} data-outcome={outcome}>{label}: {outcome === 'unattempted'
+                  ? sweep.total - sweep.rows.filter(row => row.outcome !== 'unattempted').length
+                  : sweep.rows.filter(row => row.outcome === outcome).length}</div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {data?.noQualifiedModel && (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-800">
@@ -315,8 +419,8 @@ export function AdminAiMonitoring() {
             <p className="mt-1 text-[11px] font-bold leading-relaxed">اخترت البقاء على التلقائي — النظام بيفحص كل ساعة لحتى يلاقي نموذج.</p>
           )}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button type="button" size="sm" disabled={acting} onClick={switchToManual} className="bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#0f2b46]/90">بدّل لليدوي وكمّل شغلك</Button>
-            <Button type="button" size="sm" variant="outline" disabled={acting} onClick={stayOnAuto}>خلّيك على التلقائي — بفحص بالخلفية</Button>
+            <Button type="button" size="sm" disabled={acting || (sweep?.actorId === actorId && sweep?.state === 'running')} onClick={switchToManual} className="bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#0f2b46]/90">بدّل لليدوي وكمّل شغلك</Button>
+            <Button type="button" size="sm" variant="outline" disabled={acting || (sweep?.actorId === actorId && sweep?.state === 'running')} onClick={stayOnAuto}>خلّيك على التلقائي — بفحص بالخلفية</Button>
           </div>
         </div>
       )}
@@ -333,7 +437,7 @@ export function AdminAiMonitoring() {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-slate-600">{data?.mode.auto ? 'تلقائي' : 'يدوي'}</span>
-            <Switch checked={!!data?.mode.auto} disabled={toggling} onCheckedChange={toggleAuto} />
+            <Switch checked={!!data?.mode.auto} disabled={toggling || (sweep?.actorId === actorId && sweep?.state === 'running')} onCheckedChange={toggleAuto} />
           </div>
         </CardContent>
       </Card>
@@ -360,33 +464,39 @@ export function AdminAiMonitoring() {
                   ? `آخر فحص للمهمة: ${fmtDate(ranking.taskPreflightAt)} — تُراعى نتيجة الفحص مع آخر نجاح فعلي للمهمة.`
                   : ranking.taskPreflightAt
                     ? `آخر فحص مهمة سابق: ${fmtDate(ranking.taskPreflightAt)} — انتهت صلاحيته، ويُجدَّد عندما تستدعي المهمة ذلك.`
-                    : 'لا يوجد فحص حقيقي محفوظ لهذه المهمة بعد؛ الترتيب مبني على الاكتشاف والصحة المسجلة.'}
+                    : 'يظهر دليل كل نموذج لهذه المهمة عند توفره؛ الفحص العام ليس إثباتًا لقدرة المهمة.'}
               </p>
               {ranking.top ? (
                 <p className="text-xs font-bold text-emerald-700">
-                  المرشح للطلب العادي: {ranking.top.provider}:{ranking.top.model}
+                  أول نموذج مؤهل للطلب العادي وفق الدليل الحالي: {ranking.top.provider}:{ranking.top.model}
                   {typeof ranking.top.score === 'number' ? ` — النتيجة ${ranking.top.score}` : ''}
                 </p>
               ) : (
                 <p className="text-xs font-bold text-slate-500">
-                  {ranking.retryAt ? `الخيارات المتاحة متوقفة مؤقتًا. أقرب فرصة للمحاولة ${fmtDate(ranking.retryAt)}` : 'لا يوجد نموذج مؤهل لهذه المهمة حاليًا.'}
+                  {!data?.mode.auto ? 'الوضع اليدوي مفعّل، لا يتم الاختيار من الترتيب التلقائي.' : ranking.retryAt ? `الخيارات متوقفة مؤقتًا. أقرب فرصة لإعادة التأهيل ${fmtDate(ranking.retryAt)}` : 'لا يوجد نموذج مؤهل لهذه المهمة حاليًا.'}
                 </p>
               )}
               {ranking.lastSuccess && (
                 <div className="rounded-lg bg-slate-50 p-2 text-xs leading-relaxed text-slate-700">
                   <strong>آخر نجاح تلقائي </strong>
                   <bdi dir="ltr">{ranking.lastSuccess.provider}:{ranking.lastSuccess.model}</bdi>
-                  <span> · {fmtDate(ranking.lastSuccess.at)} · {ranking.lastSuccess.tier === 'free' ? 'مجاني' : ranking.lastSuccess.tier === 'paid' ? 'مدفوع' : 'تكلفة غير معروفة'}</span>
+                  <span> · {fmtDate(ranking.lastSuccess.at)} · {ranking.lastSuccess.tier === 'free' ? 'مصنف مجانيًا وقت التنفيذ' : ranking.lastSuccess.tier === 'paid' ? 'مدفوع' : 'تكلفة غير معروفة'}</span>
                   <p>{ranking.lastSuccess.reason === 'fallback' ? 'نجح البديل بعد تعثر محاولة سابقة' : ranking.lastSuccess.reason === 'sticky' ? 'استمر مع نموذج نجح سابقًا' : 'نجح من المحاولة الأولى'} · عدد المحاولات {ranking.lastSuccess.attempts}</p>
                 </div>
               )}
-              <p className="text-[11px] text-slate-500">الأولوية للنموذج الذي نجح مؤخرًا في المهمة، حتى لو كانت تكلفته غير معروفة. تبقى سياسة المدفوع سارية. المؤهلون حسب الترتيب المحفوظ {ranking.candidates.filter(c => !c.excludedReason).length} من {ranking.candidates.length}. قد يتغير الاختيار حسب التوفر والميزانية وسياسة المهام الحرجة.</p>
+              <p className="text-[11px] text-slate-500">المتاحون للتجربة: {ranking.candidates.filter(c => c.eligible).length} من {ranking.candidates.length} نموذجًا في الجرد. نجحوا بفحص أو مهمة حديثة: {ranking.candidates.filter(c => c.qualified).length}. الباقي المتاح بدائل، وليسوا نتائج نجاح مؤكدة. الاختيار الفعلي يخضع أيضًا لميزانية الطلب وسياقه وسياسة المهام الحرجة.</p>
               {ranking.candidates.length === 0 ? (
                 <p className="text-[11px] text-slate-400">لا توجد قائمة ترتيب محفوظة لهذه المهمة بعد.</p>
               ) : (
                 <>
-                  <ul className="max-h-96 space-y-1.5 overflow-y-auto">
-                    {ranking.candidates.slice(0, expanded[ranking.purpose] ? undefined : 6).map((candidate) => (
+                  {[
+                    { label: data?.mode.auto ? 'نماذج متاحة للتجربة الآن' : 'نماذج متاحة إذا شُغّل التلقائي', candidates: ranking.candidates.filter(c => c.eligible) },
+                    { label: 'نماذج مستبعدة حاليًا', candidates: ranking.candidates.filter(c => !c.eligible) },
+                  ].filter(group => group.candidates.length).map(group => (
+                    <section key={group.label} className="space-y-1.5">
+                      <p className="text-[11px] font-bold text-slate-700">{group.label} ({group.candidates.length})</p>
+                      <ul className="max-h-96 space-y-1.5 overflow-y-auto">
+                    {group.candidates.slice(0, expanded[ranking.purpose] ? undefined : 6).map((candidate) => (
                       <li key={`${candidate.provider}:${candidate.model}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
                         <span className="text-[11px] font-bold text-slate-800" dir="ltr">{candidate.provider}:{candidate.model}</span>
                         <span className="flex flex-wrap items-center gap-1.5">
@@ -394,15 +504,15 @@ export function AdminAiMonitoring() {
                           {costBadge(candidate)}
                           {typeof candidate.score === 'number' && <Badge className="bg-slate-100 text-slate-600">{candidate.score}</Badge>}
                           {candidate.excludedReason
-                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {candidate.excludedReason}</Badge>
-                            : <Badge className="bg-emerald-50 text-emerald-700">مؤهل</Badge>}
+                            ? candidate.excludedReason === candidate.readiness?.state ? null : <Badge className="bg-rose-50 text-rose-700">مستبعد: {exclusionLabels[candidate.excludedReason] || candidate.excludedReason}</Badge>
+                            : <Badge className={candidate.qualified ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}>{candidate.qualified ? 'نجاح حديث لهذه المهمة' : candidate.eligible ? 'بديل متاح للتجربة' : 'مرشح في الجرد'}</Badge>}
                           {candidate.probe && <Badge className={candidate.probe.pass ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}>
-                            {candidate.probe.pass ? `نجح فحص المهمة · ${candidate.probe.latencyMs}ms` : 'لم ينجح فحص المهمة'}
+                            {candidate.probe.pass ? `فحص سابق ناجح · ${candidate.probe.latencyMs}ms` : 'فحص سابق غير ناجح'}
                           </Badge>}
                         </span>
                         {candidate.readiness && (
                           <span className="w-full text-[11px] text-slate-600">
-                            {candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
+                            {candidate.readiness.state === 'READY' ? 'توقيت دليل المهمة' : candidate.readiness.source === 'task' ? 'نتيجة طلب فعلي' : 'فحص الجاهزية'} · {fmtDate(candidate.readiness.at)}
                             {candidate.readiness.reason ? ` · ${readinessReasonLabels[candidate.readiness.reason] || candidate.readiness.reason}` : ''}
                             {candidate.readiness.httpStatus ? ` · HTTP ${candidate.readiness.httpStatus}` : ''}
                             {candidate.readiness.state !== 'READY' && ` · إعادة المحاولة ممكنة بعد ${fmtDate(candidate.readiness.until)}`}
@@ -415,15 +525,17 @@ export function AdminAiMonitoring() {
                         )}
                       </li>
                     ))}
-                  </ul>
-                  {ranking.candidates.length > 6 && (
+                      </ul>
+                    </section>
+                  ))}
+                  {(ranking.candidates.filter(c => c.eligible).length > 6 || ranking.candidates.filter(c => !c.eligible).length > 6) && (
                     <Button type="button" variant="outline" size="sm" onClick={() => setExpanded(prev => ({ ...prev, [ranking.purpose]: !prev[ranking.purpose] }))}>
                       {expanded[ranking.purpose] ? 'عرض أقل' : 'عرض جميع النماذج'}
                     </Button>
                   )}
                 </>
               )}
-              <p className="text-[10px] leading-relaxed text-slate-400">الجاهزية حسب آخر نتيجة. الفحوص الدورية للمجاني المؤهل فقط. تُحدّث الطلبات الفعلية حالة بقية النماذج، ونجاح الطلب لا يثبت مجانيته. النماذج مجهولة التكلفة قد تترتب عليها رسوم لا يشملها سقف الإنفاق التقديري. تصنيف المزوّد كمدفوع يطبّق سياسة المدفوع على جميع نماذجه.</p>
+              <p className="text-[10px] leading-relaxed text-slate-400">فحص الصحة العام لا يثبت صلاحية كل المهام. الأهلية تخص المهمة ومجموعة المفاتيح الحالية، لا كل مفتاح منفردًا. النماذج مجهولة التكلفة قابلة للتجربة وفق الإعدادات الحالية؛ المدفوع المعروف يخضع لإذن الدفع. التحقق هنا لا يحجز رصيدًا؛ الطلب الفعلي يراعي حدود التنفيذ.</p>
             </CardContent>
           </Card>
         ))}

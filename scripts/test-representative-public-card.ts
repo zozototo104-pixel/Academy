@@ -20,6 +20,12 @@ function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message)
 }
 
+// Keep the default card valid relative to the run, including after New Year.
+const fixtureNow = Date.now()
+const fixtureDay = 24 * 60 * 60 * 1000
+const fixtureValidFrom = new Date(fixtureNow - fixtureDay)
+const fixtureValidUntil = new Date(fixtureNow + 365 * fixtureDay)
+
 function mockRepresentative(overrides: Record<string, unknown> = {}) {
   return {
     id: 'rep-1',
@@ -27,8 +33,8 @@ function mockRepresentative(overrides: Record<string, unknown> = {}) {
     qrToken: 'token-ok',
     status: 'ACTIVE',
     cardNumber: 'REP-2026-0001',
-    validFrom: new Date('2026-01-01T00:00:00.000Z'),
-    validUntil: new Date('2027-01-01T00:00:00.000Z'),
+    validFrom: fixtureValidFrom,
+    validUntil: fixtureValidUntil,
     fullName: 'ممثل الاختبار',
     displayTitle: 'ممثل الأكاديمية',
     degreeTitle: 'دكتوراه مهنية',
@@ -86,8 +92,9 @@ async function testGetPublicAllowlist() {
   const body = await json(res as any)
   assert(body.representative.fullName === 'ممثل الاختبار', 'GET must return public representative name')
   assert(body.representative.cardNumber === 'REP-2026-0001', 'GET public payload must include card number')
-  assert(String(body.representative.validFrom || '').startsWith('2026-01-01'), 'GET public payload must include validity start date')
-  assert(String(body.representative.validUntil || '').startsWith('2027-01-01'), 'GET public payload must include validity end date')
+  assert(body.representative.validFrom === fixtureValidFrom.toISOString(), 'GET public payload must include validity start date')
+  assert(body.representative.validUntil === fixtureValidUntil.toISOString(), 'GET public payload must include validity end date')
+  assert(body.representative.active === true && body.representative.cardStatus === 'ACTIVE', 'valid active fixture must remain active')
   assert(!('phone' in body.representative), 'GET public payload must not include phone')
   assert(!('email' in body.representative), 'GET public payload must not include email')
   assert(!('whatsapp' in body.representative), 'GET public payload must not include whatsapp')
@@ -100,7 +107,7 @@ async function testSuspendedStatus() {
 }
 
 async function testExpiredStatus() {
-  const publicCard = serializeRepresentativePublicCard(mockRepresentative({ status: 'ACTIVE', validUntil: new Date('2020-01-01T00:00:00.000Z') }), 'https://academy.test')
+  const publicCard = serializeRepresentativePublicCard(mockRepresentative({ status: 'ACTIVE', validFrom: new Date(fixtureNow - 2 * fixtureDay), validUntil: new Date(fixtureNow - fixtureDay) }), 'https://academy.test')
   assert(publicCard.cardStatus === 'EXPIRED', 'past validUntil must make representative card expired')
   assert(publicCard.statusLabel === 'منتهي الصلاحية ❌', 'expired representative card must have a clear status label')
   assert(publicCard.active === false, 'expired representative card must not be active')

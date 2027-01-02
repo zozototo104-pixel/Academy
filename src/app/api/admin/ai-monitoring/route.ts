@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { READINESS_PREFIX, readinessKey, readVerdict, type Readiness } from '@/lib/ai-auto-readiness'
+import { READINESS_PREFIX, readinessKey, readinessForTask, readVerdict, type Readiness } from '@/lib/ai-auto-readiness'
 import { requireAdmin } from '@/lib/auth'
 import {
   AUTO_LAST_SUCCESS_PREFIX,
-  autoCostTier,
   autoTierOrder,
+  clearObsoleteCostReason,
   readLastSuccess,
   autoPriority,
   AI_AUTO_NO_MODEL_PENDING_KEY_PREFIX,
@@ -13,7 +13,6 @@ import {
   AUTO_VOICE_EXCLUSION_NOTE,
   AI_AUTO_MODE_TRANSITIONS_KEY,
   autoRankingKey,
-  isAutoModeEnabled,
   noModelPendingKey,
   parseAutoModeTransitions,
   parseAutoRankingPayload,
@@ -31,10 +30,9 @@ import {
   parseTaskPreflight,
 } from '@/lib/ai-auto-refresh'
 import {
-  parseProviderTiers,
   textAiDiagnostics,
   textAiModelHealthSnapshot,
-  textAiRouterStateSnapshot,
+  textAiAutoMonitoringPolicy,
 } from '@/lib/text-ai'
 
 // Step 8 — monitoring dashboard API (admin-only GET).
@@ -117,7 +115,9 @@ function noQualifiedModelFromPendingRows(
 }
 
 export interface MonitoringCandidate {
-  readiness?: Readiness
+  readiness?: Pick<Readiness, 'state' | 'at' | 'until' | 'source' | 'httpStatus' | 'reason'>
+  qualified: boolean
+  eligible: boolean
   provider: string
   model: string
   score: number | null
@@ -169,11 +169,8 @@ export async function GET() {
   try {
     await requireAdmin()
     const [
-      modeRow,
       lastRefreshRow,
       transitionsRow,
-      tiersRow,
-      policyRows,
       successRows,
       readinessRows,
       rankingRows,
@@ -183,14 +180,10 @@ export async function GET() {
       failovers,
       autoFailovers,
       health,
-      routerState,
       diagnostics,
     ] = await Promise.all([
-      db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_ENABLED' } }),
       db.setting.findUnique({ where: { key: AI_AUTO_LAST_REFRESH_KEY } }),
       db.setting.findUnique({ where: { key: AI_AUTO_MODE_TRANSITIONS_KEY } }),
-      db.setting.findUnique({ where: { key: 'AI_PROVIDER_TIERS' } }),
-      db.setting.findMany({ where: { key: { in: ['AI_PAID_MODELS', 'AI_PAID_USAGE_MODE', 'AI_PROVIDER_TIER_OPENAI_COMPAT'] } } }),
       db.setting.findMany({ where: { key: { startsWith: AUTO_LAST_SUCCESS_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: READINESS_PREFIX } } }),
       db.setting.findMany({ where: { key: { startsWith: 'AI_AUTO_RANKING:' } } }),
@@ -221,45 +214,43 @@ export async function GET() {
         select: { id: true, createdAt: true, provider: true, model: true, purpose: true, failureKind: true },
       }).catch(() => []) ?? Promise.resolve([]),
       textAiModelHealthSnapshot(),
-      textAiRouterStateSnapshot(),
       textAiDiagnostics(),
     ])
-    const auto = isAutoModeEnabled(modeRow?.value || '')
-    const tiers = parseProviderTiers(tiersRow?.value || process.env.AI_PROVIDER_TIERS || '') as Partial<Record<string, string>>
-    const policy = new Map(policyRows.map(row => [row.key, String(row.value || '')] as const))
-    const setting = (key: string) => policy.get(key) || process.env[key] || ''
-    const paid = new Set(setting('AI_PAID_MODELS').toLowerCase().split(/[\n,]+/).map(item => item.trim()))
-    const mode = setting('AI_PAID_USAGE_MODE').toLowerCase()
-    const order = autoTierOrder(mode === 'last_resort' || mode === 'critical_first' ? mode : 'off', false)
     const successes = new Map(successRows.map(row => [row.key, String(row.value || '')] as const))
     const readinessRawByKey = new Map(readinessRows.map(row => [row.key, row.value || ''] as const))
     const rankingByKey = new Map<string, string>(rankingRows.map((row) => [row.key, String(row.value || '')]))
     const preflightByKey = new Map<string, string>(preflightRows.map((row) => [row.key, String(row.value || '')]))
-    const { textAiProviderKeyScope } = await import('@/lib/text-ai')
-    const allProviders = [...new Set(
-      AUTO_PURPOSES.flatMap((purpose) => parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '').candidates.map((c) => c.provider)),
-    )]
-    const keyScopeByProvider = new Map<string, string | undefined>(
-      await Promise.all(allProviders.map(async (provider) => [provider, await textAiProviderKeyScope(provider)] as const)),
-    )
+    const inventory = AUTO_PURPOSES.flatMap(purpose => parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '').candidates)
+    const admission = await textAiAutoMonitoringPolicy(inventory)
+    const auto = admission.auto
+    const order = autoTierOrder(admission.paidMode, false)
+    const now = Date.now()
     const rankings: MonitoringRanking[] = AUTO_PURPOSES.map((purpose) => {
       const payload = parseAutoRankingPayload(rankingByKey.get(autoRankingKey(purpose)) || '')
       const snapshot = parseTaskPreflight(preflightByKey.get(`${AI_AUTO_TASK_PREFLIGHT_KEY_PREFIX}${purpose}`) || '')
-      const fresh = snapshot && Date.now() >= snapshot.at && Date.now() - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
+      const fresh = snapshot && now >= snapshot.at && now - snapshot.at < AI_AUTO_TASK_PREFLIGHT_VALID_MS ? snapshot : null
       const lastSuccess = readLastSuccess(successes.get(AUTO_LAST_SUCCESS_PREFIX + purpose))
       let nextRetry = Infinity
       const pool = payload.candidates.map(candidate => {
-        const costTier = autoCostTier(candidate, tiers[candidate.provider], paid, setting('AI_PROVIDER_TIER_OPENAI_COMPAT'))
-        const excludedReason = candidate.excludedReason || (!order.includes(costTier) ? 'PAID_BLOCKED' : undefined)
-        const keyScope = keyScopeByProvider.get(candidate.provider)
-        const readiness = readVerdict(readinessRawByKey.get(readinessKey(candidate)), Date.now(), keyScope)
+        const evidence = admission.inspect(candidate, purpose)
+        const { costTier, keyScope } = evidence
+        const observation = keyScope ? readVerdict(readinessRawByKey.get(readinessKey(candidate)), now, keyScope) : undefined
+        const readiness = readinessForTask(observation, purpose, now)
         const blocked = readiness && readiness.state !== 'READY' ? readiness : undefined
-        if (blocked && !excludedReason) nextRetry = Math.min(nextRetry, blocked.until)
-        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state }
+        const excludedReason = clearObsoleteCostReason(candidate.excludedReason) || (!order.includes(costTier) ? 'PAID_BLOCKED'
+            : costTier === 'paid' && !admission.budgetAvailable ? 'PAID_BUDGET_EXHAUSTED'
+              : evidence.excludedReason || undefined)
+        if (!excludedReason && blocked) nextRetry = Math.min(nextRetry, blocked.until)
+        if (excludedReason === 'QUOTA_COOLDOWN' && (evidence.retryAt || blocked)) nextRetry = Math.min(nextRetry, Math.max(evidence.retryAt || 0, blocked?.until || 0))
+        return { ...candidate, costTier, readiness, excludedReason: excludedReason || blocked?.state || (!readiness && costTier === 'paid' ? 'READINESS_REQUIRED' : undefined) }
       })
+      // Per-purpose preflight ordering is exactly the router's; it may
+      // reject a newer failed check, but can never admit an ineligible model.
+      const applicable = orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh, lastSuccess, purpose)
+        .map(candidate => candidate.costTier === 'paid' && candidate.availability === 'failed' ? { ...candidate, excludedReason: 'PREFLIGHT_FAILED' } : candidate)
       const ordered = [
-        ...orderByTaskPreflight(pool.filter(c => !c.excludedReason), fresh, lastSuccess)
-          .sort((a, b) => autoPriority(a, order) - autoPriority(b, order)),
+        ...applicable.filter(c => !c.excludedReason).sort((a, b) => autoPriority(a, order) - autoPriority(b, order)),
+        ...applicable.filter(c => c.excludedReason),
         ...pool.filter(c => c.excludedReason),
       ]
       const candidates: MonitoringCandidate[] = ordered.map((candidate) => {
@@ -270,8 +261,15 @@ export async function GET() {
           score: typeof candidate.score === 'number' ? candidate.score : null,
           components: candidate.components || null,
           excludedReason: candidate.excludedReason || null,
+          eligible: !candidate.excludedReason,
+          qualified: !candidate.excludedReason && candidate.availability !== 'failed' && candidate.readiness?.state === 'READY',
           costTier: candidate.costTier || 'unknown',
-          ...(candidate.readiness ? { readiness: candidate.readiness } : {}),
+          ...(candidate.readiness ? { readiness: {
+            state: candidate.readiness.state,
+            at: candidate.readiness.state === 'READY' ? candidate.readiness.checks![purpose]! : candidate.readiness.at,
+            until: candidate.readiness.until, source: candidate.readiness.source,
+            httpStatus: candidate.readiness.httpStatus, reason: candidate.readiness.reason,
+          } } : {}),
           // No balance API: never claim remaining credit is known.
           balance: 'unknown' as const,
           probe: verified ? { pass: verified.pass, latencyMs: verified.latencyMs } : null,
@@ -280,11 +278,11 @@ export async function GET() {
       return {
         purpose,
         lastSuccess,
-        retryAt: Number.isFinite(nextRetry) && !candidates.some(c => !c.excludedReason) ? new Date(nextRetry).toISOString() : null,
+        retryAt: Number.isFinite(nextRetry) && !candidates.some(c => c.eligible) ? new Date(nextRetry).toISOString() : null,
         computedAt: payload.computedAt,
         taskPreflightAt: snapshot ? new Date(snapshot.at).toISOString() : null,
         taskPreflightCurrent: !!fresh,
-        top: candidates.find((candidate) => !candidate.excludedReason) || null,
+        top: auto ? candidates.find((candidate) => candidate.eligible) || null : null,
         candidates,
       }
     })
@@ -292,9 +290,19 @@ export async function GET() {
       mode: { auto, value: auto ? '1' : '0' },
       rankings,
       noQualifiedModel: noQualifiedModelFromPendingRows(pendingRows),
-      health,
-      routerState,
-      diagnostics,
+      health: health.map(({ provider, model, status, health: row, stats, purposeScores }) => {
+        const catalog = row as (typeof row & { freeEvidence?: string; catalogCheckedAt?: string }) | null
+        return {
+          provider, model, status, stats, purposeScores,
+          health: row ? {
+            ok: row.ok, latencyMs: row.latencyMs, checkedAt: row.checkedAt, status: row.status, error: row.error,
+            ...(catalog?.freeEvidence === 'zero_price' || catalog?.freeEvidence === 'free_flag' ? { freeEvidence: catalog.freeEvidence } : {}),
+            ...(catalog?.catalogCheckedAt && Number.isFinite(Date.parse(catalog.catalogCheckedAt)) ? { catalogCheckedAt: catalog.catalogCheckedAt } : {}),
+          } : row,
+        }
+      }),
+      routerState: admission.routerState,
+      diagnostics: { ...diagnostics, cooldowns: diagnostics.cooldowns.map(({ provider, until, reason }) => ({ provider, until, reason })) },
       lastRefresh: parseLastRefreshState(lastRefreshRow?.value || ''),
       lastCapabilityCheck: lastCapabilityCheckFromProbeRows(probeRows),
       transitions: parseAutoModeTransitions(transitionsRow?.value || ''),

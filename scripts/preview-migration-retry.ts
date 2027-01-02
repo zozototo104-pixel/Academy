@@ -62,3 +62,19 @@ export async function readPreviewIdentity<T>(
     }
   }
 }
+
+
+const identityPrismaCodes = new Set(['P1000','P1001','P1002','P1003','P1010','P1011','P1013','P1017','P2010','P2024'])
+const identitySqlStates = new Set(['08001','08003','08004','08006','08P01','28000','28P01','3D000','42501','53300','55000','57014','57P01','57P02','57P03'])
+
+// A preview build log must not contain credentials, DSNs, query text,
+// error messages, endpoint labels, or an arbitrary provider error code.
+export function previewIdentityFailureDiagnostic(
+  stage: 'runtime' | 'migration' | 'shared', elapsedMs: number, error: unknown,
+) {
+  const e = error as { errorCode?: unknown; code?: unknown; meta?: { code?: unknown } } | null
+  const code = [e?.errorCode, e?.code].find(value => typeof value === 'string' && identityPrismaCodes.has(value))
+  const sql = [e?.meta?.code, e?.code].find(value => typeof value === 'string' && identitySqlStates.has(value))
+  const elapsed = Number.isFinite(elapsedMs) ? Math.max(0, Math.round(elapsedMs)) : 0
+  return `QA_IDENTITY_QUERY_DIAGNOSTIC stage=${stage} elapsedMs=${elapsed} prisma=${code ?? 'unknown'} sqlstate=${sql ?? 'unknown'}`
+}

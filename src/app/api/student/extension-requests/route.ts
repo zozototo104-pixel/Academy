@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { getCurrentUser } from '@/lib/auth'
-import { notifyAdmins, audit } from '@/lib/notify'
+import { audit } from '@/lib/notify'
+import { isAactTestEmail } from '@/lib/prod-safety'
 
 import { lockStudyEnrollment, validateRenewalScope } from '@/lib/semester-lifecycle'
 
@@ -32,29 +33,36 @@ export async function POST(req: NextRequest) {
     const result = await db.$transaction(async tx => {
       const enrollment = await lockStudyEnrollment(tx, enrollmentId)
       if (!enrollment || enrollment.userId !== user.id) return { ok: false as const, status: 403, error: 'التسجيل غير موجود' }
+      const current = await tx.user.findUnique({where:{id:user.id},select:{role:true,status:true}})
+      if(!current||current.role!==user.role||current.status!=='ACTIVE')return {ok:false as const,status:403,error:'تغيّرت صلاحية الحساب'}
       const error = await validateRenewalScope(tx, enrollment, semester, new Date())
       if (error) return { ok: false as const, status: 409, error }
       const existing = await tx.programExtensionRequest.findFirst({ where: { enrollmentId, semester, status: 'PENDING' } })
+      if(existing&&(existing.userId!==user.id||existing.programId!==enrollment.programId))
+        return {ok:false as const,status:409,error:'تعذّر التحقق من ارتباط طلب التجديد بالتسجيل الحالي'}
       if (existing) return { ok: true as const, request: existing, created: false }
       const request = await tx.programExtensionRequest.create({
         data: { enrollmentId, userId: user.id, programId: enrollment.programId, semester, requestedDays, reason },
       })
-      return { ok: true as const, request, created: true }
+      // Persist the original in-platform alert with the request, so a
+      // failed alert can be retried without leaving an invisible request.
+      const prog=await tx.program.findUnique({where:{id:enrollment.programId},select:{titleAr:true}})
+      const scope=semester===null?'البرنامج':`الفصل ${semester}`
+      const programPart=prog?.titleAr?` في برنامج «${prog.titleAr}»`:''
+      const compactReason=reason.replace(/\s+/g,' ').trim()
+      const reasonPart=compactReason?` — السبب: «${compactReason.length>110?`${compactReason.slice(0,110)}…`:compactReason}»`:''
+      const admins=await tx.user.findMany({where:{role:'ADMIN',status:'ACTIVE'},select:{id:true,email:true}})
+      const recipients=admins.filter(admin=>!isAactTestEmail(admin.email))
+      if(recipients.length)await tx.notification.createMany({data:recipients.map(admin=>({
+        userId:admin.id,type:'GENERAL',title:'التماس تجديد جديد',
+        body:`قدّم الطالب ${user.name} طلب تجديد ${scope}${programPart} لمدة ${requestedDays} يومًا${reasonPart}. راجع قائمة طلبات التمديد.`,
+        link:'/?view=admin&tab=students&section=extensions',
+      }))})
+      return { ok: true as const, request, created: true, scope, programPart }
     })
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
     if (result.created) {
-      const scope = semester === null ? 'البرنامج' : `الفصل ${semester}`
-      const prog = await db.program?.findUnique?.({ where: { id: result.request.programId }, select: { titleAr: true } }).catch(() => null)
-      const programPart = prog?.titleAr ? ` في برنامج «${prog.titleAr}»` : ''
-      const compactReason = reason.replace(/\s+/g, ' ').trim()
-      const reasonPart = compactReason ? ` — السبب: «${compactReason.length > 110 ? `${compactReason.slice(0, 110)}…` : compactReason}»` : ''
-      await audit(user, 'EXTENSION_REQUEST_CREATED', 'ProgramExtensionRequest', result.request.id, `طلب تجديد ${scope}${programPart} (${requestedDays} يومًا)`)
-      await notifyAdmins(
-        'GENERAL',
-        'التماس تجديد جديد',
-        `قدّم الطالب ${user.name} طلب تجديد ${scope}${programPart} لمدة ${requestedDays} يومًا${reasonPart}. راجع قائمة طلبات التمديد.`,
-        '/?view=admin&tab=students&section=extensions',
-      )
+      await audit(user, 'EXTENSION_REQUEST_CREATED', 'ProgramExtensionRequest', result.request.id, `طلب تجديد ${result.scope}${result.programPart} (${requestedDays} يومًا)`)
     }
     return NextResponse.json({ ok: true, request: result.request })
   } catch (e) {

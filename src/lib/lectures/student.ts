@@ -48,6 +48,7 @@ type SessionWithSeries = SessionTimes & {
   deliveryMode: string
   provider: string
   meetingUrl?: string | null
+  lecturer?: { name: string } | null
   series: {
     programId: string
     unitId: string | null
@@ -70,7 +71,7 @@ export function toPublicSession(session: SessionWithSeries, now: Date = new Date
     programId: session.series.programId,
     programTitle: session.series.program?.titleAr ?? null,
     unitId: session.series.unitId,
-    supervisorName: session.series.supervisor?.name ?? null,
+    supervisorName: session.lecturer?.name ?? session.series.supervisor?.name ?? null,
     startsAt: session.startsAt.toISOString(),
     endsAt: session.endsAt.toISOString(),
     timezone: session.series.timezone,

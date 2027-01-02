@@ -36,7 +36,10 @@ function makeWorld() {
     admissionApplication: {
       findUnique: async () => ({ ...admission, status: state.admissionStatus, scholarshipFull: state.scholarshipFull }),
       findFirst: async () => ({ ...admission, status: state.admissionStatus, scholarshipFull: state.scholarshipFull }),
-      update: async ({ data }: any) => {
+      update: async ({ where, data }: any) => {
+        if (where.status !== undefined && where.status !== state.admissionStatus) {
+          throw Object.assign(new Error('admission status CAS rejected'), { code: 'P2025', meta: { modelName: 'AdmissionApplication' } })
+        }
         if (data.status) state.admissionStatus = data.status
         return { ...admission, status: state.admissionStatus, ...data }
       },
@@ -525,4 +528,106 @@ describe('graduation approval law', () => {
     expect(result.certificate?.serial).toBe('AACT-C-2026-00001')
     expect(world.state.createdCertificate).toBeNull()
   })
+})
+
+test('admissions certification rejects a newer admission decision after its initial read, without issuing', async () => {
+  await registerGraduationRequest({ enrollmentId: 'enrollment-1' })
+  world.state.admissionStatus = 'RESULT_APPROVED'
+  world.state.request.status = 'APPROVED'
+  world.state.request.decidedById = 'admin-1'
+  world.state.request.decidedAt = new Date()
+  const transact = world.db.$transaction
+  // The initial route read validates RESULT_APPROVED; a competing admission
+  // decision wins before the real canonical issuer's transaction begins.
+  world.db.$transaction = async (work: any) => {
+    world.state.admissionStatus = 'REJECTED'
+    return transact(work)
+  }
+  try {
+    const response = await admissionAction(new NextRequest('http://localhost/api/admin/admissions', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'admission-1', status: 'CERTIFIED', expectedStatus: 'RESULT_APPROVED' }),
+    }))
+    expect(response.status).toBe(409)
+    expect((await response.json()).code).toBe('CONCURRENT_REVIEW')
+    expect(world.state.admissionStatus).toBe('REJECTED')
+    expect(world.state.createdCertificate).toBeNull()
+    expect(world.state.enrollment.status).toBe('ACTIVE')
+    expect(world.state.request.status).toBe('APPROVED')
+  } finally {
+    world.db.$transaction = transact
+  }
+})
+
+test('admissions certification CAS rolls back issuance when admission changes after the issuer read', async () => {
+  await registerGraduationRequest({ enrollmentId: 'enrollment-1' })
+  world.state.admissionStatus = 'RESULT_APPROVED'
+  world.state.request.status = 'APPROVED'
+  world.state.request.decidedById = 'admin-1'
+  world.state.request.decidedAt = new Date()
+  const transact = world.db.$transaction
+  const create = world.tx.certificate.create
+  let createAttempts = 0
+  // Model a concurrent admission decision before the canonical issuer's write-time
+  // CAS. This fixture emulates PostgreSQL rollback on a transaction exception.
+  world.tx.certificate.create = async (args: any) => {
+    createAttempts++
+    world.state.admissionStatus = 'REJECTED'
+    return create(args)
+  }
+  world.db.$transaction = async (work: any) => {
+    const oldEnrollment = { ...world.state.enrollment }
+    const oldRequest = { ...world.state.request }
+    const oldCertificate = world.state.certificate
+    const oldCreated = world.state.createdCertificate
+    const oldUpdates = [...world.state.enrollmentUpdates]
+    try {
+      return await transact(work)
+    } catch (error) {
+      world.state.enrollment = oldEnrollment
+      world.state.request = oldRequest
+      world.state.certificate = oldCertificate
+      world.state.createdCertificate = oldCreated
+      world.state.enrollmentUpdates = oldUpdates
+      // The competing decision belongs to the other transaction and survives rollback.
+      throw error
+    }
+  }
+  try {
+    const response = await admissionAction(new NextRequest('http://localhost/api/admin/admissions', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'admission-1', status: 'CERTIFIED', expectedStatus: 'RESULT_APPROVED' }),
+    }))
+    expect(response.status).toBe(409)
+    expect((await response.json()).code).toBe('CONCURRENT_REVIEW')
+    expect(createAttempts).toBe(1)
+    expect(world.state.admissionStatus).toBe('REJECTED')
+    expect(world.state.createdCertificate).toBeNull()
+    expect(world.state.enrollment.status).toBe('ACTIVE')
+    expect(world.state.request.status).toBe('APPROVED')
+  } finally {
+    world.db.$transaction = transact
+    world.tx.certificate.create = create
+  }
+})
+
+test('a matching admission certification precondition preserves canonical issuance and fresh retrieval', async () => {
+  await registerGraduationRequest({ enrollmentId: 'enrollment-1' })
+  world.state.admissionStatus = 'RESULT_APPROVED'
+  world.state.request.status = 'APPROVED'
+  world.state.request.decidedById = 'admin-1'
+  world.state.request.decidedAt = new Date()
+  const action = (expectedStatus: string) => admissionAction(new NextRequest('http://localhost/api/admin/admissions', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'admission-1', status: 'CERTIFIED', expectedStatus }),
+  }))
+  expect((await action('RESULT_APPROVED')).status).toBe(200)
+  expect(world.state.admissionStatus).toBe('CERTIFIED')
+  const issued = world.state.createdCertificate
+  expect(issued).not.toBeNull()
+  expect(world.state.enrollment.status).toBe('COMPLETED')
+  expect(world.state.request.status).toBe('ISSUED')
+  expect((await action('RESULT_APPROVED')).status).toBe(409)
+  expect((await action('CERTIFIED')).status).toBe(200)
+  expect(world.state.createdCertificate).toBe(issued)
 })

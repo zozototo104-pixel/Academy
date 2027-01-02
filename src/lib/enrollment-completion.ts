@@ -27,6 +27,9 @@ export interface CompleteEnrollmentInput {
   userId?: string | null
   programId?: string | null
   admissionId?: string | null
+  // Optional precondition from the visible admin admission decision. Other
+  // canonical issuer callers retain their own existing approval contract.
+  expectedAdmissionStatus?: string
   holderName?: string | null
   programTitle?: string | null
   country?: string | null
@@ -96,31 +99,37 @@ async function resolveCompletionContext(tx: Tx, input: CompleteEnrollmentInput) 
   let enrollment = input.enrollmentId
     ? await tx.enrollment.findUnique({
         where: { id: input.enrollmentId },
-        select: { id: true, userId: true, programId: true, status: true, certificateNo: true },
+        select: { id: true, userId: true, programId: true, status: true, certificateNo: true,admissionId:true },
       })
     : null
 
   const userId = input.userId || admission?.userId || enrollment?.userId || null
   const programId = input.programId || admission?.programId || enrollment?.programId || null
 
-  if (!enrollment && userId && programId) {
+  if (!enrollment && !input.enrollmentId && userId && programId) {
     enrollment = await tx.enrollment.findUnique({
       where: { userId_programId: { userId, programId } },
-      select: { id: true, userId: true, programId: true, status: true, certificateNo: true },
+      select: { id: true, userId: true, programId: true, status: true, certificateNo: true,admissionId:true },
     })
   }
 
+  if(input.admissionId&&!admission||input.enrollmentId&&!enrollment)
+    return {admission,enrollment:null,userId,programId,program:null,matchedAdmission:null,mismatch:true}
   if (!enrollment || !userId || !programId) return { admission, enrollment: null, userId, programId, program: null, matchedAdmission: null }
 
-  if ((admission?.userId && admission.userId !== enrollment.userId) || (admission?.programId && admission.programId !== enrollment.programId)) {
+  if(userId!==enrollment.userId||programId!==enrollment.programId||
+    (admission?.userId && admission.userId !== enrollment.userId) ||
+    (admission?.programId && admission.programId !== enrollment.programId)||
+    (input.admissionId&&enrollment.admissionId&&input.admissionId!==enrollment.admissionId)) {
     return { admission, enrollment: null, userId, programId, program: null, matchedAdmission: null, mismatch: true }
   }
 
-  const matchedAdmission = admission || await tx.admissionApplication.findFirst({
-    where: { userId: enrollment.userId, programId: enrollment.programId },
-    orderBy: { createdAt: 'desc' },
-    select: { id: true, userId: true, programId: true, fullName: true, fullNameEn: true, program: true, country: true, email: true, status: true, scholarshipFull: true },
-  })
+  const select={id:true,userId:true,programId:true,fullName:true,fullNameEn:true,program:true,country:true,email:true,status:true,scholarshipFull:true} as const
+  const matchedAdmission=admission||(enrollment.admissionId
+    ?await tx.admissionApplication.findUnique({where:{id:enrollment.admissionId},select})
+    :await tx.admissionApplication.findFirst({where:{userId:enrollment.userId,programId:enrollment.programId},orderBy:{createdAt:'desc'},select}))
+  if(enrollment.admissionId&&(!matchedAdmission||matchedAdmission.userId!==enrollment.userId||matchedAdmission.programId!==enrollment.programId))
+    return {admission,enrollment:null,userId,programId,program:null,matchedAdmission:null,mismatch:true}
 
   const program = await tx.program.findUnique({
     where: { id: enrollment.programId },
@@ -226,6 +235,10 @@ export async function completeEnrollmentIfEligibleInTransaction(tx: Tx, input: C
   if (!enrollment || !program) {
     return { ok: false, completed: false, certificateIssued: false, status: 'NOT_ELIGIBLE', httpStatus: 422, code: 'ENROLLMENT_REQUIRED', error: 'لا يمكن إصدار شهادة برنامج دون تسجيل مطابق للطالب في البرنامج.' }
   }
+  if (input.expectedAdmissionStatus !== undefined &&
+      (!matchedAdmission || matchedAdmission.id !== input.admissionId || matchedAdmission.status !== input.expectedAdmissionStatus)) {
+    return { ok: false, completed: false, certificateIssued: false, status: 'NOT_ELIGIBLE', httpStatus: 409, code: 'CONCURRENT_REVIEW', error: 'تغيّر الطلب، حدّث الصفحة وأعد المحاولة.' }
+  }
 
   // Previously issued certificates remain valid and unchanged, and are
   // returned as-is for administrative retrieval and resend. Creating a
@@ -317,7 +330,16 @@ export async function completeEnrollmentIfEligibleInTransaction(tx: Tx, input: C
     data: { status: 'COMPLETED', certificateNo: certificate.serial, ...(eligibility.score !== null ? { finalScore: eligibility.score } : {}) },
   })
   if (matchedAdmission?.id) {
-    await tx.admissionApplication.update({ where: { id: matchedAdmission.id }, data: { status: 'CERTIFIED' } })
+    // The earlier check cannot replace the write-time CAS. If another admission
+    // decision committed while eligibility was being read, P2025 unwinds this
+    // same transaction, including the certificate and enrollment writes.
+    await tx.admissionApplication.update({
+      where: {
+        id: matchedAdmission.id,
+        ...(input.expectedAdmissionStatus !== undefined ? { status: input.expectedAdmissionStatus } : {}),
+      },
+      data: { status: 'CERTIFIED' },
+    })
   }
   if (graduationRequest) {
     await (tx as any).graduationRequest.update({
@@ -388,6 +410,8 @@ export async function registerGraduationRequest(input: CompleteEnrollmentInput):
       }
       const existing = await table.findUnique({ where: { enrollmentId: enrollment.id } })
       if (existing) {
+        if(existing.userId&&existing.userId!==enrollment.userId||existing.programId&&existing.programId!==enrollment.programId||
+          existing.admissionId&&enrollment.admissionId&&existing.admissionId!==enrollment.admissionId)return null
         if (existing.status === 'ISSUED') {
           return { registered: false, status: 'ISSUED' as string | null, certificateNo: enrollment.certificateNo || null, created: false, studentName: null, programTitle: null, ready: true, missing: [] as string[] }
         }

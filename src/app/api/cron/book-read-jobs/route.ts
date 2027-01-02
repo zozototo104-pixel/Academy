@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
   const outcomes: { jobId: string; outcome: string }[] = []
 
   if (Date.now() < endAt - 90_000 && await claimAiHealthRun()) {
-    const health = await textAiCheckAllModelHealth({ maxMs: 40_000 }).catch((error) => ({ checked: 0, results: [], error: String((error as any)?.message || error) }))
+    const health = await textAiCheckAllModelHealth({ maxMs: 40_000, scheduled: true }).catch((error) => ({ checked: 0, results: [], error: String((error as any)?.message || error) }))
     outcomes.push({ jobId: 'AI_MODEL_HEALTH', outcome: `CHECKED_${health.checked}` })
   }
 

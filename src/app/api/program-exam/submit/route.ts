@@ -1,3 +1,5 @@
+import { examDraftId } from '@/lib/exam-draft-scope'
+import { countedExamAttempts } from '@/lib/exam-attempt-count'
 import { enrollmentArchiveMode, studyPeriodFields } from '@/lib/enrollment-status'
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
@@ -14,7 +16,6 @@ import { matureSemesterRaisesAfterGrading } from '@/lib/semester-raise-hooks'
 import { EXAM_ATTEMPT_POLICY_SINCE, getExamMaxAttempts, shouldRevealCorrectAnswers } from '@/lib/exam-attempt-policy'
 import { gradeObjectiveAnswer, parseObjectiveOptions } from '@/lib/answer-completeness'
 
-const COMPLETED_PROGRAM_ATTEMPT_STATUSES = ['GRADED', 'EXPIRED', 'NEEDS_REVIEW']
 const HIDDEN_CORRECT_ANSWER_FEEDBACK = 'إجابة غير صحيحة — راجع هذا المفهوم في الوحدة'
 
 interface SubmitAnswer {
@@ -145,6 +146,7 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
 
 // POST /api/program-exam/submit — تسليم الاختبار الشامل والتصحيح الآلي
 export async function POST(req: NextRequest) {
+  const serverReceivedAtMs = Date.now()
   let claimedProgramAttemptId: string | null = null
   try {
     const user = await requireUser()
@@ -157,7 +159,7 @@ export async function POST(req: NextRequest) {
     if (Buffer.byteLength(rawPayload, 'utf8') > maxPayloadBytes) {
       return NextResponse.json({ error: 'حجم طلب التسليم كبير جدًا' }, { status: 413 })
     }
-    let parsedPayload: { examId?: string; answers?: SubmitAnswer[]; durationUsedMin?: number; proctoring?: { enabled?: boolean; log?: { t: number; type: string }[]; snapshot?: string } }
+    let parsedPayload: { examId?: string; attemptId?: string; answers?: SubmitAnswer[]; durationUsedMin?: number; proctoring?: { enabled?: boolean; log?: { t: number; type: string }[]; snapshot?: string } }
     try {
       parsedPayload = JSON.parse(rawPayload)
     } catch {
@@ -215,20 +217,10 @@ export async function POST(req: NextRequest) {
 
     const maxAttempts = await getExamMaxAttempts('PROGRAM')
     const completedAttemptsBeforeSubmit = typeof db.programExamAttempt.count === 'function'
-      ? await db.programExamAttempt.count({ where: { userId: user.id, examId, status: { in: COMPLETED_PROGRAM_ATTEMPT_STATUSES }, createdAt: { gte: EXAM_ATTEMPT_POLICY_SINCE } } })
+      ? await db.programExamAttempt.count({ where: { ...countedExamAttempts(user.id, EXAM_ATTEMPT_POLICY_SINCE), examId } })
       : 0
 
-    const ragContext = await buildSupervisorContext(user.id).catch(() => '')
-    const examAcademicContext = mergeContext(
-      ragContext,
-      `وضع المشرف الحالي: خبير قياس وتقويم.\nالبرنامج: ${exam.program.titleAr}.\nالامتحان: ${exam.title}.\nدرجة النجاح: ${exam.passScore}%.\nاستخدم السياق لفهم مستوى الطالب ونقاط ضعفه، لكن لا تمنحه نقاطاً إلا بناءً على إجابته والدليل الأكاديمي.`
-    )
-
     const answerMap = new Map(answers.map((a) => [a.questionId, a]))
-    const knowledgeIds = [...new Set(exam.questions.map((q) => q.knowledgeItemId).filter((id): id is string => Boolean(id)))]
-    // مصدر المقارنة للمقالي: نص مقطع الكتاب المخزّن نفسه يقود، لا الاقتباس
-    // القصير وحده — البنك قد يلتقط جزءًا فقط مما يقوله الكتاب.
-    const sourceByKnowledgeId = await buildEssaySourceMap(knowledgeIds)
 
     // 12.2: بيانات المراقبة الإلكترونية الاختيارية
     const procEnabled = !!proctoring?.enabled
@@ -244,6 +236,33 @@ export async function POST(req: NextRequest) {
       where: { userId: user.id, examId, status: 'STARTED' },
       orderBy: { createdAt: 'desc' },
     })
+    if (startedAttempt && parsedPayload.attemptId !== undefined && parsedPayload.attemptId !== startedAttempt.id) {
+      return NextResponse.json({ error: 'تغيّرت المحاولة. أعد فتح الامتحان.', code: 'ATTEMPT_CHANGED' }, { status: 409 })
+    }
+    if (!startedAttempt && typeof parsedPayload.attemptId === 'string' && parsedPayload.attemptId.trim()) {
+      const priorAttempt = await db.programExamAttempt.findFirst({
+        where: { id: parsedPayload.attemptId.trim(), userId: user.id, examId },
+        select: { id: true, status: true, score: true, passed: true },
+      })
+      if (priorAttempt) {
+        if (priorAttempt.status === 'EXPIRED') {
+          return NextResponse.json({ error: 'انتهت المحاولة وحُسبت صفر — انتهى وقت هذه المحاولة', code: 'ATTEMPT_EXPIRED' }, { status: 409 })
+        }
+        if (['SUBMITTED', 'GRADED', 'NEEDS_REVIEW'].includes(priorAttempt.status)) {
+          return NextResponse.json(
+            {
+              error: 'تم تسليم هذه المحاولة بالفعل',
+              code: 'ATTEMPT_SUBMITTED',
+              attemptId: priorAttempt.id,
+              status: priorAttempt.status,
+              score: priorAttempt.status === 'GRADED' ? priorAttempt.score : null,
+              passed: priorAttempt.status === 'GRADED' ? priorAttempt.passed : null,
+            },
+            { status: 409 },
+          )
+        }
+      }
+    }
     if (!startedAttempt && completedAttemptsBeforeSubmit >= maxAttempts) {
       return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
     }
@@ -252,13 +271,16 @@ export async function POST(req: NextRequest) {
     if (completedAttemptsBeforeSubmit >= maxAttempts) {
       return NextResponse.json({ error: 'استنفدت عدد محاولات هذا الاختبار', code: 'MAX_ATTEMPTS_REACHED', maxAttempts, attemptsUsed: completedAttemptsBeforeSubmit }, { status: 403 })
     }
-    const elapsedMs = Date.now() - startedAttempt.startedAt.getTime()
+    // Receipt time, not read-completion time: a submission that reached the
+    // server inside the official grace window stays valid even if preflight
+    // reads finish milliseconds after the cutoff.
+    const elapsedMs = Math.max(0, serverReceivedAtMs - startedAttempt.startedAt.getTime())
     const allowedMs = (exam.durationMin + 2) * 60 * 1000
     if (elapsedMs > allowedMs) {
       // An already-submitted attempt must never be overwritten as expired.
       await db.programExamAttempt.updateMany({
         where: { id: startedAttempt.id, userId: user.id, examId, status: 'STARTED' },
-        data: { status: 'EXPIRED', score: 0, finalScore: 0, passed: false, durationUsedMin: exam.durationMin + 2, submittedAt: new Date() },
+        data: { status: 'EXPIRED', score: 0, finalScore: 0, passed: false, durationUsedMin: exam.durationMin + 2, submittedAt: new Date(serverReceivedAtMs) },
       })
       return NextResponse.json({ error: 'انتهت المحاولة وحُسبت صفر — انتهى وقت هذه المحاولة', code: 'ATTEMPT_EXPIRED' }, { status: 409 })
     }
@@ -274,7 +296,7 @@ export async function POST(req: NextRequest) {
         data: {
           status: 'SUBMITTED',
           durationUsedMin: serverDurationUsedMin,
-          submittedAt: new Date(),
+          submittedAt: new Date(serverReceivedAtMs),
           proctoringEnabled: procEnabled,
           proctoringLog: procLog,
           proctoringSnapshot: procSnapshot,
@@ -308,6 +330,15 @@ export async function POST(req: NextRequest) {
     )
 
     try {
+    const ragContext = await buildSupervisorContext(user.id).catch(() => '')
+    const examAcademicContext = mergeContext(
+      ragContext,
+      `وضع المشرف الحالي: خبير قياس وتقويم.\nالبرنامج: ${exam.program.titleAr}.\nالامتحان: ${exam.title}.\nدرجة النجاح: ${exam.passScore}%.\nاستخدم السياق لفهم مستوى الطالب ونقاط ضعفه، لكن لا تمنحه نقاطاً إلا بناءً على إجابته والدليل الأكاديمي.`
+    )
+    const knowledgeIds = [...new Set(exam.questions.map((q) => q.knowledgeItemId).filter((id): id is string => Boolean(id)))]
+    // مصدر المقارنة للمقالي: نص مقطع الكتاب المخزّن نفسه يقود، لا الاقتباس
+    // القصير وحده — البنك قد يلتقط جزءًا فقط مما يقوله الكتاب.
+    const sourceByKnowledgeId = await buildEssaySourceMap(knowledgeIds)
     let totalScore = 0
     let maxTotal = 0
     const weakPoints: string[] = []
@@ -572,7 +603,7 @@ export async function POST(req: NextRequest) {
     // خيار إعادة التصحيح من شاشات المراجعة.
     await notifyAttemptGraded({ studentId: user.id, programId: exam.programId, studentName: user.name, examTitle: exam.title, score: roundedScore })
 
-    await db.examDraft.deleteMany({ where: { userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
+    await db.examDraft.deleteMany({ where: { id: examDraftId('PROGRAM', exam.programId, attempt.id), userId: user.id, examId, examType: 'PROGRAM' } }).catch(() => {})
 
     // Graduation is a separate, administratively approved transaction:
     // this submit only registers or refreshes it, and must never undo a

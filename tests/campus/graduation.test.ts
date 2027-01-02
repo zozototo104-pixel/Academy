@@ -49,6 +49,12 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     const ticket='a'.repeat(36),other='b'.repeat(36)
     const req=(query='?id=cert-1&action=receive',site='same-origin',key=ticket)=>new NextRequest('https://test.invalid/api/campus/graduation'+query,{headers:{'sec-fetch-site':site,'x-campus-ticket':key}})
     assert.equal((await GET(req())).status,401)
+    for (const [verified,status] of [[false,'ACTIVE'],[true,'DISABLED']]) {
+      user={id:'student',verified,status}
+      assert.equal((await GET(req())).status,403)
+      assert.equal((await POST(req('?id=cert-1&action=enter'))).status,403)
+      assert.equal(row.ceremony,undefined)
+    }
     user={id:'other',verified:true,status:'ACTIVE'}
     assert.equal((await GET(req())).status,404)
     user.id='student'
@@ -57,11 +63,24 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     assert.equal((await POST(req('?id=cert-1&action=enter','cross-site'))).status,400)
     assert.equal((await (await GET(req(''))).json()).events[0].name,undefined)
     const item=(await (await GET(req())).json()).events[0]
+    assert.equal(item.certificateId,'cert-1')
+    assert.equal(row.ceremony,undefined)
     assert.equal(item.name,'graduate')
+    assert.equal(item.programId,'p')
     assert.equal(item.serial,undefined)
+    row.enrollment.status='CERTIFIED'
+    assert.equal((await GET(req())).status,200)
+    row.enrollment.certificateNo='other'
+    assert.equal((await GET(req())).status,404)
+    row.enrollment.certificateNo='123'
+    row.enrollment.status='ACTIVE'
+    assert.equal((await GET(req())).status,404)
+    row.enrollment.status='COMPLETED'
     const enter=(key=ticket)=>POST(req('?id=cert-1&action=enter','same-origin',key))
     assert.equal((await POST(req())).status,409)
-    assert.equal((await enter()).status,200)
+    const started=await enter()
+    assert.equal(started.status,200)
+    assert.equal((await started.json()).events[0].started,true)
     assert.equal((await enter(other)).status,409)
     assert.equal((await POST(req('?id=cert-1&action=leave'))).status,200)
     assert.equal((await enter(other)).status,200)
@@ -70,6 +89,7 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     assert.equal((await enter()).status,200)
     const race=await Promise.all([POST(req()),POST(req())])
     assert.equal(race.filter(r=>r.status===200).length,1)
+    assert.equal((await race.find(r=>r.status===200).json()).events[0].completed,true)
     assert.equal((await enter()).status,410)
     const beforePhoto=JSON.stringify(row.ceremony)
     const restored=await GET(req('?id=cert-1&photo=1'))
@@ -80,6 +100,8 @@ test('private graduation rechecks owner, valid record and eligibility on receipt
     assert.equal((await GET(req())).status,410)
     assert.equal((await POST(req())).status,410)
     assert.equal((await (await GET(req(''))).json()).events[0].completed,true)
+    assert.equal((await (await GET(req(''))).json()).events[0].certificateId,'cert-1')
+    assert.equal(JSON.stringify(row.ceremony),beforePhoto)
     row.ceremony=null
     revoked=true
     assert.equal((await POST(req())).status,404)

@@ -1,5 +1,6 @@
 'use client'
 
+import { speakCampusReply } from '@/components/campus/campus-tts'
 import { useAppStore, api, getToken } from '@/lib/store'
 import { cleanAssistantReplyText } from '@/lib/utils'
 import { getSharedAudio, playOnSharedAudio, unlockAudioOnFirstGesture } from '@/lib/audioPlayer'
@@ -122,6 +123,13 @@ export function AIChatView() {
   const { user, navigate, activeProgramId, activeUnitId } = useAppStore()
   const { toast } = useToast()
   const { confirmAction, dialog: actionDialog } = useAdminActionDialog()
+  const [recordView, setRecordView] = useState<{ owner: string; program: string | null; text: string } | null>(null)
+  const localReader = useRef<(() => void) | null>(null)
+  const stopReader = useCallback(() => {
+    localReader.current?.()
+    localReader.current = null
+  }, [])
+  useEffect(() => stopReader, [user?.id, activeProgramId, stopReader])
   const [messages, setMessages] = useState<Msg[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
@@ -309,18 +317,34 @@ export function AIChatView() {
     }
   }, [toast])
 
-  const speak = useCallback(async (text: string, msgId: string) => {
+  const speak = useCallback(async (text: string, msgId: string, kind?: string | null) => {
+    stopReader()
     try {
+      // Treat unfinished streams as private until the server identifies the turn.
+      if (kind === 'STUDY_RECORD' || msgId.startsWith('tmp-ai-')) {
+        audioRef.current?.pause()
+        setSpeakingId(msgId)
+        const cancel = speakCampusReply(window.speechSynthesis, buildSpeechText(text), 1, () => {
+          localReader.current = null
+          setSpeakingId(null)
+        })
+        if (!cancel) throw new Error('قراءة سجلك تحتاج صوتًا عربيًا محليًا على جهازك. يمكنك قراءة النص هنا.')
+        localReader.current = cancel
+        return
+      }
       const url = await fetchSpeechUrl(text)
       await playSpeechUrl(url, msgId)
     } catch (e: any) {
       showSpeechError(e)
     }
-  }, [fetchSpeechUrl, playSpeechUrl, showSpeechError])
+  }, [fetchSpeechUrl, playSpeechUrl, showSpeechError, stopReader])
 
   const send = useCallback(async (textArg?: string, opts?: { voice?: boolean; fromVoiceLoop?: boolean }) => {
     const text = (textArg ?? input).trim()
     if (!text || (sending && !opts?.fromVoiceLoop)) return
+    const owner = useAppStore.getState().user?.id
+    const program = useAppStore.getState().activeProgramId
+    setRecordView(null)
     setInput('')
     setInterim('')
     const voice = !!opts?.voice
@@ -344,6 +368,7 @@ export function AIChatView() {
         let finalMessageId = assistantTempId
         let finalAgent: string | null = null
         let finalEngine: string | null = null
+        let finalKind: string | null = null
         setMessages((prev) => [...prev, {
           id: assistantTempId,
           role: 'assistant',
@@ -366,7 +391,7 @@ export function AIChatView() {
         })
         if (!res.ok || !res.body) {
           const data = await res.json().catch(() => ({}))
-          throw new Error(data?.error || `HTTP ${res.status}`)
+          throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { data })
         }
 
         const reader = res.body.getReader()
@@ -410,6 +435,7 @@ export function AIChatView() {
           void flushTypewriter()
         }
         const handleStreamEvent = (event: any) => {
+          if (event.kind === 'STUDY_RECORD') finalKind = event.kind
           if (event.type === 'chunk') {
             enqueueChunk(String(event.text || ''))
           } else if (event.type === 'done') {
@@ -445,23 +471,22 @@ export function AIChatView() {
 
         streamPartial = finalReply
         if (!doneEventReceived || !finalReply.trim()) throw new Error('لم يكتمل رد المشرف الذكي — أعد المحاولة')
-        setMessages((prev) => prev.map((m) => m.id === assistantTempId ? { ...m, id: finalMessageId, content: finalReply, agent: finalAgent, engine: finalEngine } : m))
-        if (autoSpeakRef.current) speak(finalReply, finalMessageId)
+        setMessages((prev) => prev.map((m) => m.id === assistantTempId ? { ...m, id: finalMessageId, content: finalReply, agent: finalAgent, engine: finalEngine, kind: finalKind } : m))
+        if (autoSpeakRef.current) void speak(finalReply, finalMessageId, finalKind)
         return
       }
 
-      const d = await api<{ reply: string; messageId: string; agent?: string; engine?: string }>('/api/chat', {
+      const d = await api<{ reply: string; messageId: string; agent?: string; engine?: string; kind?: string }>('/api/chat', {
         method: 'POST',
         body: JSON.stringify({ programId: useAppStore.getState().activeProgramId, message: text, mode: 'VOICE', context: unitCtx }),
       })
-      const aiMsg: Msg = { id: d.messageId, role: 'assistant', content: d.reply, mode: 'VOICE', agent: d.agent || null, engine: d.engine || null, time: new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }) }
-      let preparedVoiceUrl: string | null = null
-      if (autoSpeakRef.current) {
-        try { preparedVoiceUrl = await fetchSpeechUrl(d.reply) } catch (e) { showSpeechError(e) }
-      }
+      const aiMsg: Msg = { id: d.messageId, role: 'assistant', kind: d.kind, content: d.reply, mode: 'VOICE', agent: d.agent || null, engine: d.engine || null, time: new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }) }
       setMessages((prev) => [...prev, aiMsg])
-      if (autoSpeakRef.current && preparedVoiceUrl) playSpeechUrl(preparedVoiceUrl, d.messageId).catch(showSpeechError)
+      if (autoSpeakRef.current) void speak(d.reply, d.messageId, d.kind)
     } catch (e: any) {
+      if (owner && e.data?.code === 'STUDY_RECORD_AI_UNAVAILABLE' && typeof e.data.record === 'string') {
+        setRecordView({ owner, program, text: e.data.record })
+      }
       toast({ title: 'خطأ', description: e.message, variant: 'destructive' })
       if (!voice && streamPartial.trim()) {
         // The reply was cut, not lost: keep what reached the student and
@@ -475,7 +500,7 @@ export function AIChatView() {
     } finally {
       setSending(false)
     }
-  }, [input, sending, fetchSpeechUrl, playSpeechUrl, showSpeechError, speak, toast])
+  }, [input, sending, speak, toast])
 
   // Resume a cut reply from where it stopped, through the unchanged send
   // path: the saved partial is already in the conversation history, so a
@@ -543,6 +568,7 @@ export function AIChatView() {
       return
     }
     audioRef.current?.pause()
+    stopReader()
     try { window.speechSynthesis?.cancel() } catch (error) { console.warn('Failed to cancel speech synthesis before starting voice mode.', error) }
     try { agentRef.current?.stop() } catch (error) { console.warn('Failed to stop previous voice agent before restart.', error) }
     agentRef.current = null
@@ -625,6 +651,7 @@ export function AIChatView() {
       return
     }
     if (speakingId) {
+      stopReader()
       audioRef.current?.pause()
       try { window.speechSynthesis?.cancel() } catch (error) { console.warn('Failed to cancel speech synthesis before microphone input.', error) }
       speechUtteranceRef.current = null
@@ -750,6 +777,7 @@ export function AIChatView() {
     if (!(await confirmAction({ title: 'مسح المحادثة', description: 'هل تريد مسح محادثتك مع المشرف الذكي بالكامل؟ لا يمكن استرجاع رسائلها بعد الحذف.', confirmLabel: 'مسح المحادثة', tone: 'danger' }))) return
     try {
       await api('/api/chat', { method: 'DELETE' })
+      setRecordView(null)
       setMessages([])
       setFeedbackByMessage({})
       toast({ title: 'تم المسح', description: 'محادثتك مع المشرف الذكي فارغة الآن' })
@@ -909,6 +937,12 @@ export function AIChatView() {
           </div>
         </div>
 
+        {recordView && recordView.owner === user.id && recordView.program === activeProgramId && (
+          <details className="my-2 max-h-[40vh] overflow-auto rounded-lg border p-3 text-sm">
+            <summary className="cursor-pointer py-2 font-bold">تعذّر رد المشرف الذكي. عرض بيانات سجلي لهذا السؤال</summary>
+            <p className="whitespace-pre-wrap break-words">{recordView.text}</p>
+          </details>
+        )}
         <div ref={scrollRef} className={`aact-scroll flex-1 space-y-4 overflow-y-auto pb-24 pt-4 ${voiceMode ? 'hidden' : ''}`}>
           {loadingHistory ? <div className="flex h-full items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-[#c9a227]" /></div> : messages.length === 0 ? (
             <div className="mx-auto max-w-lg py-6 text-center">
@@ -931,7 +965,7 @@ export function AIChatView() {
                 )}
                 <div className={`mt-1.5 flex items-center justify-between gap-2 text-[10px] ${m.role === 'user' ? 'text-white/50' : 'text-[#a8841a]/70'}`}>
                   <span className="flex items-center gap-1.5">{m.time}{m.mode === 'VOICE' && <span className="flex items-center gap-0.5 font-bold"><Mic className="h-2.5 w-2.5" /> صوتي</span>}</span>
-                  {m.role === 'assistant' && <div className="flex items-center gap-1"><button onClick={() => submitMessageFeedback(m, 'HELPFUL')} disabled={feedbackBusyId === m.id} className={`rounded-full px-1.5 py-1 transition-all ${feedbackByMessage[m.id] === 'HELPFUL' ? 'bg-emerald-100 text-emerald-700' : 'opacity-60 hover:bg-white/50 hover:opacity-100'}`} title="هذا الرد مفيد"><ThumbsUp className="h-3.5 w-3.5" /></button><button onClick={() => { setFeedbackReason('TOO_GENERAL'); setFeedbackNote(''); setFeedbackDialog({ open: true, message: m }) }} disabled={feedbackBusyId === m.id} className={`rounded-full px-1.5 py-1 transition-all ${feedbackByMessage[m.id] === 'NEEDS_REVIEW' ? 'bg-red-100 text-red-700' : 'opacity-60 hover:bg-white/50 hover:opacity-100'}`} title="هذا الرد يحتاج مراجعة"><ThumbsDown className="h-3.5 w-3.5" /></button><button onClick={() => { if (speakingId === m.id) { audioRef.current?.pause(); try { window.speechSynthesis?.cancel() } catch (error) { console.warn('Failed to cancel speech synthesis from AI response playback button.', error) }; speechUtteranceRef.current = null; setSpeakingId(null) } else speak(m.content, m.id) }} className="opacity-60 transition-opacity hover:opacity-100" title="استمع للرد">{speakingId === m.id ? <span className="flex items-center gap-1 font-bold"><span className="aact-speak-wave"><span /><span /><span /><span /></span>يتحدث</span> : <Volume2 className="h-3.5 w-3.5" />}</button></div>}
+                  {m.role === 'assistant' && <div className="flex items-center gap-1"><button onClick={() => submitMessageFeedback(m, 'HELPFUL')} disabled={feedbackBusyId === m.id} className={`rounded-full px-1.5 py-1 transition-all ${feedbackByMessage[m.id] === 'HELPFUL' ? 'bg-emerald-100 text-emerald-700' : 'opacity-60 hover:bg-white/50 hover:opacity-100'}`} title="هذا الرد مفيد"><ThumbsUp className="h-3.5 w-3.5" /></button><button onClick={() => { setFeedbackReason('TOO_GENERAL'); setFeedbackNote(''); setFeedbackDialog({ open: true, message: m }) }} disabled={feedbackBusyId === m.id} className={`rounded-full px-1.5 py-1 transition-all ${feedbackByMessage[m.id] === 'NEEDS_REVIEW' ? 'bg-red-100 text-red-700' : 'opacity-60 hover:bg-white/50 hover:opacity-100'}`} title="هذا الرد يحتاج مراجعة"><ThumbsDown className="h-3.5 w-3.5" /></button><button onClick={() => { if (speakingId === m.id) { stopReader(); audioRef.current?.pause(); try { window.speechSynthesis?.cancel() } catch (error) { console.warn('Failed to cancel speech synthesis from AI response playback button.', error) }; speechUtteranceRef.current = null; setSpeakingId(null) } else void speak(m.content, m.id, m.partial ? 'STUDY_RECORD' : m.kind) }} className="opacity-60 transition-opacity hover:opacity-100" title="استمع للرد">{speakingId === m.id ? <span className="flex items-center gap-1 font-bold"><span className="aact-speak-wave"><span /><span /><span /><span /></span>يتحدث</span> : <Volume2 className="h-3.5 w-3.5" />}</button></div>}
                 </div>
               </div>
             </div>

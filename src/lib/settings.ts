@@ -166,20 +166,20 @@ export const DEFAULT_SETTINGS: SettingDef[] = [
 ]
 
 export async function getSettings(): Promise<Record<string, string>> {
-  const rows = await db.setting.findMany({ where: { NOT: { key: { startsWith: PROOF_INTENT_PREFIX } } } })
+  const rows = await db.setting.findMany({ where: { NOT: [{ key: { startsWith: PROOF_INTENT_PREFIX } }, { key: 'AI_AUTO_QUOTA_IDENTITY_V1' }, { key: { startsWith: 'AI_AUTO_QUOTA_COOLDOWN:' } }, { key: { startsWith: 'AI_QUOTA_LEASE_V1:' } }, { key: { startsWith: 'AI_QUOTA_COUNTER_V1:' } }, { key: { startsWith: 'AI_QUOTA_MAINTENANCE_V1:' } }] } })
   const map: Record<string, string> = {}
   for (const def of DEFAULT_SETTINGS) map[def.key] = def.value
   for (const r of rows) map[r.key] = r.value
   return map
 }
 
-export async function getSetting(key: string): Promise<string> {
-  const row = await db.setting.findUnique({ where: { key } })
+export async function getSetting(key: string, client: Pick<typeof db, 'setting'> = db): Promise<string> {
+  const row = await client.setting.findUnique({ where: { key } })
   return row?.value ?? DEFAULT_SETTINGS.find((d) => d.key === key)?.value ?? ''
 }
 
-export async function getSettingNum(key: string): Promise<number> {
-  const v = await getSetting(key)
+export async function getSettingNum(key: string, client: Pick<typeof db, 'setting'> = db): Promise<number> {
+  const v = await getSetting(key, client)
   const n = parseFloat(v)
   return isNaN(n) ? 0 : n
 }

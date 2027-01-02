@@ -8,7 +8,7 @@ import { HomeView } from '@/components/aact/HomeView'
 import { Loader2 } from 'lucide-react'
 import { unlockAudioOnFirstGesture } from '@/lib/audioPlayer'
 import { routeStateFromLocation } from '@/lib/app-routes'
-import { peekPendingMeetingInvite } from '@/lib/pending-meeting-invite'
+import { peekPendingMeetingInvite, pendingMeetingInvitePath } from '@/lib/pending-meeting-invite'
 
 const Office = dynamic(() => import('@/components/campus/Office'), { ssr:false })
 
@@ -221,7 +221,7 @@ export default function AppShellClient({ initialView }: { initialView: import('@
             const pendingInvite = peekPendingMeetingInvite()
             if (pendingInvite) {
               // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- صفحة الدعوة مسار Next مستقل خارج هذا التطبيق الأحادي
-              window.location.assign(`/meetings/${encodeURIComponent(pendingInvite)}`)
+              window.location.assign(pendingMeetingInvitePath(pendingInvite))
               return
             }
             navigate(targetView as any)

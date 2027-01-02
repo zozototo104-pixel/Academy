@@ -9,6 +9,12 @@ let questions: any[] = []
 let bankItems: any[] = []
 let qSeq = 0
 let startedAttempts = 0
+let attemptWindows: { startedAt: Date; questionSnapshot: string | null; status: string }[] = []
+const frozenAttempt = (elapsedMs: number, durationMin = 120) => ({
+  startedAt: new Date(Date.now() - elapsedMs),
+  questionSnapshot: JSON.stringify({ questions: [], durationMin, passScore: 55 }),
+  status: 'STARTED',
+})
 let pendingInvitations = 0
 
 const program = {
@@ -83,7 +89,13 @@ const fakeDb: any = {
       return { count: 1 }
     },
   },
-  comprehensiveExamAttempt: { count: async () => startedAttempts },
+  comprehensiveExamAttempt: {
+    count: async () => startedAttempts + attemptWindows.length,
+    findMany: async () => [
+      ...attemptWindows,
+      ...Array.from({ length: startedAttempts }, () => frozenAttempt(60_000)),
+    ],
+  },
   comprehensiveExamInvitation: { count: async () => pendingInvitations },
   comprehensiveExamQuestion: {
     groupBy: async ({ where }: any = {}) => {
@@ -197,6 +209,7 @@ beforeEach(() => {
   questions = []
   qSeq = 0
   startedAttempts = 0
+  attemptWindows = []
   pendingInvitations = 0
   bankItems = [
     {
@@ -367,6 +380,37 @@ describe('POST .../publish (archiving)', () => {
     expect(blocked.status).toBe(409)
     expect(exams[0].status).toBe('READY')
   })
+  for (const action of ['unpublish', 'archive'] as const) {
+    test(`${action} ignores a finished frozen window and preserves the attempt`, async () => {
+      const id = await createExam()
+      exams[0].status = 'READY'
+      exams[0].durationMin = 480
+      attemptWindows = [frozenAttempt(10 * 60_000 + 20_000, 10)]
+      const before = structuredClone(attemptWindows)
+      const response = await publishRoute.POST(req(`/api/admin/comprehensive-exams/${id}/publish`, 'POST', { action }), ctx(id))
+      expect(response.status).toBe(200)
+      expect(exams[0].status).toBe(action === 'archive' ? 'ARCHIVED' : 'DRAFT')
+      expect(attemptWindows).toEqual(before)
+    })
+  }
+
+  test('retirement keeps an attempt protected during network grace and keeps unknown legacy terms blocked', async () => {
+    const id = await createExam()
+    exams[0].status = 'READY'
+    for (const attempt of [
+      frozenAttempt(10 * 60_000 + 1_000, 10),
+      { ...frozenAttempt(48 * 60 * 60_000), questionSnapshot: '[]' },
+      { ...frozenAttempt(48 * 60 * 60_000), questionSnapshot: '{"questions":[],"durationMin":120}' },
+      { ...frozenAttempt(48 * 60 * 60_000), startedAt: new Date(NaN) },
+    ]) {
+      attemptWindows = [attempt]
+      const response = await publishRoute.POST(req(`/api/admin/comprehensive-exams/${id}/publish`, 'POST', { action: 'archive' }), ctx(id))
+      expect(response.status).toBe(409)
+      expect((await response.json()).activeAttempts).toBe(1)
+      expect(exams[0].status).toBe('READY')
+    }
+  })
+
   test('refuses to archive an exam with active attempts or pending invitations', async () => {
     const id = await createExam()
     startedAttempts = 1

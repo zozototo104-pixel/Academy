@@ -8,9 +8,9 @@ import { sendEmail, getSmtpConfig, emailTemplate } from '@/lib/mailer'
 import { ensureGeminiKey, hasGemini, invalidateGeminiKeyCache, normalizeGeminiModelName, geminiActiveLiveModel, isValidGeminiLiveModel, geminiApiKey, isQuotaError, isAuthError, isModelUnavailableError, isInvalidArgumentError, geminiKeyDiagnostics, geminiTestConnection } from '@/lib/gemini'
 import { localAgentDiagnostics, testLocalAgentConnection } from '@/lib/open-source-llm'
 import { getGatewayConfig, paymentDiagnostics } from '@/lib/payments'
-import { assertPublicCustomTextAiUrl, forgetCustomTextAiProviderRuntimeState, CUSTOM_AI_PROVIDERS_SETTING, CUSTOM_AI_PROVIDER_REFERENCE_KEYS, customTextAiKeySetting, isCustomTextAiProviderId, parseCustomTextAiProviders, settingsAfterCustomTextAiProviderDeletion, refreshCustomTextAiFreeModels, refreshDiscoveryForProvider, clearTextAiRouterState, textAiCheckAllModelHealth, textAiDiagnostics, textAiDiscoveredModelsForProvider, textAiFreeModelsForProvider, textAiModelHealthSnapshot, textAiRouterStateSnapshot, textAiTestConnection } from '@/lib/text-ai'
+import { textAiInventorySnapshot, assertPublicCustomTextAiUrl, forgetCustomTextAiProviderRuntimeState, CUSTOM_AI_PROVIDERS_SETTING, CUSTOM_AI_PROVIDER_REFERENCE_KEYS, customTextAiKeySetting, isCustomTextAiProviderId, parseCustomTextAiProviders, settingsAfterCustomTextAiProviderDeletion, refreshCustomTextAiFreeModels, refreshDiscoveryForProvider, clearTextAiRouterState, textAiCheckAllModelHealth, textAiDiagnostics, textAiDiscoveredModelsForProvider, textAiFreeModelsForProvider, textAiModelHealthSnapshot, textAiRouterStateSnapshot, textAiTestConnection } from '@/lib/text-ai'
 import { clearSecretCache, decryptSecret, encryptSecret, hasSecretEncryptionKey, isEncryptedSecret, isMaskedSecret, isSecretKeyName, redactDeep, redactSecrets, secretLast4 } from '@/lib/secret-crypto'
-import { AI_AUTO_MODE_TRANSITIONS_KEY, isAutoModeEnabled, parseAutoModeTransitions, recordAutoModeTransition } from '@/lib/ai-auto-mode'
+import { AI_AUTO_MODE_TRANSITIONS_KEY, autoRankingKey, isAutoModeEnabled, parseAutoRanking, parseAutoModeTransitions, recordAutoModeTransition } from '@/lib/ai-auto-mode'
 
 const NextResponse = {
   json: (body: unknown, init?: ResponseInit) => UnsafeNextResponse.json(redactDeep(body), init),
@@ -23,6 +23,7 @@ const SYSTEM_KEYS = [
   'PAYPAL_CLIENT_ID', 'PAYPAL_SECRET', 'PAYPAL_API_BASE',
   'USDT_WALLET_ADDRESS', 'USDT_BINANCE_PAY_USER_ID', 'USDT_BINANCE_PAY_QR_IMAGE_URL', 'USDT_NETWORK', 'USDT_PAYMENT_INSTRUCTIONS',
   'TURN_URL', 'TURN_TCP_URL', 'TURN_USERNAME', 'TURN_CREDENTIAL', 'STUN_URLS',
+  'CAMPUS_GEMINI_LIVE_PAID_API_KEY', 'CAMPUS_GEMINI_LIVE_ENABLED', 'CAMPUS_GEMINI_LIVE_SESSION_MINUTES', 'CAMPUS_GEMINI_LIVE_ADMIN_SESSION_MINUTES',
   'GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_TEXT_MODEL', 'GEMINI_TTS_MODEL', 'GEMINI_LIVE_MODEL', 'GEMINI_SUPERVISOR_LIVE_MODEL', 'GEMINI_DISCUSSION_LIVE_MODEL', 'GEMINI_DISCUSSION_THINKING_LEVEL', 'GEMINI_TTS_VOICE',
   'TAVILY_API_KEY',
   'COMPREHENSIVE_EXAM_WHATSAPP_TEMPLATE', 'COMPREHENSIVE_EXAM_WHATSAPP_LANGUAGE', 'COMPREHENSIVE_EXAM_WHATSAPP_WABA_ID',
@@ -300,6 +301,17 @@ export async function PATCH(req: NextRequest) {
     if (!Number.isInteger(callsPerRun) || callsPerRun < 1 || callsPerRun > 10) {
       return NextResponse.json({ error: 'عدد محاولات التصحيح في تشغيل واحد يجب أن يكون من 1 إلى 10' }, { status: 400 })
     }
+    // An enabled campus provider is an explicit attestation about the exact
+    // encrypted key being saved. A changed key cannot inherit an older approval.
+    for (const key of ['CAMPUS_GEMINI_LIVE_SESSION_MINUTES','CAMPUS_GEMINI_LIVE_ADMIN_SESSION_MINUTES']) {
+      if (!(key in body) || String(body[key] ?? '').trim()==='') continue
+      const minutes=Number(body[key])
+      if (!Number.isInteger(minutes)||minutes<1||minutes>30) return NextResponse.json({error:'مدة جلسة صوت المقر بين دقيقة واحدة و30 دقيقة.'},{status:400})
+    }
+    if (body.CAMPUS_GEMINI_LIVE_ENABLED === 'true' && isMaskedSecret(String(body.CAMPUS_GEMINI_LIVE_PAID_API_KEY ?? ''))) {
+      const existing=await db.setting.findUnique({where:{key:'CAMPUS_GEMINI_LIVE_PAID_API_KEY'}})
+      if (!existing?.value||!isEncryptedSecret(existing.value))return NextResponse.json({error:'اضبط مفتاح مشروع Gemini المدفوع للمقر أولًا.'},{status:400})
+    }
     const updates: string[] = []
     // Step 8 — transitions log: the toggle value BEFORE this save, so a
     // real auto<->manual switch can be recorded afterwards. A missing
@@ -319,6 +331,7 @@ export async function PATCH(req: NextRequest) {
         value = encryptSecret(value)
         await audit(admin, 'AI_KEY_UPDATED', 'Setting', key, `${key}:${last4}`)
       }
+      if (key === 'CAMPUS_GEMINI_LIVE_ENABLED') value = value === 'true' ? 'true' : 'false'
       if (key === 'AI_ROUTER_POLICY_SOURCE') {
         value = value === 'admin' ? 'admin' : 'legacy'
       }
@@ -397,6 +410,13 @@ export async function PATCH(req: NextRequest) {
         create: { key: AI_AUTO_MODE_TRANSITIONS_KEY, value: JSON.stringify(nextTransitions) },
         update: { value: JSON.stringify(nextTransitions) },
       })
+    }
+    if ('CAMPUS_GEMINI_LIVE_ENABLED' in body || updates.includes('CAMPUS_GEMINI_LIVE_PAID_API_KEY')) {
+      const { CAMPUS_LIVE_PAID_ATTESTATION, campusPaidKeyFingerprint } = await import('@/lib/campus-gemini-live-access')
+      const key=await db.setting.findUnique({where:{key:'CAMPUS_GEMINI_LIVE_PAID_API_KEY'}})
+      const attested=body.CAMPUS_GEMINI_LIVE_ENABLED==='true' && !!key?.value && isEncryptedSecret(key.value)
+      const value=attested ? campusPaidKeyFingerprint(key!.value) : ''
+      await db.setting.upsert({where:{key:CAMPUS_LIVE_PAID_ATTESTATION},create:{key:CAMPUS_LIVE_PAID_ATTESTATION,value},update:{value}})
     }
     clearSecretCache()
     if (updates.some((k) => k.startsWith('GEMINI_'))) invalidateGeminiKeyCache()
@@ -533,6 +553,7 @@ export async function POST(req: NextRequest) {
           where: {
             OR: [
               { key: { startsWith: `AI_MODELS_AVAILABLE:${id}:` } },
+              { key: { startsWith: `AI_TEXT_INVENTORY:${id}:` } },
               { key: { startsWith: `AI_COOLDOWN:${id}:` } },
               { key: { startsWith: `AI_NO_BALANCE:${id}:` } },
               { key: { startsWith: `AI_MODEL_DEAD:${id}:` } },
@@ -583,7 +604,7 @@ export async function POST(req: NextRequest) {
       const id = String(body?.id || '')
       if (!isCustomTextAiProviderId(id)) return NextResponse.json({ error: 'المزوّد غير صالح' }, { status: 400 })
       try {
-        const catalog = await refreshCustomTextAiFreeModels(id)
+        const catalog = await refreshCustomTextAiFreeModels(id, false, true)
         return NextResponse.json({ ok: true, ...catalog })
       } catch {
         return NextResponse.json({ error: 'تعذر تحديث نماذج المزوّد. راجع الرابط والمفتاح وتفعيل المزوّد.' }, { status: 400 })
@@ -598,7 +619,7 @@ export async function POST(req: NextRequest) {
       const id = String(body?.id || '').trim().toUpperCase()
       if (!id || id === 'AUTO' || isCustomTextAiProviderId(id)) return NextResponse.json({ error: 'المزوّد غير صالح' }, { status: 400 })
       try {
-        const catalog = await refreshDiscoveryForProvider(id)
+        const catalog = await refreshDiscoveryForProvider(id, false, false, true, true)
         return NextResponse.json({ ok: true, ...catalog })
       } catch {
         return NextResponse.json({ error: 'تعذر تحديث نماذج المزوّد. راجع الرابط والمفتاح.' }, { status: 400 })
@@ -714,12 +735,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, title: 'فشل اختبار Gemini', message: String(test.error || 'تعذر الاتصال بـ Gemini').slice(0, 300), gemini: diag })
     }
     if (action === 'text-ai-models') {
-      const result = await textAiFreeModelsForProvider(modelProvider)
+      const result = await textAiFreeModelsForProvider(modelProvider, { awaitInventory: true })
       return NextResponse.json({ ok: true, ...result })
     }
     if (action === 'text-ai-model-health') {
       const provider = String(modelProvider || '').trim().toUpperCase()
-      const catalog = provider ? await textAiFreeModelsForProvider(provider) : { models: [], provider: '', message: '', discoveredCount: 0, staticCount: 0 }
+      const catalog = provider ? await textAiFreeModelsForProvider(provider, { awaitInventory: true }) : { models: [], provider: '', message: '', discoveredCount: 0, staticCount: 0 }
       const rows = await db.setting.findMany({
         where: {
           OR: [
@@ -775,7 +796,47 @@ export async function POST(req: NextRequest) {
         .sort((a, b) => b.score - a.score)
         .slice(0, 5)
       const health = await textAiModelHealthSnapshot()
-      return NextResponse.json({ ok: true, provider, available: catalog.models || [], excluded, top, health })
+      return NextResponse.json({ ok: true, provider, inventory: await textAiInventorySnapshot(provider), available: catalog.models || [], excluded, top, health })
+    }
+    if (action === 'text-ai-check-ranking-batch') {
+      // A bounded CHAT-ranking sweep, never an arbitrary model/key request.
+      // Each batch is authorized against the current roster and same actor.
+      const provider = body?.provider
+      const models = body?.models
+      if (body?.actorId !== admin.id) return NextResponse.json({ error: 'تغيرت جلسة الإدارة؛ توقف الفحص' }, { status: 403 })
+      if (typeof provider !== 'string' || !Array.isArray(models) || models.length < 1 || models.length > 3
+        || models.some(model => typeof model !== 'string' || !model || model.length > 200)
+        || new Set(models).size !== models.length) {
+        return NextResponse.json({ error: 'دفعة نماذج غير صالحة' }, { status: 400 })
+      }
+      const [mode, stored] = await Promise.all([
+        db.setting.findUnique({ where: { key: 'AI_AUTO_MODE_ENABLED' } }),
+        db.setting.findUnique({ where: { key: autoRankingKey('CHAT') } }),
+      ])
+      if (!isAutoModeEnabled(mode?.value)) return NextResponse.json({ error: 'الوضع التلقائي غير مفعل' }, { status: 409 })
+      const roster = parseAutoRanking(stored?.value)
+      if (!models.every(model => roster.some(candidate => candidate.provider === provider && candidate.model === model))) {
+        return NextResponse.json({ error: 'تغيرت قائمة نماذج المحادثة؛ توقف الفحص' }, { status: 409 })
+      }
+      // Let the shared health path apply current paid, readiness and capability
+      // rules. No generative fallback or second request is made by this action.
+      const result = await textAiCheckAllModelHealth({ provider, models, maxMs: 110_000 })
+      const seen = new Set<string>()
+      const results = result.results.flatMap(row => {
+        if (row.provider !== provider || !models.includes(row.model) || seen.has(row.model)) return []
+        seen.add(row.model)
+        const status = row.status
+        const outcome = row.skipped === 'PAID_BLOCKED' || status === 402 ? 'paid'
+          : row.skipped === 'UNSUPPORTED_TEXT_MODEL' ? 'nontext'
+          : status === 429 ? 'cooldown'
+          : row.skipped === 'DEADLINE' ? 'unattempted'
+          : row.skipped ? 'unavailable'
+          : row.ok && row.chatChallengePassed === true ? 'success'
+          : row.ok ? 'invalid'
+          : 'unavailable'
+        return [{ provider, model: row.model, outcome, skipped: row.skipped, status }]
+      })
+      return NextResponse.json({ ok: true, complete: seen.size === models.length && !results.some(row => row.outcome === 'unattempted' || row.skipped === 'KEY_CHANGED' || row.skipped === 'READINESS_UNAVAILABLE'), results })
     }
     if (action === 'text-ai-check-all') {
       return NextResponse.json({ ok: true, ...(await textAiCheckAllModelHealth({ maxMs: 40_000 })) })

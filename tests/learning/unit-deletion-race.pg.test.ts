@@ -43,7 +43,7 @@ const createUnit=async(title:string)=>{
   return {...unit,revision:unitPackageRevision(unit)}
 }
 type Fixture=Awaited<ReturnType<typeof createUnit>>
-const start=(u:Fixture)=>{actor=student;return detail.GET(request('GET','/api/exam/detail?examId='+u.exam!.id))}
+const start=(u:Fixture)=>{actor=student;return detail.POST(request('POST','/api/exam/detail',{examId:u.exam!.id}))}
 const remove=(u:Fixture,adminPath:boolean)=>{
   actor=adminPath?admin:supervisor
   return adminPath

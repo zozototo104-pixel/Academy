@@ -40,12 +40,19 @@ const headers = {
   'X-Robots-Tag': 'noindex, nofollow',
 }
 
-export async function GET(_req: Request, { params }: { params: Promise<{ sessionId: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ sessionId: string }> }) {
   const { sessionId } = await params
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) {
     return new Response(null, { status: 404, headers })
   }
   // This document is a generic shell. Access, issuance and attendance are
   // checked only by the existing authenticated POST after a deliberate tap.
-  return new Response(ROOM_HTML, { headers })
+  const campusPrograms = new URL(req.url).searchParams.getAll('campusProgram')
+  const program = campusPrograms.length === 1 ? campusPrograms[0] : ''
+  // Only a program identifier is accepted. The linked board checks the signed-in
+  // student's own program again; this is navigation, never a grant of access.
+  const html = /^[A-Za-z0-9_-]{1,128}$/.test(program)
+    ? ROOM_HTML.replace('href="/dashboard?tab=lectures"', `href="/campus/lectures/${program}?view=meetings"`)
+    : ROOM_HTML
+  return new Response(html, { headers })
 }

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireUser } from '@/lib/auth'
+import { studentAdmissionOwnershipWhere } from '@/lib/student-record-ownership'
 import { nextInvoiceNo } from '@/lib/settings'
 import { applyScholarshipToNewInvoiceData } from '@/lib/payment-waivers'
 import { getAdmissionTuitionPlan, roundMoney } from '@/lib/tuition-installments'
@@ -12,12 +13,12 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const admissionId = String(body?.admissionId || '')
     const amount = roundMoney(Number(body?.amount || 0))
-    if (!admissionId || amount <= 0) {
+    if (!admissionId || !Number.isFinite(amount) || amount <= 0) {
       return NextResponse.json({ error: 'حدد الطلب والمبلغ' }, { status: 400 })
     }
 
     const app = await db.admissionApplication.findFirst({
-      where: { id: admissionId, OR: [{ userId: user.id }, { email: user.email }] },
+      where: { id: admissionId, ...studentAdmissionOwnershipWhere(user) },
       select: {
         id: true,
         userId: true,
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest) {
         fullName: true,
         reference: true,
         program: true,
+        programId: true,
         status: true,
       },
     })
@@ -74,6 +76,14 @@ export async function POST(req: NextRequest) {
       try {
         payment = await db.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM "AdmissionApplication" WHERE id = ${app.id} FOR UPDATE`
+          // The actor and exact programme must still match after the lock.
+          // Earlier eligibility/amount checks cannot authorize a reassigned row.
+          const locked = await tx.admissionApplication.findFirst({
+            where: { id: app.id, ...studentAdmissionOwnershipWhere(user) },
+            select: { id: true, userId: true, programId: true, program: true, status: true, fullName: true, email: true },
+          })
+          if (!locked || locked.userId !== app.userId || locked.programId !== app.programId ||
+              locked.program !== app.program || locked.status !== app.status) throw new Error('INSTALLMENT_ADMISSION_CHANGED')
           const existingPending = await tx.payment.findFirst({
             where: { admissionId: app.id, purpose: 'TUITION_INSTALLMENT', status: 'UNPAID' },
             select: { invoiceNo: true },
@@ -81,19 +91,35 @@ export async function POST(req: NextRequest) {
           if (existingPending) {
             throw new Error(`DUPLICATE_INSTALLMENT:${existingPending.invoiceNo}`)
           }
+          // The original approval is part of the eligibility evidence. Lock
+          // it after the admission, then read the canonical plan using this
+          // transaction, not the global client's earlier snapshot.
+          if (plan.appealId) await tx.$queryRaw`SELECT id FROM "TuitionInstallmentAppeal" WHERE id = ${plan.appealId} FOR UPDATE`
+          const currentPlan = await getAdmissionTuitionPlan(app.id, undefined, tx)
+          if (!currentPlan || !currentPlan.applicationFeePaid ||
+              currentPlan.appealStatus !== 'APPROVED' || currentPlan.appealId !== plan.appealId) {
+            throw new Error('INSTALLMENT_PLAN_CHANGED')
+          }
+          const lockedInitialRemaining =
+            currentPlan.approvedInitialAmount !== null && locked.status === 'AWAITING_TUITION'
+              ? roundMoney(Math.max(0, currentPlan.approvedInitialAmount - currentPlan.paidTuition))
+              : 0
+          if (lockedInitialRemaining > 0 && Math.abs(amount - lockedInitialRemaining) > 0.009) {
+            throw new Error('INSTALLMENT_PLAN_CHANGED')
+          }
           const balance = await readTuitionCollectionBalance(app.id, tx)
-          if (!balance || amount > balance.remaining) throw new Error('TUITION_BALANCE_CHANGED')
+          if (!balance || amount > currentPlan.remainingTuition || amount > balance.remaining) throw new Error('TUITION_BALANCE_CHANGED')
           const installmentInvoiceData = await applyScholarshipToNewInvoiceData(tx, {
-            invoiceNo: await nextInvoiceNo(),
+            invoiceNo: await nextInvoiceNo(tx),
             purpose: 'TUITION_INSTALLMENT',
-            description: `دفعة جزئية من الرسوم الدراسية — ${app.program}`,
+            description: `دفعة جزئية من الرسوم الدراسية — ${locked.program}`,
             amount,
             currency: 'USD',
             status: 'UNPAID',
             admissionId: app.id,
-            userId: app.userId || user.id,
-            payerName: app.fullName,
-            payerEmail: app.email,
+            userId: locked.userId || user.id,
+            payerName: locked.fullName,
+            payerEmail: locked.email,
           })
           return tx.payment.create({ data: installmentInvoiceData })
         })
@@ -111,6 +137,8 @@ export async function POST(req: NextRequest) {
       const invoiceNo = String(e.message).split(':')[1] || ''
       return NextResponse.json({ error: `توجد فاتورة دفعة غير مسددة بالفعل (${invoiceNo}). ادفعها أو راجع الإدارة قبل إنشاء دفعة جديدة.` }, { status: 409 })
     }
+    if (e?.message === 'INSTALLMENT_ADMISSION_CHANGED') return NextResponse.json({ error: 'تغيّر ارتباط الطلب أو البرنامج أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.', code: 'INSTALLMENT_ADMISSION_CHANGED' }, { status: 409 })
+    if (e?.message === 'INSTALLMENT_PLAN_CHANGED') return NextResponse.json({ error: 'تغيّرت خطة التقسيط أو الدفعة الأولى أو حالة رسوم التقديم. حدّث الصفحة قبل إنشاء القسط.', code: 'INSTALLMENT_PLAN_CHANGED' }, { status: 409 })
     if (e?.message === 'TUITION_BALANCE_CHANGED') return NextResponse.json({ error: 'تغيّر الرصيد المتبقي أثناء المعالجة. حدّث الصفحة قبل إنشاء القسط.' }, { status: 409 })
     console.error('installment payment POST error:', e)
     return NextResponse.json({ error: 'تعذر إنشاء دفعة جزئية' }, { status: 500 })

@@ -85,8 +85,10 @@ export async function getCurrentCohortContentScope(
   userId: string,
   programId: string,
   now = new Date(),
+  expectedEnrollmentId?:string,
 ) {
-  const enrollment = await readPinnedVersion(client, { userId_programId: { userId, programId } })
+  const enrollment = await readPinnedVersion(client, expectedEnrollmentId?{id:expectedEnrollmentId,userId,programId}:{ userId_programId: { userId, programId } })
+  if(expectedEnrollmentId&&!enrollment)throw Error('CAMPUS_BOUND_ENROLLMENT_CHANGED')
   if (!enrollment?.cohortCurriculumVersionId) return requirementsFor(null)
   const version = assertAcademicVersion(enrollment, programId)
   const [membership] = enrollment.cohortMemberships
