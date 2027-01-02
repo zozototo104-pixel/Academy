@@ -426,7 +426,7 @@ export function HomeView() {
   const featured = programs.find((p) => p.slug === 'professional-consulting-skills')
 
   return (
-    <div className="aact-fade-in">
+    <div className="aact-fade-in aact-home-2027 font-cairo">
       {user?.role === 'ADMIN' && (
         <div className="border-b-4 border-[#c9a227] bg-[#0f2b46]">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -444,7 +444,7 @@ export function HomeView() {
         </div>
       )}
 
-      <div className="aact-ticker relative z-20 border-y-2 border-[#bf1646]/70 bg-[#1d2947]">
+      <div className="aact-ticker aact-home-ticker-2027 relative z-20 border-y-2 border-[#bf1646]/70 bg-[#1d2947]">
         <div className="mx-auto flex max-w-7xl items-stretch">
           <div className="z-10 flex shrink-0 items-center gap-1.5 border-l-2 border-[#17223e] bg-[#d2ad5a] px-3 py-2 text-[10px] font-black text-[#1d2947] sm:px-4 sm:text-[11px]">
             <Sparkles className="h-3.5 w-3.5 shrink-0" />
@@ -479,15 +479,15 @@ export function HomeView() {
           <img src={ACADEMY_IMAGES.heroBg} alt="" className="h-full w-full object-cover saturate-[0.85]" />
         </div>
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06142a]/55 via-[#06142a]/40 to-[#06142a]/70" aria-hidden="true" />
-        <div className="relative mx-auto grid max-w-7xl items-center gap-8 px-4 py-10 sm:py-12 lg:min-h-[560px] lg:grid-cols-[1fr_0.92fr] lg:py-14">
-          <div className="order-2 text-center lg:order-1 lg:text-right">
-            <Badge className="mb-4 border-[#bf1646]/45 bg-[#bf1646]/18 text-white hover:bg-[#bf1646]/18">
+        <div className="aact-home-hero-grid-2027 relative mx-auto grid max-w-7xl items-center gap-8 px-4 py-10 sm:py-12 lg:min-h-[560px] lg:grid-cols-[1fr_0.92fr] lg:py-14">
+          <div className="aact-home-hero-copy-2027 order-2 text-center lg:order-1 lg:text-right">
+            <Badge className="aact-home-eyebrow-2027 mb-4 border-[#bf1646]/45 bg-[#bf1646]/18 text-white hover:bg-[#bf1646]/18">
               <Sparkles className="ml-1 h-3.5 w-3.5 text-[#d2ad5a]" />
               أكاديمية مهنية بمعايير دولية منذ 2016
             </Badge>
             <h1 className="text-4xl font-black leading-[1.22] sm:text-5xl lg:text-6xl lg:leading-[1.18]">
               أهلاً بكم في
-              <span className="block text-[#bf1646]">الأكاديمية الأمريكية</span>
+              <span className="aact-home-title-gold-2027 block text-[#bf1646]">الأكاديمية الأمريكية</span>
               <span className="block text-[#f8f8fb]">للاستشارات والتدريب</span>
             </h1>
             <p className="mx-auto mt-5 max-w-full text-center text-sm font-black leading-8 tracking-normal text-white/84 sm:text-base sm:tracking-[0.08em] lg:mx-0 lg:text-right">
@@ -502,7 +502,7 @@ export function HomeView() {
               </p>
             )}
             <div className="mt-7 flex flex-wrap justify-center gap-3 lg:justify-start">
-              <Button size="lg" onClick={() => navigate('programs')} className="rounded-full border-2 border-[#bf1646] bg-[#bf1646] px-8 text-white shadow-lg shadow-[#bf1646]/30 hover:bg-[#a61139]">
+              <Button size="lg" onClick={() => navigate('programs')} className="aact-home-cta-2027 rounded-full border-2 border-[#bf1646] bg-[#bf1646] px-8 text-white shadow-lg shadow-[#bf1646]/30 hover:bg-[#a61139]">
                 استكشف برامجنا
                 <ChevronLeft className="mr-1 h-4 w-4" />
               </Button>
@@ -517,10 +517,10 @@ export function HomeView() {
           </div>
 
           <div className="order-1 lg:order-2">
-            <div className="relative mx-auto max-w-[420px] pb-10 sm:max-w-[460px] lg:max-w-[480px] lg:pb-12">
-              <div className="absolute -right-6 top-5 h-36 w-36 rounded-full bg-[#bf1646]/30 blur-3xl" aria-hidden="true" />
+            <div className="aact-home-hero-art-2027 relative mx-auto max-w-[420px] pb-10 sm:max-w-[460px] lg:max-w-[480px] lg:pb-12">
+              <div className="aact-home-photo-glow-2027 absolute -right-6 top-5 h-36 w-36 rounded-full bg-[#bf1646]/30 blur-3xl" aria-hidden="true" />
               <div className="absolute -left-6 bottom-6 h-44 w-44 rounded-full bg-[#b08a38]/25 blur-3xl" aria-hidden="true" />
-              <div className="relative overflow-hidden rounded-[2.25rem] border border-white/15 bg-white/8 shadow-2xl ring-1 ring-white/10">
+              <div className="aact-home-photo-2027 relative overflow-hidden rounded-[2.25rem] border border-white/15 bg-white/8 shadow-2xl ring-1 ring-white/10">
                 <img src={ACADEMY_IMAGES.heroGroup} alt="طلاب وخريجون من الأكاديمية الأمريكية" className="aspect-[5/4] w-full object-cover sm:aspect-[5/4] lg:aspect-[4/3]" loading="eager" decoding="async" />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#1d2947]/78 via-transparent to-transparent" aria-hidden="true" />
                 <div className="aact-reveal-manual aact-feature-badge absolute bottom-5 right-5 rounded-2xl border border-white/15 bg-[#1d2947]/82 px-4 py-3 text-right backdrop-blur">
@@ -528,7 +528,7 @@ export function HomeView() {
                   <span className="text-xs font-black text-white/78">مسيرة مهنية موثقة</span>
                 </div>
               </div>
-              <div className="absolute -bottom-1 -left-2 w-[48%] overflow-hidden rounded-[1.65rem] border-[6px] border-white bg-white shadow-2xl sm:-left-7 sm:w-[44%]">
+              <div className="aact-home-photo-accent-2027 absolute -bottom-1 -left-2 w-[48%] overflow-hidden rounded-[1.65rem] border-[6px] border-white bg-white shadow-2xl sm:-left-7 sm:w-[44%]">
                 <img src={ACADEMY_IMAGES.heroSolo} alt="خريجة من الأكاديمية الأمريكية" className="aspect-square w-full object-cover" />
               </div>
             </div>
@@ -543,7 +543,7 @@ export function HomeView() {
             ].map((s) => {
               const Icon = s.icon
               return (
-                <div key={s.l} className="rounded-[1.75rem] border border-white/10 bg-[#bf1646]/92 px-4 py-6 text-center shadow-xl shadow-[#111827]/15 backdrop-blur">
+                <div key={s.l} className="aact-home-stat-2027 rounded-[1.75rem] border border-white/10 bg-[#bf1646]/92 px-4 py-6 text-center shadow-xl shadow-[#111827]/15 backdrop-blur">
                   <Icon className="mx-auto mb-3 h-7 w-7 text-white/88" />
                   <div className="text-4xl font-black text-white sm:text-5xl">{'pending' in s && s.pending ? '...' : <CountUp to={s.v} suffix={s.s} />}</div>
                   <div className="mt-3 text-sm font-black text-white/88 sm:text-base">{s.l}</div>
@@ -613,15 +613,15 @@ export function HomeView() {
             const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
               && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
             return (
-              <Card key={s.slug} className="aact-card group overflow-hidden border-[#1d2947]/10 bg-white">
+              <Card key={s.slug} className="aact-card aact-home-service-2027 group overflow-hidden border-[#1d2947]/10 bg-white">
                 <div className="relative h-40 overflow-hidden bg-[#1d2947]">
                   <img src={image} alt={s.titleAr} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#1d2947]/72 via-[#1d2947]/10 to-transparent" />
-                  <span className="absolute bottom-3 right-3 rounded-2xl bg-white/90 px-3 py-1 text-[10px] font-black text-[#bf1646] shadow">خدمة مهنية</span>
+                  <span className="aact-home-service-badge-2027 absolute bottom-3 right-3 rounded-2xl bg-white/90 px-3 py-1 text-[10px] font-black text-[#bf1646] shadow">خدمة مهنية</span>
                 </div>
                 <CardContent className="flex h-full flex-col p-5">
                   <div className="mb-3 flex items-start justify-between gap-3">
-                    <span className="rounded-2xl bg-[#0f2b46] p-3 text-[#e0b83a]"><Icon className="h-6 w-6" /></span>
+                    <span className="aact-home-service-icon-2027 rounded-2xl bg-[#0f2b46] p-3 text-[#e0b83a]"><Icon className="h-6 w-6" /></span>
                     <Badge variant="outline" className="border-[#c9a227]/50 text-[10px] font-black text-[#a8841a]">خدمة مهنية</Badge>
                   </div>
                   <h3 className="text-sm font-black leading-snug text-[#0f2b46]">{s.titleAr}</h3>

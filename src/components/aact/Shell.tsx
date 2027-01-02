@@ -865,7 +865,7 @@ export function Header() {
   }
 
   return (
-    <header className="sticky top-0 z-50 border-b-4 border-[#bf1646] bg-[#1d2947]/97 shadow-[0_10px_35px_-25px_rgba(0,0,0,0.55)] backdrop-blur supports-[backdrop-filter]:bg-[#1d2947]/92">
+    <header className={`sticky top-0 z-50 border-b-4 border-[#bf1646] bg-[#1d2947]/97 shadow-[0_10px_35px_-25px_rgba(0,0,0,0.55)] backdrop-blur supports-[backdrop-filter]:bg-[#1d2947]/92 ${view === 'home' ? 'aact-header-2027' : ''}`}>
       <div className="mx-auto flex h-16 max-w-[1800px] min-w-0 items-center justify-between gap-2 px-3 sm:h-20 sm:gap-3 sm:px-4">
         <button
           onClick={() => navigate('home')}
@@ -887,7 +887,7 @@ export function Header() {
         <nav className="hidden shrink-0 items-center gap-0.5 min-[1536px]:flex" aria-label="التنقل الرئيسي">
           <button
             onClick={() => navigate('home')}
-            className={`rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
+            className={`aact-header-home-link-2027 rounded-full px-1.5 min-[1720px]:px-3.5 py-2 text-sm font-black transition-colors ${
               view === 'home' ? 'bg-[#bf1646] text-white shadow-lg shadow-[#bf1646]/20' : 'text-white/86 hover:bg-white/10 hover:text-white'
             }`}
           >

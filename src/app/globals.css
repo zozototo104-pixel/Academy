@@ -783,3 +783,36 @@ main,
 }
 /* ملاحظة: لا نعطّل الحركة مع prefers-reduced-motion — الشريط عنصر دعائي أساسي
    يطلبه صاحب الموقع بشكل دائم، والمحرك الاحتياطي في JS يضمن الحركة على كل الأجهزة. */
+
+/* Academy 2027: visual refresh of the existing public home only.
+   Keep animation, interaction, data loading and navigation contracts intact. */
+.aact-home-2027 { background: #f7f6f2; }
+.aact-header-2027 { background-color: #0d1b30; border-bottom: 1px solid #c9a66a66; }
+.aact-header-2027 .aact-header-home-link-2027 { background: transparent; color: #e8c27b; box-shadow: inset 0 -2px #e8c27b; border-radius: 0; }
+.aact-home-2027 .aact-home-ticker-2027 { border-color: #c9a66a55; }
+.aact-home-2027 .aact-home-ticker-2027 button:hover { background-color: #dcb36a20; }
+.aact-home-2027 .aact-hero { background: radial-gradient(ellipse at 83% 17%, #33405466, transparent 49%), radial-gradient(ellipse at 10% 80%, #b18a3729, transparent 42%), linear-gradient(115deg, #233750 0%, #101e34 49%, #081426 100%); }
+.aact-home-2027 .aact-hero::before { background: linear-gradient(90deg, transparent, #fff1 50%, transparent), radial-gradient(ellipse at 83% 17%, #d9b77218, transparent 45%); }
+.aact-home-2027 .aact-home-hero-grid-2027 { max-width: 86rem; }
+.aact-home-2027 .aact-home-hero-copy-2027 h1 { text-wrap: balance; font-size: clamp(2rem, 4.4vw, 3.9rem); }
+.aact-home-2027 .aact-home-title-gold-2027 { color: #e6bf77; }
+.aact-home-2027 .aact-home-eyebrow-2027,
+.aact-home-2027 .aact-home-eyebrow-2027:hover { border-color: #ddb46866; background: #ddb46814; color: #f7e2b6; }
+.aact-home-2027 .aact-home-cta-2027 { border-color: #dcb36a; background: #dcb36a; color: #102039; box-shadow: 0 10px 25px -14px #e6bf7799; }
+.aact-home-2027 .aact-home-cta-2027:hover { background: #efcc8c; color: #102039; }
+.aact-home-2027 .aact-home-hero-art-2027 { max-width: min(100%, 36rem); }
+.aact-home-2027 .aact-home-photo-glow-2027 { background-color: #dcb36a35; }
+.aact-home-2027 .aact-home-photo-2027 { border-color: #dbbc8077; border-radius: 1.65rem; box-shadow: 0 22px 60px -28px #000a; }
+.aact-home-2027 .aact-home-photo-accent-2027 { border-color: #f0d9ad; }
+.aact-home-2027 .aact-home-stat-2027 { border-color: #d7b57142; background: #14263fce; border-radius: 1rem; box-shadow: 0 14px 28px -24px #000c; }
+.aact-home-2027 .aact-home-stat-2027 svg { color: #e6bf77; }
+.aact-home-2027 .aact-home-service-2027 { border-color: #dfdcd3; border-radius: 1.25rem; box-shadow: 0 12px 35px -28px #152740; }
+.aact-home-2027 .aact-home-service-icon-2027 { background: #f1e7d4; color: #805b19; }
+.aact-home-2027 .aact-home-service-badge-2027 { color: #805b19; }
+.aact-home-2027 .aact-home-service-2027 h3 { font-size: 1.05rem; }
+@media (min-width: 1024px) {
+  .aact-home-2027 .aact-home-hero-grid-2027 { column-gap: clamp(2rem, 5vw, 5rem); }
+}
+.aact-home-2027 .aact-home-cta-2027:focus-visible { outline: 3px solid #f7e2b6; outline-offset: 4px; }
+.aact-header-2027 .aact-header-home-link-2027:focus-visible { outline: 3px solid #f7e2b6; outline-offset: 2px; }
+.aact-home-2027 .aact-home-service-2027:hover { box-shadow: 0 14px 36px -12px rgba(15,43,70,.28); border-color: rgba(201,162,39,.55); }
