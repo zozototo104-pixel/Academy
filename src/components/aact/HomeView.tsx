@@ -87,11 +87,16 @@ const DEFAULT_SETTINGS: GeneralSettings = {
   thesisMaxMonths: 6,
 }
 
+// Newly generated, generic illustrative imagery; not photographs of the Academy or its students.
 const ACADEMY_IMAGES = {
-  heroGroup: '/api/site-assets/home/about2',
-  heroSolo: '/api/site-assets/home/about1',
-  heroBg: '/api/site-assets/home/about2',
+  hero: '/home-2027/campus-illustration.webp',
+  learning: '/home-2027/seminar.webp',
+  research: '/home-2027/research.webp',
+  consulting: '/home-2027/consulting.webp',
+  training: '/home-2027/training.webp',
 }
+
+const SERVICE_IMAGES = [ACADEMY_IMAGES.training, ACADEMY_IMAGES.consulting, ACADEMY_IMAGES.research, ACADEMY_IMAGES.learning]
 
 const FEATURED_TICKER: { icon: any; t: string; hint: string; slug?: string; filter?: string }[] = [
   { icon: GraduationCap, t: 'الدكتوراه المهنية', hint: 'اختر التخصص المناسب', filter: 'DOCTORATE' },
@@ -444,6 +449,82 @@ export function HomeView() {
         </div>
       )}
 
+      <section className="aact-hero aact-home-hero-2027 text-white">
+        <div className="aact-home-hero-grid-2027">
+          <div className="aact-home-hero-copy-2027">
+            <Badge className="aact-home-eyebrow-2027 mb-4 border-[#bf1646]/45 bg-[#bf1646]/18 text-white hover:bg-[#bf1646]/18">
+              <Sparkles className="ml-1 h-3.5 w-3.5 text-[#d2ad5a]" />
+              أكاديمية مهنية بمعايير دولية منذ 2016
+            </Badge>
+            <p className="aact-home-name-2027" aria-hidden="true">أهلاً بكم في الأكاديمية الأمريكية للاستشارات والتدريب</p>
+            <h1 className="font-black">
+              <span className="sr-only">أهلاً بكم في الأكاديمية الأمريكية للاستشارات والتدريب — </span>
+              <span className="aact-home-title-gold-2027">مستقبلك</span> يبدأ من هنا
+            </h1>
+            <p className="aact-home-subtitle-2027">نصنع قادة المستقبل برؤية عالمية</p>
+            <p className="mx-auto mt-5 max-w-2xl text-sm font-bold leading-8 text-white/78 sm:text-base lg:mx-0">
+              منصة تعليمية ومهنية متكاملة تجمع البرامج العليا والدبلومات والشهادات والاعتمادات والخدمات المهنية، مع بوابة ذكية للطالب والمشرف والإدارة.
+            </p>
+            {trustBannerText && (
+              <p className="mx-auto mt-4 max-w-2xl rounded-2xl border border-[#d2ad5a]/25 bg-[#d2ad5a]/10 p-3 text-xs font-black leading-7 text-[#fff5cf] lg:mx-0">
+                {trustBannerText}
+              </p>
+            )}
+            <div className="aact-home-actions-2027">
+              <Button size="lg" onClick={() => navigate('programs')} className="aact-home-cta-2027 rounded-xl border-2 border-[#bf1646] bg-[#bf1646] px-8 text-white shadow-lg shadow-[#bf1646]/30 hover:bg-[#a61139]">
+                استكشف برامجنا
+                <ChevronLeft className="mr-1 h-4 w-4" />
+              </Button>
+              <a href="/campus" className="aact-home-campus-2027 aact-reveal-manual">
+                <Monitor className="h-5 w-5" /> ادخل المقر الافتراضي
+              </a>
+              <Button size="lg" variant="outline" onClick={() => navigate('apply')} className="rounded-xl border-white/35 bg-white/5 px-8 text-white hover:bg-white/10 hover:text-white">
+                قدّم طلب الالتحاق
+              </Button>
+              <Button size="lg" variant="outline" onClick={() => navigate(user ? 'chat' : 'auth')} className="rounded-xl border-[#b08a38]/55 bg-[#b08a38]/12 px-8 text-white hover:bg-[#b08a38]/20 hover:text-white">
+                <Bot className="ml-2 h-5 w-5 text-[#d2ad5a]" />
+                المشرف الذكي
+              </Button>
+            </div>
+          </div>
+
+          <figure className="aact-home-hero-visual-2027 aact-reveal-manual">
+            <img src={ACADEMY_IMAGES.hero} alt="صورة توضيحية: طلاب وخريجون في بيئة تعلم مهني متخيّلة" width={1440} height={960} loading="eager" fetchPriority="high" decoding="async" />
+            <figcaption>صورة توضيحية للتجربة الأكاديمية</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section className="aact-home-paths-2027" aria-label="استكشف مسارات الأكاديمية">
+        <div className="aact-home-path-grid-2027">
+          <article className="aact-card aact-home-path-2027">
+            <span className="aact-home-path-icon-2027"><GraduationCap className="h-8 w-8" /></span>
+            <div>
+              <h2>البرامج الأكاديمية</h2>
+              <p>استكشف البرامج المهنية العليا والدبلومات والشهادات.</p>
+              <button onClick={() => navigate('programs')} className="aact-home-path-link-2027">استكشف البرامج <ChevronLeft className="h-4 w-4" /></button>
+            </div>
+          </article>
+          <article className="aact-card aact-home-path-2027">
+            <span className="aact-home-path-icon-2027"><ShieldCheck className="h-8 w-8" /></span>
+            <div>
+              <h2>الوكالة والاعتماد</h2>
+              <p>تعرّف على خدمات الاعتماد المهني والعضوية والتمثيل الدولي.</p>
+              <button onClick={() => openProgramDetails('accreditation-membership-license')} className="aact-home-path-link-2027">الاعتماد والعضوية <ChevronLeft className="h-4 w-4" /></button>
+              <button onClick={() => navigate('agent')} className="aact-home-path-link-2027">الوكالة الدولية <ChevronLeft className="h-4 w-4" /></button>
+            </div>
+          </article>
+          <article className="aact-card aact-home-path-2027">
+            <span className="aact-home-path-icon-2027"><Monitor className="h-8 w-8" /></span>
+            <div>
+              <h2>المقر الافتراضي</h2>
+              <p>انتقل إلى بوابة المقر الافتراضي للأكاديمية.</p>
+              <a href="/campus" className="aact-home-path-link-2027">ادخل المقر <ChevronLeft className="h-4 w-4" /></a>
+            </div>
+          </article>
+        </div>
+      </section>
+
       <div className="aact-ticker aact-home-ticker-2027 relative z-20 border-y-2 border-[#bf1646]/70 bg-[#1d2947]">
         <div className="mx-auto flex max-w-7xl items-stretch">
           <div className="z-10 flex shrink-0 items-center gap-1.5 border-l-2 border-[#17223e] bg-[#d2ad5a] px-3 py-2 text-[10px] font-black text-[#1d2947] sm:px-4 sm:text-[11px]">
@@ -474,102 +555,22 @@ export function HomeView() {
         </div>
       </div>
 
-      <section className="aact-hero relative overflow-hidden text-[#f8f8fb]">
-        <div className="pointer-events-none absolute inset-0 opacity-[0.16]" aria-hidden="true">
-          <img src={ACADEMY_IMAGES.heroBg} alt="" className="h-full w-full object-cover saturate-[0.85]" />
-        </div>
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06142a]/55 via-[#06142a]/40 to-[#06142a]/70" aria-hidden="true" />
-        <div className="aact-home-hero-grid-2027 relative mx-auto grid max-w-7xl items-center gap-8 px-4 py-10 sm:py-12 lg:min-h-[560px] lg:grid-cols-[1fr_0.92fr] lg:py-14">
-          <div className="aact-home-hero-copy-2027 order-2 text-center lg:order-1 lg:text-right">
-            <Badge className="aact-home-eyebrow-2027 mb-4 border-[#bf1646]/45 bg-[#bf1646]/18 text-white hover:bg-[#bf1646]/18">
-              <Sparkles className="ml-1 h-3.5 w-3.5 text-[#d2ad5a]" />
-              أكاديمية مهنية بمعايير دولية منذ 2016
-            </Badge>
-            <h1 className="text-4xl font-black leading-[1.22] sm:text-5xl lg:text-6xl lg:leading-[1.18]">
-              أهلاً بكم في
-              <span className="aact-home-title-gold-2027 block text-[#bf1646]">الأكاديمية الأمريكية</span>
-              <span className="block text-[#f8f8fb]">للاستشارات والتدريب</span>
-            </h1>
-            <p className="mx-auto mt-5 max-w-full text-center text-sm font-black leading-8 tracking-normal text-white/84 sm:text-base sm:tracking-[0.08em] lg:mx-0 lg:text-right">
-              نصنع قادة المستقبل برؤية عالمية
-            </p>
-            <p className="mx-auto mt-5 max-w-2xl text-sm font-bold leading-8 text-white/78 sm:text-base lg:mx-0">
-              منصة تعليمية ومهنية متكاملة تجمع البرامج العليا والدبلومات والشهادات والاعتمادات والخدمات المهنية، مع بوابة ذكية للطالب والمشرف والإدارة.
-            </p>
-            {trustBannerText && (
-              <p className="mx-auto mt-4 max-w-2xl rounded-2xl border border-[#d2ad5a]/25 bg-[#d2ad5a]/10 p-3 text-xs font-black leading-7 text-[#fff5cf] lg:mx-0">
-                {trustBannerText}
-              </p>
-            )}
-            <div className="mt-7 flex flex-wrap justify-center gap-3 lg:justify-start">
-              <Button size="lg" onClick={() => navigate('programs')} className="aact-home-cta-2027 rounded-full border-2 border-[#bf1646] bg-[#bf1646] px-8 text-white shadow-lg shadow-[#bf1646]/30 hover:bg-[#a61139]">
-                استكشف برامجنا
-                <ChevronLeft className="mr-1 h-4 w-4" />
-              </Button>
-              <Button size="lg" variant="outline" onClick={() => navigate('apply')} className="rounded-full border-white/35 bg-white/5 px-8 text-white hover:bg-white/10 hover:text-white">
-                قدّم طلب الالتحاق
-              </Button>
-              <Button size="lg" variant="outline" onClick={() => navigate(user ? 'chat' : 'auth')} className="rounded-full border-[#b08a38]/55 bg-[#b08a38]/12 px-8 text-white hover:bg-[#b08a38]/20 hover:text-white">
-                <Bot className="ml-2 h-5 w-5 text-[#d2ad5a]" />
-                المشرف الذكي
-              </Button>
-            </div>
-          </div>
-
-          <div className="order-1 lg:order-2">
-            <div className="aact-home-hero-art-2027 relative mx-auto max-w-[420px] pb-10 sm:max-w-[460px] lg:max-w-[480px] lg:pb-12">
-              <div className="aact-home-photo-glow-2027 absolute -right-6 top-5 h-36 w-36 rounded-full bg-[#bf1646]/30 blur-3xl" aria-hidden="true" />
-              <div className="absolute -left-6 bottom-6 h-44 w-44 rounded-full bg-[#b08a38]/25 blur-3xl" aria-hidden="true" />
-              <div className="aact-home-photo-2027 relative overflow-hidden rounded-[2.25rem] border border-white/15 bg-white/8 shadow-2xl ring-1 ring-white/10">
-                <img src={ACADEMY_IMAGES.heroGroup} alt="طلاب وخريجون من الأكاديمية الأمريكية" className="aspect-[5/4] w-full object-cover sm:aspect-[5/4] lg:aspect-[4/3]" loading="eager" decoding="async" />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#1d2947]/78 via-transparent to-transparent" aria-hidden="true" />
-                <div className="aact-reveal-manual aact-feature-badge absolute bottom-5 right-5 rounded-2xl border border-white/15 bg-[#1d2947]/82 px-4 py-3 text-right backdrop-blur">
-                  <span className="block text-2xl font-black text-white">منذ 2016</span>
-                  <span className="text-xs font-black text-white/78">مسيرة مهنية موثقة</span>
-                </div>
-              </div>
-              <div className="aact-home-photo-accent-2027 absolute -bottom-1 -left-2 w-[48%] overflow-hidden rounded-[1.65rem] border-[6px] border-white bg-white shadow-2xl sm:-left-7 sm:w-[44%]">
-                <img src={ACADEMY_IMAGES.heroSolo} alt="خريجة من الأكاديمية الأمريكية" className="aspect-square w-full object-cover" />
-              </div>
-            </div>
-          </div>
-
-          <div className="order-3 grid grid-cols-2 gap-3 sm:gap-4 lg:col-span-2 lg:grid-cols-4">
-            {[
-              { v: homeStats.graduates, s: '+', l: 'خريج ومتدرب', icon: Users },
-              ...(visibleProgramCount > 0 || loading ? [{ v: visibleProgramCount, s: '+', l: 'برنامج مهني', icon: BookOpen, pending: visibleProgramCount <= 0 }] : []),
-              { v: homeStats.experts, s: '+', l: 'خبير ومستشار', icon: GraduationCap },
-              { v: homeStats.countries, s: '+', l: 'دولة وشراكة مهنية', icon: Globe2 },
-            ].map((s) => {
-              const Icon = s.icon
-              return (
-                <div key={s.l} className="aact-home-stat-2027 rounded-[1.75rem] border border-white/10 bg-[#bf1646]/92 px-4 py-6 text-center shadow-xl shadow-[#111827]/15 backdrop-blur">
-                  <Icon className="mx-auto mb-3 h-7 w-7 text-white/88" />
-                  <div className="text-4xl font-black text-white sm:text-5xl">{'pending' in s && s.pending ? '...' : <CountUp to={s.v} suffix={s.s} />}</div>
-                  <div className="mt-3 text-sm font-black text-white/88 sm:text-base">{s.l}</div>
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      </section>
-
-      <section className="mx-auto max-w-7xl px-4 py-14">
-        <div className="grid items-center gap-8 lg:grid-cols-[1.1fr_0.9fr]">
+      <section className="aact-home-about-2027">
+        <div className="aact-home-about-grid-2027">
           <div>
             <Badge className="mb-3 border-[#c9a227]/50 bg-[#c9a227]/15 text-[#a8841a] hover:bg-[#c9a227]/15">عن الأكاديمية الأمريكية</Badge>
             <h2 className="text-2xl font-black leading-snug text-[#0f2b46] sm:text-3xl">بناء قادة المستقبل من خلال التعليم المبتكر</h2>
             <p className="mt-3 text-sm font-bold leading-8 text-slate-600 sm:text-base">
               {homeLegalEntity} صرح مهني يهدف إلى سد الفجوة بين التعليم النظري ومتطلبات سوق العمل، عبر برامج تدريبية ومهنية واستشارات واعتمادات وخدمات رقمية قابلة للتحقق.
             </p>
-            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+            <div className="aact-home-about-points-2027">
               {[
                 'نخبة من المهنيين وخبراء التدريب والاستشارات',
                 'برامج وخدمات مهنية بمعايير دولية',
                 'مرونة في التعلم وتدريب عملي مكثف',
                 'دعم مستمر وإرشاد مهني بعد التخرج',
               ].map((item) => (
-                <div key={item} className="flex items-start gap-2 rounded-2xl bg-white p-3 text-xs font-black leading-6 text-[#0f2b46] ring-1 ring-[#0f2b46]/10">
+                <div key={item} className="flex items-start gap-2 text-sm font-bold leading-6 text-[#0f2b46]">
                   <CheckCircle2 className="mt-1 h-4 w-4 shrink-0 text-emerald-600" /> {item}
                 </div>
               ))}
@@ -579,47 +580,58 @@ export function HomeView() {
               <ChevronLeft className="mr-1 h-4 w-4" />
             </Button>
           </div>
-          <div className="relative min-h-[430px]">
-            <div className="absolute inset-x-10 top-16 h-72 rounded-full bg-[#bf1646]/10 blur-3xl" aria-hidden="true" />
-            <div className="absolute left-0 top-10 w-[78%] overflow-hidden rounded-[2rem] bg-white shadow-2xl ring-8 ring-white">
-              <img src={ACADEMY_IMAGES.heroGroup} alt="صورة خريجين من الأكاديمية" className="aspect-[1.05/1] w-full object-cover" />
+          <figure className="aact-home-about-visual-2027 aact-reveal-manual">
+            <img src={ACADEMY_IMAGES.learning} alt="" width={720} height={480} loading="lazy" decoding="async" />
+            <figcaption>صورة توضيحية لبيئة التعلم المهني</figcaption>
+            <div className="aact-reveal-manual aact-feature-badge aact-home-about-year-2027">
+              <span>مسيرة مهنية</span><strong>منذ 2016</strong>
             </div>
-            <div className="absolute bottom-6 right-0 w-[52%] overflow-hidden rounded-[1.5rem] bg-white shadow-2xl ring-8 ring-white sm:w-[48%]">
-              <img src={ACADEMY_IMAGES.heroSolo} alt="صورة طالبة تحمل شهادة الأكاديمية" className="aspect-square w-full object-cover" />
-            </div>
-            <div className="aact-reveal-manual aact-feature-badge absolute right-4 top-24 rounded-3xl border border-slate-100 bg-white px-5 py-4 text-center shadow-2xl sm:right-0">
-              <div className="flex items-center gap-4">
-                <span className="text-xs font-black leading-5 text-slate-500">مسيرة<br />مهنية</span>
-                <span className="h-10 w-px bg-slate-200" />
-                <span className="text-2xl font-black text-[#bf1646]">2016</span>
-              </div>
-            </div>
-          </div>
+          </figure>
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 py-14">
-        <div className="mx-auto mb-8 max-w-3xl text-center">
+      <section className="aact-home-stats-2027" aria-label="الأكاديمية بالأرقام">
+          <div className="aact-home-stats-grid-2027 grid grid-cols-2 lg:grid-cols-4">
+            {[
+              { v: homeStats.graduates, s: '+', l: 'خريج ومتدرب', icon: Users },
+              ...(visibleProgramCount > 0 || loading ? [{ v: visibleProgramCount, s: '+', l: 'برنامج مهني', icon: BookOpen, pending: visibleProgramCount <= 0 }] : []),
+              { v: homeStats.experts, s: '+', l: 'خبير ومستشار', icon: GraduationCap },
+              { v: homeStats.countries, s: '+', l: 'دولة وشراكة مهنية', icon: Globe2 },
+            ].map((s) => {
+              const Icon = s.icon
+              return (
+                <div key={s.l} className="aact-home-stat-2027 px-3 py-4 text-center">
+                  <Icon className="mx-auto mb-2 h-7 w-7" />
+                  <div className="text-3xl font-black sm:text-4xl">{'pending' in s && s.pending ? '...' : <CountUp to={s.v} suffix={s.s} />}</div>
+                  <div className="mt-1 text-sm font-bold sm:text-base">{s.l}</div>
+                </div>
+              )
+            })}
+          </div>
+      </section>
+
+      <section className="aact-home-services-2027">
+        <div className="aact-home-section-heading-2027">
           <Badge className="mb-3 border-[#c9a227]/50 bg-[#c9a227]/15 text-[#a8841a] hover:bg-[#c9a227]/15"><Briefcase className="ml-1 h-3.5 w-3.5" /> الخدمات والبرامج</Badge>
           <h2 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">منظومة مهنية متكاملة للأفراد والمؤسسات</h2>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">جمعنا مسارات الموقع الرسمي داخل المنصة: الدراسات المهنية العليا، الدبلومات، الشهادات، الاعتمادات، الحقائب، معادلة الخبرة، والاستشارات.</p>
         </div>
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="aact-home-services-grid-2027">
           {SERVICE_OFFERINGS.map((s, i) => {
             const Icon = ICONS[s.icon] || Briefcase
-            const image = i % 2 === 0 ? ACADEMY_IMAGES.heroGroup : ACADEMY_IMAGES.heroSolo
+            const image = SERVICE_IMAGES[i % SERVICE_IMAGES.length]
             // Static card, same approval gate as every public surface: closed
             // until the loaded researcher program proves researchIntakeOpen.
             const researchIntakeClosed = s.slug === 'academic-researcher-accreditation'
               && programs.find((p) => p.slug === s.slug)?.researchIntakeOpen !== true
             return (
               <Card key={s.slug} className="aact-card aact-home-service-2027 group overflow-hidden border-[#1d2947]/10 bg-white">
-                <div className="relative h-40 overflow-hidden bg-[#1d2947]">
-                  <img src={image} alt={s.titleAr} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
+                <div className="aact-home-service-image-2027 relative overflow-hidden bg-[#1d2947]">
+                  <img src={image} alt="" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" decoding="async" />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#1d2947]/72 via-[#1d2947]/10 to-transparent" />
                   <span className="aact-home-service-badge-2027 absolute bottom-3 right-3 rounded-2xl bg-white/90 px-3 py-1 text-[10px] font-black text-[#bf1646] shadow">خدمة مهنية</span>
                 </div>
-                <CardContent className="flex h-full flex-col p-5">
+                <CardContent className="flex min-h-0 flex-1 flex-col p-5">
                   <div className="mb-3 flex items-start justify-between gap-3">
                     <span className="aact-home-service-icon-2027 rounded-2xl bg-[#0f2b46] p-3 text-[#e0b83a]"><Icon className="h-6 w-6" /></span>
                     <Badge variant="outline" className="border-[#c9a227]/50 text-[10px] font-black text-[#a8841a]">خدمة مهنية</Badge>
@@ -643,8 +655,8 @@ export function HomeView() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-7xl px-4 py-14">
-        <div className="grid items-center gap-8 lg:grid-cols-2">
+      <section className="aact-home-ai-2027">
+        <div className="aact-home-ai-grid-2027">
           <div>
             <Badge className="mb-3 bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]"><Sparkles className="ml-1 h-3.5 w-3.5" /> تقنية ذكاء اصطناعي حصرية</Badge>
             <h2 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">مشرف شخصي ذكي لكل طالب</h2>
@@ -664,7 +676,7 @@ export function HomeView() {
             </div>
             <Button className="mt-6 bg-[#0f2b46] text-[#f5f0e1] hover:bg-[#12365c]" onClick={() => navigate(user ? 'chat' : 'auth')}>جرّب المشرف الذكي الآن</Button>
           </div>
-          <div className="relative mx-auto w-full max-w-md">
+          <div className="aact-home-ai-illustration-2027 relative mx-auto w-full max-w-md">
             <div className="absolute -inset-3 rounded-3xl bg-gradient-to-br from-[#c9a227]/20 to-[#0f2b46]/10 blur-xl" />
             <div className="relative rounded-2xl border border-[#0f2b46]/10 bg-white p-4 shadow-2xl">
               <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-3">
@@ -685,7 +697,7 @@ export function HomeView() {
       </section>
 
       {featured && (
-        <section className="bg-[#f7edd0]/40 py-14">
+        <section className="aact-home-featured-2027 py-14">
           <div className="mx-auto max-w-7xl px-4">
             <h2 className="mb-6 text-center text-2xl font-black text-[#0f2b46] sm:text-3xl">البرنامج الأبرز هذا الموسم</h2>
             <Card className="aact-card mx-auto max-w-4xl overflow-hidden border-[#c9a227]/40 bg-white">
@@ -714,7 +726,7 @@ export function HomeView() {
         </section>
       )}
 
-      <section className="mx-auto max-w-7xl px-4 py-14">
+      <section className="aact-home-catalog-2027 mx-auto max-w-7xl px-4 py-14">
         <h2 className="mb-2 text-center text-2xl font-black text-[#0f2b46] sm:text-3xl">أكاديميتنا وبرامجنا</h2>
         <p className="mb-8 text-center text-sm text-slate-500">{programCountLabel} برنامجاً وخدمة للعام 2026-2027 — من الدبلومات المهنية إلى الدكتوراه والاعتمادات والخدمات المؤسسية</p>
         {loading ? (
@@ -755,7 +767,7 @@ export function HomeView() {
         </div>
       </section>
 
-      <section className="bg-[#f7edd0]/40 py-14">
+      <section className="aact-home-guide-2027 py-14">
         <div className="mx-auto max-w-7xl px-4">
           <h2 className="mb-2 text-center text-2xl font-black text-[#0f2b46] sm:text-3xl">دليل الالتحاق والرسوم</h2>
           <p className="mb-8 text-center text-sm text-slate-500">وفق دليل إجراءات وشروط الالتحاق الرسمي للعام 2026-2027</p>
@@ -802,7 +814,7 @@ export function HomeView() {
         </div>
       </section>
 
-      <section className="bg-[#f7edd0]/40 py-14">
+      <section className="aact-home-stories-2027 py-14">
         <div className="mx-auto max-w-7xl px-4">
           <div className="mx-auto mb-8 max-w-2xl text-center">
             <Badge className="mb-3 bg-[#0f2b46] text-[#e0b83a] hover:bg-[#0f2b46]"><Star className="ml-1 h-3.5 w-3.5" /> آراء طلابنا</Badge>
@@ -829,7 +841,7 @@ export function HomeView() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-4xl px-4 py-14">
+      <section className="aact-home-faq-2027 mx-auto max-w-4xl px-4 py-14">
         <div className="mb-8 text-center">
           <Badge className="mb-3 border-[#c9a227]/50 bg-[#c9a227]/15 text-[#a8841a] hover:bg-[#c9a227]/15"><HelpCircle className="ml-1 h-3.5 w-3.5" /> الأسئلة الشائعة</Badge>
           <h2 className="text-2xl font-black text-[#0f2b46] sm:text-3xl">كل ما تريد معرفته قبل الالتحاق</h2>
@@ -851,7 +863,7 @@ export function HomeView() {
         </Accordion>
       </section>
 
-      <section className="bg-[#0f2b46] py-14 text-[#f5f0e1]">
+      <section className="aact-home-agent-2027 bg-[#0f2b46] py-14 text-[#f5f0e1]">
         <div className="mx-auto max-w-7xl px-4">
           <div className="mx-auto max-w-3xl text-center">
             <Globe2 className="mx-auto mb-4 h-10 w-10 text-[#c9a227]" />
@@ -864,7 +876,7 @@ export function HomeView() {
         </div>
       </section>
 
-      <section className="py-14">
+      <section className="aact-home-last-links-2027 py-14">
         <div className="mx-auto grid max-w-7xl gap-5 px-4 md:grid-cols-2">
           <Card className="aact-card border-[#0f2b46]/10 bg-white">
             <CardContent className="flex flex-col items-start gap-3 p-6 sm:flex-row">
