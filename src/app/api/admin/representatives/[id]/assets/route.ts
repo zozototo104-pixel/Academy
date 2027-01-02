@@ -115,7 +115,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ representative: updated })
     }
 
-    const extracted = await extractDocumentText(uploaded.buffer, uploaded.mimeType, uploaded.name, 50000).catch(() => null)
+    const extracted = await extractDocumentText(uploaded.buffer, signature.mimeType, uploaded.name, 50000).catch(() => null)
     const created = await db.academyRepresentativeFile.create({
       data: {
         representativeId: id,

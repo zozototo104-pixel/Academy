@@ -440,11 +440,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
   const title = text(form.get('title'), 220) || 'ملف ممثل الأكاديمية'
   const description = text(form.get('description'), 1200)
 
+  const safeOnboardingFile = (row: {
+    id: string; kind: string; title: string; description: string | null; externalUrl: string | null; fileName: string | null; mimeType: string | null; size: number | null; fileUrl: string | null; reviewStatus: string; createdAt: Date
+  }) => ({
+    id: row.id,
+    kind: row.kind,
+    title: row.title,
+    description: row.description,
+    externalUrl: row.externalUrl,
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    size: row.size,
+    fileUrl: row.fileUrl,
+    reviewStatus: row.reviewStatus,
+    createdAt: row.createdAt,
+  })
+
   if (externalUrl && assetType === 'file') {
     try {
       const safeExternalUrl = await validatePublicHttpsUrl(externalUrl)
       const created = await db.academyRepresentativeFile.create({ data: { representativeId: rep.id, kind: kind || 'LINK', title, description, externalUrl: safeExternalUrl, fileUrl: safeExternalUrl, storageProvider: 'external-url', storageKey: safeExternalUrl, reviewStatus: 'PENDING_REVIEW' } })
-      return NextResponse.json({ file: created })
+      return NextResponse.json({ file: safeOnboardingFile(created) })
     } catch (error) {
       return uploadErrorResponse(error)
     }
@@ -454,21 +470,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
   if (file.size > (assetType === 'profilePhoto' ? IMAGE_MAX_BYTES : DOCUMENT_MAX_BYTES)) {
     return NextResponse.json({ error: 'FILE_TOO_LARGE' }, { status: 413 })
   }
-  const safeOnboardingFile = (row: {
-    id: string; kind: string; title: string; description: string | null; fileName: string | null; mimeType: string | null; size: number | null; fileUrl: string | null; reviewStatus: string; createdAt: Date; updatedAt: Date
-  }) => ({
-    id: row.id,
-    kind: row.kind,
-    title: row.title,
-    description: row.description,
-    fileName: row.fileName,
-    mimeType: row.mimeType,
-    size: row.size,
-    fileUrl: row.fileUrl,
-    reviewStatus: row.reviewStatus,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-  })
   try {
     const buffer = Buffer.from(await file.arrayBuffer())
     const detected = detectAllowedUpload(buffer, file.name || 'file', file.type || 'application/octet-stream', assetType)

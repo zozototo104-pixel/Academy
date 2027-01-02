@@ -1129,8 +1129,9 @@ describe('Academic Research & Peer Review — Full PostgreSQL Integration', () =
       const cronFailFalse = await remindersCronRoute.GET(
         jsonReq('/api/cron/academic-research-reminders', 'GET', undefined, { authorization: 'Bearer test-research-cron-secret' }),
       )
-      expect(cronFailFalse.status).toBe(200)
+      expect(cronFailFalse.status).toBe(503)
       const cronFailFalseJson = await cronFailFalse.json()
+      expect(cronFailFalseJson.ok).toBe(false)
       expect(cronFailFalseJson.sentRenewal30d).toBeGreaterThanOrEqual(1)
       expect(cronFailFalseJson.sentReviewerReminders).toBe(0)
       expect(cronFailFalseJson.failedReviewerReminders).toBeGreaterThanOrEqual(1)

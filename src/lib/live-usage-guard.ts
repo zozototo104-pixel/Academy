@@ -542,7 +542,7 @@ export async function reserveGeminiLiveUsage(input: {
 async function chargeExtraLiveMinutes(tx: any, session: any, wantedMinutes: number): Promise<number> {
   const wanted = Math.max(0, Math.floor(wantedMinutes || 0))
   if (!wanted) return 0
-  const user = await tx.user.findUnique({ where: { id: session.userId }, select: { role: true } }).catch(() => null)
+  const user = await tx.user.findUnique({ where: { id: session.userId }, select: { role: true } })
   const freeMonthlyLimitMinutes = await freeMonthlyLiveMinutes(session.userId, user?.role)
   const now = new Date()
   const usage = await tx.aiLiveUsage.findUnique({ where: { userId_month_purpose: { userId: session.userId, month: session.month, purpose: session.purpose } } })
@@ -610,7 +610,7 @@ async function settleChargeEndMs(tx: any, session: any, anchor: unknown): Promis
     return Math.min(nowMs, new Date(session.expiresAt).getTime() + LIVE_SETTLE_GRACE_MINUTES * 60000)
   }
   if (!anchor) return nowMs
-  const owner = await tx.user.findUnique({ where: { id: session.userId }, select: { role: true } }).catch(() => null)
+  const owner = await tx.user.findUnique({ where: { id: session.userId }, select: { role: true } })
   const limitMinutes = liveSessionLimitMinutes(owner?.role, purposeName(session.purpose))
   return Math.min(nowMs, new Date(anchor as any).getTime() + (limitMinutes + LIVE_SETTLE_GRACE_MINUTES) * 60000)
 }

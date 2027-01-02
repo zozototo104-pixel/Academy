@@ -104,13 +104,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
       }
     }
 
-    // تسجيل محاولة الدخول دون المساس بأي تأكيد حضور سابق من المشرف.
-    await db.lectureAttendance.upsert({
-      where: { sessionId_userId: { sessionId, userId: user.id } },
-      create: { sessionId, userId: user.id, status: 'JOINED' },
-      update: {},
-    })
-
     const privateHeaders = { 'Cache-Control': 'private, no-store' }
     const safeMeetingUrl = (() => {
       if (!session.meetingUrl) return null
@@ -124,6 +117,14 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ses
     if (!clientView && !safeMeetingUrl) {
       return NextResponse.json({ error: 'رابط المحاضرة غير صالح' }, { status: 422, headers: privateHeaders })
     }
+
+    // تسجيل محاولة الدخول دون المساس بأي تأكيد حضور سابق من المشرف.
+    await db.lectureAttendance.upsert({
+      where: { sessionId_userId: { sessionId, userId: user.id } },
+      create: { sessionId, userId: user.id, status: 'JOINED' },
+      update: {},
+    })
+
     if (clientView) return NextResponse.json({ zoomSdk }, { headers: privateHeaders })
     return NextResponse.json({
       meetingUrl: safeMeetingUrl,
